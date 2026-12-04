@@ -16,14 +16,18 @@ export function Loading() {
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const { t } = useI18n();
   const code = error instanceof ApiError ? error.code : "internal_error";
+  const title =
+    code === "not_found" ? t("error.notFound") : code === "forbidden" ? t("error.forbiddenTitle") : t("error.title");
   return (
     <Card className="error-state" role="alert">
-      <h2>{code === "not_found" ? t("error.notFound") : t("error.title")}</h2>
+      <h2>{title}</h2>
       <p>{t(`error.${code}`)}</p>
       {error instanceof ApiError && error.problem?.requestId ? (
         <p className="ui-field__hint">ID: {error.problem.requestId}</p>
       ) : null}
-      {onRetry && code !== "not_found" ? <Button onClick={onRetry}>{t("common.retry")}</Button> : null}
+      {onRetry && code !== "not_found" && code !== "forbidden" ? (
+        <Button onClick={onRetry}>{t("common.retry")}</Button>
+      ) : null}
     </Card>
   );
 }

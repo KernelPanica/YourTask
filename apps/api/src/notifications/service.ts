@@ -1,3 +1,4 @@
+import { canSeeOverload } from "../wip/audience.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -19,7 +20,7 @@ import { changeBus } from "../events.js";
  * Уведомления и очередь событий (R-2.27, R-2.20), docs/adr/0024.
  *
  * Событие → получатели (без автора, без отключивших этот вид, только кто видит тикет) → пакет запроса
- * (одно сообщение на получателя и вид) → очередь: строка на каждый канал → канал доставляет.
+ * (одно сообщение на получателя для массовой операции) → очередь: строка на каждый канал → канал доставляет.
  * Колокольчик — такой же канал, как будущие почта и Telegram; тестовый адаптер получает те же сообщения.
  */
 
@@ -30,15 +31,25 @@ export interface NotifyEvent {
   recipients: readonly string[];
   entries: {
     ticketId: string;
+    wipPersonId?: string;
+    wipTeamId?: string;
+    featureId?: string;
+    childId?: string;
     from?: string | null;
     to?: string | null;
     excerpt?: string | null;
     commentId?: string | null;
   }[];
   batchId?: string | null;
+  filterSubscriptionId?: string;
+  liveKey?: string;
+  bulkId?: string;
 }
 
-type StoredEntry = NotifyEvent["entries"][number];
+type StoredEntry = NotifyEvent["entries"][number] & {
+  filterSubscriptionId?: string;
+  kind?: NotificationKind;
+};
 
 /** Сообщение в очереди: уже на одного получателя, сгруппированное. */
 export interface QueuedMessage {
@@ -86,6 +97,7 @@ interface NotificationRow {
 const LIVE_KINDS = new Set<NotificationKind>(["status_changed", "commented"]);
 const MAX_ENTRIES = 50;
 const pending = new AsyncLocalStorage<NotifyEvent[]>();
+const bulkBatch = new AsyncLocalStorage<string>();
 const instances = new WeakMap<Database, ReturnType<typeof create>>();
 
 export function notifier(db: Database) {
@@ -102,6 +114,7 @@ export type Notifier = ReturnType<typeof notifier>;
 function create(db: Database) {
   const access = accessService(db);
   const channels = new Map<string, Channel>();
+  let emailEnabled = false;
   const drizzle = orm(db);
 
   const userRow = (id: string) => drizzle.select().from(users).where(eq(users.id, id)).get() as UserRow | undefined;
@@ -134,41 +147,67 @@ function create(db: Database) {
     return result;
   }
 
-  /** Пакет: всё, что накопилось за запрос, — одно сообщение на получателя и вид (R-2.27). */
-  function flush(events: readonly NotifyEvent[]) {
+  /** Массовая операция даёт одну запись на получателя, обычные события сохраняют группировку по виду. */
+  function flush(events: readonly NotifyEvent[], options: { dispatch?: boolean } = {}) {
     const groups = new Map<string, { userId: string; kind: NotificationKind; events: NotifyEvent[] }>();
     for (const event of events) {
       for (const item of resolve(event)) {
-        const key = `${item.userId}:${event.kind}`;
+        const key = JSON.stringify([
+          item.userId,
+          event.bulkId
+            ? ["bulk", event.bulkId]
+            : ["kind", event.kind, event.kind === "overload" ? event.liveKey : null],
+        ]);
         const group = groups.get(key) ?? { userId: item.userId, kind: event.kind, events: [] };
         group.events.push(item.event);
         groups.set(key, group);
       }
     }
+    if (!groups.size) return;
     const now = Date.now();
+    const emailOptIn = emailEnabled
+      ? db.prepare("SELECT 1 FROM notification_email_settings WHERE user_id = ? AND enabled = 1")
+      : null;
     const insert = db.prepare(
       `INSERT INTO event_queue (id, channel, user_id, kind, payload, live_key, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     db.transaction(() => {
       for (const group of groups.values()) {
-        const entries = group.events.flatMap((event) => event.entries).slice(0, 500);
+        const entries = group.events
+          .flatMap(({ entries, filterSubscriptionId, kind, bulkId }): StoredEntry[] =>
+            entries.map((entry) => ({
+              ...entry,
+              ...(filterSubscriptionId ? { filterSubscriptionId } : {}),
+              ...(bulkId ? { kind } : {}),
+            })),
+          )
+          .slice(0, 500);
         const tickets = new Set(entries.map((entry) => entry.ticketId));
         const actors = new Set(group.events.map((event) => event.actorId));
-        const batch = tickets.size > 1;
-        const liveKey = !batch && LIVE_KINDS.has(group.kind) ? `${group.kind}:${[...tickets][0]}` : null;
+        const bulkId = group.events[0]?.bulkId;
+        const batch = Boolean(bulkId) || tickets.size > 1;
+        const liveKey =
+          !bulkId && group.events[0]?.liveKey
+            ? group.events[0].liveKey
+            : !batch && LIVE_KINDS.has(group.kind)
+              ? `${group.kind}:${[...tickets][0]}`
+              : null;
         const payload = {
           actorId: actors.size === 1 ? [...actors][0] : null,
           entries,
           batch,
-          batchId: group.events.find((event) => event.batchId)?.batchId ?? null,
+          batchId: bulkId ?? group.events.find((event) => event.batchId)?.batchId ?? null,
         };
-        for (const channel of channels.keys()) {
-          insert.run(randomUUID(), channel, group.userId, group.kind, JSON.stringify(payload), liveKey, now);
+        const targets = [...channels.keys()];
+        if (emailOptIn?.get(group.userId)) targets.push("email");
+        const encoded = JSON.stringify(payload);
+        for (const channel of targets) {
+          insert.run(randomUUID(), channel, group.userId, group.kind, encoded, liveKey, now);
         }
       }
     })();
-    dispatch();
+    if (options.dispatch !== false) dispatch();
   }
 
   /** Доставка из очереди: синхронные каналы — сразу; ошибка канала — в очереди, повтор позже. */
@@ -236,7 +275,9 @@ function create(db: Database) {
         : undefined;
       if (live) {
         const old = JSON.parse(live.payload) as { entries?: StoredEntry[] };
-        const entries = [...(old.entries ?? []), ...message.entries].slice(-MAX_ENTRIES);
+        const entries = (
+          message.kind === "overload" ? message.entries : [...(old.entries ?? []), ...message.entries]
+        ).slice(-MAX_ENTRIES);
         db.prepare("UPDATE notifications SET payload = ?, actor_id = ?, updated_at = ? WHERE id = ?").run(
           JSON.stringify({ entries, batch: false, batchId: null, live: true }),
           message.actorId,
@@ -277,19 +318,117 @@ function create(db: Database) {
     return row ? { id: row.id, name: row.name, email: row.email, deactivated: row.deactivated_at !== null } : null;
   };
 
+  function project(rows: NotificationRow[], viewer: UserRow): AppNotification[] {
+    const parsed = rows.map((row) => {
+      const payload = JSON.parse(row.payload) as {
+        entries?: StoredEntry[];
+        tickets?: { key: string; title: string }[];
+        batch?: boolean;
+        batchId?: string | null;
+        live?: boolean;
+      };
+      // Старые записи корзины (YT-14) хранили ключи и названия — находим тикеты по ключу.
+      const entries =
+        payload.entries ??
+        (payload.tickets ?? []).flatMap((ticket): StoredEntry[] => {
+          const found = db.prepare("SELECT id FROM tickets WHERE key = ?").get(ticket.key) as
+            | { id: string }
+            | undefined;
+          return found ? [{ ticketId: found.id }] : [];
+        });
+      return { row, payload, entries };
+    });
+    const ids = [
+      ...new Set(
+        parsed.flatMap((item) =>
+          item.entries.flatMap(({ ticketId, featureId, childId }) =>
+            [ticketId, featureId, childId].filter((id): id is string => Boolean(id)),
+          ),
+        ),
+      ),
+    ];
+    const accs = access.evaluateMany(viewer, ids);
+    const info = new Map(
+      (
+        db
+          .prepare("SELECT t.id, t.key, t.title, t.purged_at FROM json_each(?) j JOIN tickets t ON t.id = j.value")
+          .all(JSON.stringify(ids)) as { id: string; key: string; title: string; purged_at: number | null }[]
+      ).map((item) => [item.id, item]),
+    );
+    const lens = Boolean(viewer.lensProfileId);
+    const level = (id: string): TicketAccess["level"] =>
+      info.get(id)?.purged_at ? "none" : (accs.get(id)?.level ?? "none");
+    const result: AppNotification[] = [];
+    for (const { row, payload, entries } of parsed) {
+      const shown = entries
+        .filter((entry) => row.kind !== "overload" || canSeeOverload(db, viewer, entry.wipPersonId, entry.wipTeamId))
+        .filter((entry) => !lens || level(entry.ticketId) !== "none")
+        .map((entry): NotificationEntry => {
+          const seen = level(entry.ticketId);
+          const ticket = info.get(entry.ticketId);
+          const open = seen === "full";
+          const feature =
+            open && entry.featureId && level(entry.featureId) !== "none" ? info.get(entry.featureId) : undefined;
+          const child = open && entry.childId && level(entry.childId) !== "none" ? info.get(entry.childId) : undefined;
+          return {
+            ticket: {
+              id: entry.ticketId,
+              key: seen === "none" ? null : (ticket?.key ?? null),
+              title: seen === "none" ? null : (ticket?.title ?? null),
+              available: seen !== "none",
+            },
+            ...(feature
+              ? { feature: { id: feature.id, key: feature.key, title: feature.title, available: true } }
+              : {}),
+            ...(child ? { child: { id: child.id, key: child.key, title: child.title, available: true } } : {}),
+            ...(open && entry.kind ? { kind: entry.kind } : {}),
+            from: open ? (entry.from ?? null) : null,
+            to: open ? (entry.to ?? null) : null,
+            excerpt: open ? (entry.excerpt ?? null) : null,
+            commentId: open ? (entry.commentId ?? null) : null,
+          };
+        });
+      if (!shown.length) continue;
+      const tickets = [...new Map(shown.map((entry) => [entry.ticket.id, entry.ticket])).values()];
+      result.push({
+        id: row.id,
+        kind: row.kind,
+        actor: personRef(row.actor_id),
+        tickets,
+        entries: shown,
+        batch: Boolean(payload.batch) || tickets.length > 1,
+        live: Boolean(row.live_key),
+        batchId: payload.batchId ?? null,
+        createdAt: new Date(row.created_at).toISOString(),
+        updatedAt: new Date(row.updated_at ?? row.created_at).toISOString(),
+        read: row.read_at !== null,
+      });
+    }
+    return result;
+  }
+
   return {
     channels,
     register(channel: Channel) {
       channels.set(channel.name, channel);
+    },
+    enableEmailQueue() {
+      emailEnabled = true;
     },
     dispatch,
 
     /** Событие предметной области. Внутри запроса копится до ответа (пакет), вне запроса — сразу. */
     publish(event: NotifyEvent) {
       if (!event.entries.length || !event.recipients.length) return;
+      const bulkId = bulkBatch.getStore();
+      if (bulkId) event = { ...event, bulkId };
       const buffer = pending.getStore();
       if (buffer) buffer.push(event);
       else flush([event]);
+    },
+
+    batch<T>(run: () => T): T {
+      return bulkBatch.run(randomUUID(), run);
     },
 
     /** Пакет на время запроса: события отправляются после удачного ответа; при ошибке — отбрасываются. */
@@ -312,75 +451,36 @@ function create(db: Database) {
           "SELECT * FROM notifications WHERE user_id = ? ORDER BY coalesce(updated_at, created_at) DESC LIMIT 100",
         )
         .all(recipientId) as NotificationRow[];
-      const parsed = rows.map((row) => {
-        const payload = JSON.parse(row.payload) as {
-          entries?: StoredEntry[];
-          tickets?: { key: string; title: string }[];
-          batch?: boolean;
-          batchId?: string | null;
-          live?: boolean;
+      return project(rows, viewer);
+    },
+
+    /**
+     * Latest snapshots changed after a recipient-private revision. Scan raw rows before
+     * projecting current ACLs so filtering cannot stall a client's cursor.
+     */
+    listChanges(recipientId: string, viewer: UserRow, after: number, limit: number) {
+      return db.transaction(() => {
+        const current =
+          (
+            db.prepare("SELECT revision FROM notification_feed_counters WHERE user_id = ?").get(recipientId) as
+              | { revision: number }
+              | undefined
+          )?.revision ?? 0;
+        const changes = db
+          .prepare(
+            `SELECT n.*, f.revision FROM notification_feed_state f
+             JOIN notifications n ON n.id = f.notification_id AND n.user_id = f.user_id
+             WHERE f.user_id = ? AND f.revision > ? ORDER BY f.revision LIMIT ?`,
+          )
+          .all(recipientId, after, limit + 1) as (NotificationRow & { revision: number })[];
+        const hasMore = changes.length > limit;
+        const page = changes.slice(0, limit);
+        return {
+          items: project(page, viewer),
+          revision: hasMore ? page[page.length - 1]!.revision : Math.max(after, current),
+          hasMore,
         };
-        // Старые записи корзины (YT-14) хранили ключи и названия — находим тикеты по ключу.
-        const entries =
-          payload.entries ??
-          (payload.tickets ?? []).flatMap((ticket): StoredEntry[] => {
-            const found = db.prepare("SELECT id FROM tickets WHERE key = ?").get(ticket.key) as
-              | { id: string }
-              | undefined;
-            return found ? [{ ticketId: found.id }] : [];
-          });
-        return { row, payload, entries };
-      });
-      const ids = [...new Set(parsed.flatMap((item) => item.entries.map((entry) => entry.ticketId)))];
-      const accs = access.evaluateMany(viewer, ids);
-      const info = new Map(
-        (
-          db
-            .prepare("SELECT t.id, t.key, t.title, t.purged_at FROM json_each(?) j JOIN tickets t ON t.id = j.value")
-            .all(JSON.stringify(ids)) as { id: string; key: string; title: string; purged_at: number | null }[]
-        ).map((item) => [item.id, item]),
-      );
-      const lens = Boolean(viewer.lensProfileId);
-      const level = (id: string): TicketAccess["level"] =>
-        info.get(id)?.purged_at ? "none" : (accs.get(id)?.level ?? "none");
-      const result: AppNotification[] = [];
-      for (const { row, payload, entries } of parsed) {
-        const shown = entries
-          .filter((entry) => !lens || level(entry.ticketId) !== "none")
-          .map((entry): NotificationEntry => {
-            const seen = level(entry.ticketId);
-            const ticket = info.get(entry.ticketId);
-            const open = seen === "full";
-            return {
-              ticket: {
-                id: entry.ticketId,
-                key: seen === "none" ? null : (ticket?.key ?? null),
-                title: seen === "none" ? null : (ticket?.title ?? null),
-                available: seen !== "none",
-              },
-              from: open ? (entry.from ?? null) : null,
-              to: open ? (entry.to ?? null) : null,
-              excerpt: open ? (entry.excerpt ?? null) : null,
-              commentId: open ? (entry.commentId ?? null) : null,
-            };
-          });
-        if (!shown.length) continue;
-        const tickets = [...new Map(shown.map((entry) => [entry.ticket.id, entry.ticket])).values()];
-        result.push({
-          id: row.id,
-          kind: row.kind,
-          actor: personRef(row.actor_id),
-          tickets,
-          entries: shown,
-          batch: Boolean(payload.batch) || tickets.length > 1,
-          live: Boolean(row.live_key),
-          batchId: payload.batchId ?? null,
-          createdAt: new Date(row.created_at).toISOString(),
-          updatedAt: new Date(row.updated_at ?? row.created_at).toISOString(),
-          read: row.read_at !== null,
-        });
-      }
-      return result;
+      })();
     },
 
     markRead(recipientId: string, ids?: readonly string[]) {

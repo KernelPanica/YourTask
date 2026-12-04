@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Database,
   Columns,
   Kanban,
   Rows,
@@ -18,19 +19,23 @@ import {
   LockSimple,
   LinkSimple,
   Paperclip,
-  User,
+  ChatText,
 } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { LensBanner } from "./LensControl";
 import { AppBar } from "./AppBar";
+import { AccountMenu } from "./AccountMenu";
 import { UndoToast } from "../features/trash/Trash";
 import { NotificationBell } from "../features/notifications/Bell";
-import { CommandPalette } from "../features/search/SearchPage";
+import { CommandPalette } from "../features/search/CommandPalette";
 import type { Me } from "@yourtask/contracts";
 import { useBoards, useLiveTickets } from "../api/boards";
+import { useSpaces } from "../api/hooks";
+import { usePinnedLinks } from "../api/pinned-links";
 import { useI18n } from "../i18n";
 import { BrandMark } from "./Brand";
+import { SpaceWorkspaceNav, type SpaceTab } from "./SpaceWorkspaceNav";
 const SIDEBAR_MIN = 72;
 const SIDEBAR_MAX = 360;
 const SIDEBAR_KEY = "yourtask.sidebar-width";
@@ -39,6 +44,8 @@ const boundWidth = (width: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX
 export function AppShell({ me }: { me: Me }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
       const stored = localStorage.getItem(SIDEBAR_KEY);
@@ -59,6 +66,26 @@ export function AppShell({ me }: { me: Me }) {
   const header = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const boards = useBoards();
+  const spaces = useSpaces();
+  const boardId = location.pathname.match(/^\/boards\/([^/]+)/)?.[1];
+  const activeBoard = boards.data?.items.find((board) => board.id === boardId);
+  const spaceSlug = location.pathname.match(/^\/spaces\/([^/]+)/)?.[1];
+  const activeSpaceId = activeBoard?.owner.kind === "space" ? activeBoard.owner.spaceId : undefined;
+  const activeSpace = activeSpaceId
+    ? spaces.data?.items.find((space) => space.id === activeSpaceId)
+    : spaces.data?.items.find((space) => space.slug === (spaceSlug ? decodeURIComponent(spaceSlug) : ""));
+  const requestedSpaceTab = new URLSearchParams(location.search).get("tab") as SpaceTab | null;
+  const activeSpaceTab: SpaceTab = location.pathname.endsWith("/tree")
+    ? "tree"
+    : boardId && activeSpace
+      ? "boards"
+      : requestedSpaceTab && ["overview", "boards", "tickets", "milestones", "links", "settings"].includes(requestedSpaceTab)
+        ? requestedSpaceTab
+        : new URLSearchParams(location.search).has("q")
+          ? "tickets"
+          : "overview";
+  const spacePins = usePinnedLinks("space", activeSpace?.id);
+  const boardPins = usePinnedLinks("board", boardId);
   useLiveTickets();
 
   useEffect(() => {
@@ -75,17 +102,22 @@ export function AppShell({ me }: { me: Me }) {
     };
   }, []);
 
-  useEffect(() => setOpen(false), [location.pathname]);
+  useEffect(() => setOpen(false), [location.key]);
+  const dismissDrawer = useCallback(() => {
+    setOpen(false);
+    menuTrigger.current?.focus();
+  }, []);
   useEffect(() => {
     if (!open) return;
+    drawerClose.current?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !(event.target instanceof Element && event.target.closest(".bell__panel"))) {
-        setOpen(false);
-      }
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest(".bell__panel, [aria-modal='true']")) return;
+      dismissDrawer();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
+  }, [dismissDrawer, open]);
 
   const organization = [
     { to: "/", label: t("shell.spaces"), icon: SquaresFour, end: true },
@@ -99,23 +131,31 @@ export function AppShell({ me }: { me: Me }) {
     { to: "/teams", label: t("shell.teams"), icon: UsersFour, end: false },
     { to: "/guilds", label: t("shell.guilds"), icon: Stack, end: false },
     { to: "/dimensions", label: t("shell.dimensions"), icon: ListBullets, end: false },
+    ...(me.user.role !== "superadmin" && spaces.data?.items.some((space) => space.rights?.includes("tags"))
+      ? [{ to: "/tags", label: t("ticket.tags"), icon: Shapes, end: false }]
+      : []),
     { to: "/trash", label: t("shell.trash"), icon: Trash, end: false },
   ];
-  const meLinks = [
-    { to: "/settings/sessions", label: t("shell.sessions"), icon: DeviceMobile, end: false },
-    { to: `/people/${me.user.id}`, label: t("shell.profile"), icon: User, end: false },
-  ];
+  const meLinks = [{ to: "/settings/sessions", label: t("shell.sessions"), icon: DeviceMobile, end: false }];
+  const processEditor = { to: "/process-hints", label: t("shell.processHints"), icon: ChatText, end: false };
+  const canConfigureProcess =
+    !me.lens &&
+    (me.user.role === "superadmin" || spaces.data?.items.some((space) => space.rights?.includes("configure")));
   const setup =
     me.user.role === "superadmin"
       ? [
           { to: "/types", label: t("shell.types"), icon: Shapes, end: false },
           { to: "/fields", label: t("shell.fields"), icon: Rows, end: false },
+          ...(canConfigureProcess ? [processEditor] : []),
           { to: "/estimates", label: t("shell.estimates"), icon: Ruler, end: false },
           { to: "/link-types", label: t("shell.linkTypes"), icon: LinkSimple, end: false },
           { to: "/attachment-settings", label: t("shell.attachments"), icon: Paperclip, end: false },
+          { to: "/tags", label: t("ticket.tags"), icon: Shapes, end: false },
           { to: "/access", label: t("shell.access"), icon: LockSimple, end: false },
         ]
-      : [];
+      : canConfigureProcess
+        ? [processEditor]
+        : [];
 
   const renderLinks = (items: typeof organization) =>
     items.map(({ to, label, icon: Icon, end }) => (
@@ -142,16 +182,20 @@ export function AppShell({ me }: { me: Me }) {
       </a>
       <AppBar
         end={
-          <button
-            aria-controls="app-sidebar"
-            aria-expanded={open}
-            aria-label={t("common.openNavigation")}
-            className="ui-icon-button app-topbar__menu"
-            onClick={() => setOpen(!open)}
-            type="button"
-          >
-            <List aria-hidden="true" size={24} />
-          </button>
+          <>
+            <button
+              aria-controls="app-sidebar"
+              aria-expanded={open}
+              aria-label={t(open ? "common.closeNavigation" : "common.openNavigation")}
+              className="ui-icon-button app-topbar__menu"
+              onClick={() => setOpen(!open)}
+              ref={menuTrigger}
+              type="button"
+            >
+              <List aria-hidden="true" size={24} />
+            </button>
+            <AccountMenu user={me.user} onOpen={() => setOpen(false)} />
+          </>
         }
       />
       <aside className={`app-sidebar ${open ? "is-open" : ""}`} id="app-sidebar">
@@ -163,22 +207,26 @@ export function AppShell({ me }: { me: Me }) {
           <button
             aria-label={t("common.closeNavigation")}
             className="ui-icon-button app-sidebar__close"
-            onClick={() => setOpen(false)}
+            onClick={dismissDrawer}
+            ref={drawerClose}
             type="button"
           >
             <X aria-hidden="true" size={20} />
           </button>
         </div>
         <nav aria-label={t("shell.navigation")} className="app-navigation">
-          <NavLink
-            aria-label={t("shell.search")}
-            title={t("shell.search")}
-            className={({ isActive }) => `app-navigation__link ${isActive ? "is-active" : ""}`}
-            to="/search"
-          >
-            <MagnifyingGlass aria-hidden="true" size={20} />
-            <span>{t("shell.search")}</span>
-          </NavLink>
+          <div className="palette-navigation">
+            <NavLink
+              aria-label={t("shell.search")}
+              title={t("shell.search")}
+              className={({ isActive }) => `app-navigation__link ${isActive ? "is-active" : ""}`}
+              to="/search"
+            >
+              <MagnifyingGlass aria-hidden="true" size={20} />
+              <span>{t("shell.search")}</span>
+            </NavLink>
+            <CommandPalette spaceId={activeSpace?.id} />
+          </div>
           <div aria-label={t("shell.organization")} className="app-navigation__group" role="group">
             <span className="ui-eyebrow app-navigation__section">{t("shell.organization")}</span>
             {renderLinks(organization)}
@@ -200,26 +248,74 @@ export function AppShell({ me }: { me: Me }) {
               </NavLink>
             ))}
           </div>
+          {activeSpace && spacePins.data?.items.length ? (
+            <div
+              aria-label={t("pinned.space") + ": " + activeSpace.name}
+              className="app-navigation__group app-navigation__pinned"
+              role="group"
+            >
+              <span className="ui-eyebrow app-navigation__section">{t("pinned.space")}</span>
+              {spacePins.data.items.map((link) => (
+                <a
+                  className="app-navigation__link"
+                  href={link.url}
+                  key={link.id}
+                  rel={/^https?:/i.test(link.url) ? "noreferrer" : undefined}
+                  target={/^https?:/i.test(link.url) ? "_blank" : undefined}
+                  title={link.title}
+                >
+                  <LinkSimple aria-hidden="true" size={18} />
+                  <span>{link.title}</span>
+                </a>
+              ))}
+            </div>
+          ) : null}
+          {activeBoard && boardPins.data?.items.length ? (
+            <div aria-label={t("pinned.board")} className="app-navigation__group app-navigation__pinned" role="group">
+              <span className="ui-eyebrow app-navigation__section">{t("pinned.board")}</span>
+              {boardPins.data.items.map((link) => (
+                <a
+                  className="app-navigation__link"
+                  href={link.url}
+                  key={link.id}
+                  rel={/^https?:/i.test(link.url) ? "noreferrer" : undefined}
+                  target={/^https?:/i.test(link.url) ? "_blank" : undefined}
+                  title={link.title}
+                >
+                  <LinkSimple aria-hidden="true" size={18} />
+                  <span>{link.title}</span>
+                </a>
+              ))}
+            </div>
+          ) : null}
           <div aria-label={t("shell.me")} className="app-navigation__group" role="group">
             <span className="ui-eyebrow app-navigation__section">{t("shell.me")}</span>
             <NotificationBell sidebar />
             {renderLinks(meLinks)}
           </div>
-          {me.user.role === "superadmin" ? (
+          {me.user.role === "superadmin" && !me.lens ? (
+            <div aria-label={t("shell.administration")} className="app-navigation__group" role="group">
+              <span className="ui-eyebrow app-navigation__section">{t("shell.administration")}</span>
+              {renderLinks([{ to: "/settings/backup", label: t("backup.title"), icon: Database, end: false }])}
+            </div>
+          ) : null}
+          {setup.length ? (
             <div aria-label={t("shell.setup")} className="app-navigation__group" role="group">
               <span className="ui-eyebrow app-navigation__section">{t("shell.setup")}</span>
               {renderLinks(setup)}
-              <a
-                aria-label={t("shell.apiDocs")}
-                title={t("shell.apiDocs")}
-                className="app-navigation__link"
-                href="/api/docs"
-                rel="noreferrer"
-                target="_blank"
-              >
-                <BookOpen aria-hidden="true" size={20} />
-                <span>{t("shell.apiDocs")}</span>
-              </a>
+              {me.user.role === "superadmin" ? (
+                <a
+                  aria-label={t("shell.apiDocs")}
+                  title={t("shell.apiDocs")}
+                  className="app-navigation__link"
+                  href="/api/docs"
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  <BookOpen aria-hidden="true" size={20} />
+                  <span>{t("shell.apiDocs")}</span>
+                </a>
+              ) : null}
             </div>
           ) : null}
         </nav>
@@ -273,7 +369,7 @@ export function AppShell({ me }: { me: Me }) {
         <button
           aria-label={t("common.closeNavigation")}
           className="app-navigation__backdrop"
-          onClick={() => setOpen(false)}
+          onClick={dismissDrawer}
           type="button"
         />
       ) : null}
@@ -281,11 +377,11 @@ export function AppShell({ me }: { me: Me }) {
         <div className="app-header" ref={header}>
           <LensBanner me={me} />
         </div>
+        {activeSpace ? <SpaceWorkspaceNav activeTab={activeSpaceTab} space={activeSpace} /> : null}
         <main className="app-main" id="main-content" tabIndex={-1}>
           <Outlet />
         </main>
         <UndoToast />
-        <CommandPalette />
       </div>
     </div>
   );

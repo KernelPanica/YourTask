@@ -1,0 +1,88 @@
+/* Match YourWiki's short, direct motion without delaying controls or moving board cards. */
+@keyframes task-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes task-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes task-fade-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-animations="on"] :is(button, a, input, select, textarea) {
+    transition-property: background-color, border-color, box-shadow, color;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-standard);
+  }
+
+  :root[data-animations="on"]
+    :is(.task-account__panel:not([hidden]), .appswitch[open] > .appswitch-menu, .bell__panel) {
+    animation: task-panel-enter 180ms var(--ease-standard);
+  }
+
+  :root[data-animations="on"] .ui-dialog {
+    animation: task-dialog-enter 200ms var(--ease-standard);
+  }
+
+  :root[data-animations="on"] :is(.ui-dialog__backdrop, .app-navigation__backdrop) {
+    animation: task-fade-enter 180ms var(--ease-standard);
+  }
+
+  :root[data-animations="on"] :is(.ui-toast, .undo-toast, .bell__popup) {
+    animation: task-panel-enter 180ms var(--ease-standard);
+  }
+
+  /* Opacity preserves positioning for sticky toolbars and portals inside panels. */
+  :root[data-animations="on"] :is(.ui-tabs__panel, .page-heading, .auth-panel) {
+    animation: task-fade-enter 160ms var(--ease-standard);
+  }
+
+  :root[data-animations="on"] .app-sidebar {
+    transition: transform 200ms var(--ease-standard);
+  }
+
+  :root[data-animations="on"] .appswitch-chevron {
+    transition: transform 160ms var(--ease-standard);
+  }
+}
+
+/* Keep status text and the static loading icon visible when motion is disabled. */
+:root[data-animations="off"] *,
+:root[data-animations="off"] *::before,
+:root[data-animations="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

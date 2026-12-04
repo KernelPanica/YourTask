@@ -1,0 +1,91 @@
+.board-column-create {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.ui-dialog.board-create-dialog {
+  width: min(100%, 38rem);
+}
+
+.board-create-dialog .ui-dialog__body {
+  padding: 1rem 1.25rem 1.25rem;
+}
+
+.board-create {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.board-create .ui-field {
+  min-width: 0;
+  margin: 0;
+}
+
+.board-create__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.board-create__details {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-2);
+}
+
+.board-create__details summary {
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+
+.board-create__details > .ui-field {
+  margin-top: var(--space-3);
+}
+
+.board-create .loading-screen,
+.board-create .route-error {
+  margin: 0;
+}
+
+.board-column-create:hover,
+.board-column-create:focus-visible {
+  background: var(--color-surface-hover);
+  border-color: var(--color-primary);
+  color: var(--color-text);
+}
+
+@media (pointer: coarse) {
+  .board-column-create {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 40rem) {
+  .board-create-dialog .ui-dialog__body {
+    padding: 0.875rem;
+  }
+
+  .board-create__actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

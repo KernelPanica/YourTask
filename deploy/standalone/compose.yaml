@@ -1,0 +1,17 @@
+name: yourtask-standalone
+services:
+  yourtask:
+    image: ${YOURTASK_IMAGE:?Set YOURTASK_IMAGE to the supplied versioned image}
+    pull_policy: never
+    env_file: .env
+    environment:
+      YOURTASK_PROFILE: production
+      YOURTASK_TRUST_PROXY: "true"
+      YOURTASK_DATABASE_PATH: /data/yourtask.db
+      YOURTASK_ATTACHMENTS_PATH: /data/attachments
+      YOURTASK_SEED_TEST_DATA: "false"
+    ports:
+      - "127.0.0.1:${YOURTASK_PORT:-3000}:3000"
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

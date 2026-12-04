@@ -107,6 +107,76 @@ async function world() {
 const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 describe("boards are TQL filters", () => {
+  test("shared board cards project participating teams and only visible parts; team templates include shared work", async () => {
+    const { frogs, pigs, create, board, person, production } = await world();
+    const shared = await create("Общий билд", "task");
+    const first = await create("Часть Жаб", "task", { values: { team: frogs.id } });
+    const second = await create("Часть Хрюшек", "task", { values: { team: pigs.id } });
+    for (const child of [first, second]) {
+      const linked = await send(admin, "POST", `/api/v1/tickets/${child.key}/parents`, { parentKey: shared.key });
+      expect(linked.status, JSON.stringify(linked.body)).toBe(200);
+    }
+    app.db
+      .prepare("UPDATE tickets SET field_values = ? WHERE id = ?")
+      .run(JSON.stringify({ coordinator: person("ben").id }), shared.id);
+    const source = await board(admin, "Шаблон", "team = Frogs");
+    const captured = await send<{ id: string }>(admin, "POST", `/api/v1/boards/${source.id}/templates`, {
+      name: "Доска команды",
+      parameterKind: "team",
+    });
+    expect(captured.status, JSON.stringify(captured.body)).toBe(201);
+    const instance = await send<Board>(admin, "POST", `/api/v1/board-templates/${captured.body.id}/instantiate`, {
+      name: "Доска Жаб",
+      spaceId: production,
+      parameterId: frogs.id,
+      requestId: "board-test-shared",
+    });
+    expect(instance.status, JSON.stringify(instance.body)).toBe(201);
+    expect(instance.body.query).toContain("involvedTeams");
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const before = await view(anna, instance.body.id);
+    expect(before.cards.find(({ id }) => id === shared.id)).toMatchObject({
+      coordinator: { id: person("ben").id },
+      involvedTeams: [{ id: frogs.id }, { id: pigs.id }],
+      sharedWork: { total: 2, done: 0, parts: [{ id: first.id }, { id: second.id }] },
+    });
+    await send(admin, "PUT", `/api/v1/tickets/${second.key}/visibility`, {
+      version: (await get<Ticket>(admin, `/api/v1/tickets/${second.key}`)).body.version,
+      visibility: "title_only",
+    });
+    const after = await view(anna, instance.body.id);
+    const shown = after.cards.find(({ id }) => id === shared.id);
+    expect(shown?.involvedTeams).toEqual([{ id: frogs.id, name: frogs.name }]);
+    expect(shown?.sharedWork?.parts.map(({ id }) => id)).toEqual([first.id]);
+  });
+
+  test("rework summaries include only bugs visible in the same board filter", async () => {
+    const { frogs, pigs, create, board } = await world();
+    const feature = await create("Фича в тесте", "story", { values: { team: frogs.id } });
+    const included = await create("Баг на доске", "bug", { values: { team: frogs.id } });
+    const outside = await create("Баг другой команды", "bug", { values: { team: pigs.id } });
+    const hidden = await create("Скрытый баг", "bug", { values: { team: frogs.id } });
+    const insert = app.db.prepare(
+      "INSERT INTO ticket_rework (ticket_id, feature_id, found_in, decision, fix_state, rework_rounds) VALUES (?, ?, 'test', 'before_acceptance', 'waiting_fix', 2)",
+    );
+    for (const bug of [included, outside, hidden]) insert.run(bug.id, feature.id);
+    await send(admin, "PUT", `/api/v1/tickets/${hidden.key}/visibility`, {
+      version: hidden.version,
+      visibility: "title_only",
+    });
+    const frogsBoard = await board(admin, "Жабы", "team = Frogs");
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const seen = await view(anna, frogsBoard.id);
+    const storyCard = seen.cards.find((card) => card.id === feature.id);
+    expect(storyCard?.rework).toMatchObject({
+      active: 1,
+      bugs: [{ id: included.id, key: included.key, rounds: 2 }],
+    });
+    expect(JSON.stringify(seen)).not.toContain(outside.key);
+    expect(JSON.stringify(seen)).not.toContain(hidden.key);
+    expect(seen.cards.find((card) => card.id === included.id)?.reworkStoryIds).toEqual([feature.id]);
+  });
+
   test("the Frogs board and the GD lead board are one entity with different filters; the same ticket is on both", async () => {
     const { frogs, pigs, gd, create, board } = await world();
     const both = await create("Переключение персонажа в бою", "story", { values: { team: frogs.id, stream: [gd.id] } });
@@ -274,7 +344,7 @@ describe("moving cards between zones", () => {
       key: bug.key,
       version: bug.version,
       zoneId: "Ready",
-      outcome: "fixed",
+      outcome: "wont_fix",
     });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
   });
@@ -310,9 +380,52 @@ describe("moving cards between zones", () => {
       .map((card) => card.key);
     expect(ranked).toEqual(order);
   });
+
+  test("manual moves reject stale versions, foreign tickets and reordered anchors", async () => {
+    const { frogs, pigs, create, board } = await world();
+    const card = await create("На доске", "story", { values: { team: frogs.id } });
+    const first = await create("Первая опорная", "story", { values: { team: frogs.id } });
+    const second = await create("Вторая опорная", "story", { values: { team: frogs.id } });
+    const outsider = await create("Вне доски", "story", { values: { team: pigs.id } });
+    const manual = await board(admin, "Жабы", "team = Frogs", undefined, { sort: "manual" });
+    const path = `/api/v1/boards/${manual.id}`;
+    const zoneId = manual.zones.find((zone) => zone.statuses.includes("Backlog"))!.id;
+    const payload = { key: card.key, zoneId, statusId: card.statusId, version: card.version };
+    expect((await send(admin, "POST", `${path}/order`, { order: [outsider.key] })).status).toBe(422);
+    expect((await send(admin, "POST", `${path}/move`, { ...payload, order: [card.key, outsider.key] })).status).toBe(
+      422,
+    );
+    expect(
+      (await send(admin, "POST", `${path}/move`, { ...payload, version: card.version - 1, order: [card.key] })).status,
+    ).toBe(409);
+    expect(
+      (await send(admin, "POST", `${path}/move`, { ...payload, order: [second.key, card.key, first.key] })).status,
+    ).toBe(409);
+    expect((await view(admin, manual.id)).cards.find((item) => item.key === card.key)).toMatchObject({
+      rank: null,
+      version: card.version,
+    });
+    expect(
+      (await send(admin, "POST", `${path}/move`, { ...payload, order: [first.key, card.key, second.key] })).status,
+    ).toBe(200);
+  });
 });
 
 describe("zones", () => {
+  test("a user can explicitly expand a zone beyond the detail presets", () => {
+    const zones = [
+      { id: "root", name: "Root", parentId: null, statuses: [] },
+      { id: "phase", name: "Phase", parentId: "root", statuses: [] },
+      { id: "stage", name: "Stage", parentId: "phase", statuses: [] },
+      { id: "work", name: "Work", parentId: "stage", statuses: ["Creation", "Implementation"] },
+    ].map((zone, position) => ({ ...zone, position, wipLimit: null }));
+    const prefs = { detail: 3 as const, collapsed: [], hiddenLevels: [] };
+    expect(boardLayout(zones, prefs).columns.map((column) => column.id)).toEqual(["stage"]);
+    const expanded = boardLayout(zones, { ...prefs, expanded: ["stage", "work"] });
+    expect(expanded.columns.map((column) => column.status)).toEqual(["Creation", "Implementation"]);
+    expect(expanded.levels).toEqual([1, 2, 3, 4, 5]);
+  });
+
   test("a status without a zone goes to «Not mapped»; the zone tree can be rebuilt by the board owner", async () => {
     const { frogs, create, board, type, status } = await world();
     // Админ добавил «Review» в схему бага и не привязал к зоне (схему здесь правим прямо в базе).
@@ -400,6 +513,21 @@ describe("rights and creating from a board", () => {
     expect((await send(anna, "PATCH", `/api/v1/boards/${spaceBoard.id}`, { name: "x" })).status).toBe(403);
   });
 
+  test("a member creates in the initial column of their team board using only create permissions", async () => {
+    const { board, type, frogs } = await world();
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const teamBoard = await board(admin, "Жабы", "team = Frogs");
+    const created = await send<{ ticket: Ticket; onBoard: boolean }>(
+      anna,
+      "POST",
+      `/api/v1/boards/${teamBoard.id}/tickets`,
+      { typeId: type("task"), title: "Первая задача", zoneId: "Backlog", statusId: "status-task-backlog" },
+    );
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.ticket.values.team).toBe(frogs.id);
+    expect(titles(await view(anna, teamBoard.id))).toContain("Первая задача");
+  });
+
   test("«Create» on the Frogs board takes the team from the filter, so the card lands on the board", async () => {
     const { board, type } = await world();
     const frogsBoard = await board(admin, "Жабы", "team = Frogs or involvedTeams = Frogs");
@@ -413,12 +541,29 @@ describe("rights and creating from a board", () => {
     expect(created.body.onBoard).toBe(true);
     expect(titles(await view(admin, frogsBoard.id))).toContain("Новая стори Жаб");
   });
+
+  test("column creation attaches the selected parent without losing board defaults", async () => {
+    const { board, create, type, frogs } = await world();
+    const parent = await create("Сюжет для доски", "story");
+    const teamBoard = await board(admin, "Жабы", "team = Frogs");
+    const created = await send<{ ticket: Ticket; onBoard: boolean }>(
+      admin,
+      "POST",
+      `/api/v1/boards/${teamBoard.id}/tickets`,
+      { typeId: type("task"), title: "Дочерняя задача на доске", parentKey: parent.key },
+    );
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body).toMatchObject({
+      ticket: { relations: { parents: [{ key: parent.key }] }, values: { team: frogs.id } },
+      onBoard: true,
+    });
+  });
 });
 
 describe("live changes", () => {
   test("another person's change reaches an open board as a server-sent event, without data inside", async () => {
     const { frogs, create, board } = await world();
-    const story = await create("Живая", "story", { values: { team: frogs.id } });
+    const story = await create("Живая", "story", { values: { team: frogs.id, due_date: nextWeek } });
     const frogsBoard = await board(admin, "Жабы", "team = Frogs");
     const anna = (await signIn(app, { login: "anna" })).user;
     const address = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -443,13 +588,15 @@ describe("live changes", () => {
       const moved = await send(admin, "POST", `/api/v1/boards/${frogsBoard.id}/move`, {
         key: story.key,
         version: story.version,
-        zoneId: "Ready",
-        outcome: "done",
+        zoneId: "Production",
+        statusId: "status-story-creation",
       });
       expect(moved.status, JSON.stringify(moved.body)).toBe(200);
       await waitFor("event: tickets");
       expect(text).toContain("event: tickets\ndata: {}");
       expect(text).not.toContain(story.key);
+      expect((await send(anna, "POST", "/api/v1/me/sessions/revoke-all")).status).toBe(200);
+      expect((await reader.read()).done).toBe(true);
     } finally {
       controller.abort();
     }

@@ -1,0 +1,31 @@
+.absence-details {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.absence-details > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr);
+  gap: var(--space-3);
+}
+
+.absence-details dt {
+  color: var(--color-text-muted);
+}
+
+.absence-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.absence-details__reason {
+  white-space: pre-wrap;
+}
+
+@media (max-width: 560px) {
+  .absence-details > div {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+}

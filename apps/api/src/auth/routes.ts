@@ -1,3 +1,4 @@
+import { recordSecurityEvent } from "../security/audit.js";
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, lt } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
@@ -6,7 +7,7 @@ import type { AppConfig } from "../config.js";
 import type { Database, Orm } from "../db/index.js";
 import { authFlows, users } from "../db/schema.js";
 import { AppError, problemResponses } from "../errors.js";
-import { provisionUser, setLocale, toUser } from "../users/service.js";
+import { provisionUser, setAnimationsEnabled, setLocale, toUser } from "../users/service.js";
 import type { CatalogSync } from "../catalog/sync.js";
 import { IdentityProviderError, type IdentityProvider } from "./provider.js";
 import {
@@ -41,6 +42,7 @@ const userSchema = {
     name: { type: "string" },
     role: { type: "string", enum: ["superadmin", "member"] },
     locale: { type: "string", enum: LOCALES },
+    animationsEnabled: { type: "boolean" },
   },
 } as const;
 
@@ -142,8 +144,9 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
   { db, config, orm, provider, sessions, catalog },
 ) => {
   const redirectUri = provider.kind === "dev" ? CALLBACK_PATH : `${config.publicUrl}${CALLBACK_PATH}`;
+  const flowCookieName = config.secureCookies ? `__Secure-${FLOW_COOKIE}` : FLOW_COOKIE;
   const flowCookie = (value: string, maxAge: number) =>
-    `${FLOW_COOKIE}=${value}; Max-Age=${maxAge}; Path=/api/v1/auth; HttpOnly; SameSite=Lax${config.secureCookies ? "; Secure" : ""}`;
+    `${flowCookieName}=${value}; Max-Age=${maxAge}; Path=/api/v1/auth; HttpOnly; SameSite=Lax${config.secureCookies ? "; Secure" : ""}`;
 
   async function startFlow(reply: FastifyReply, method: LoginMethod, returnTo: string, requireMfa: boolean) {
     const state = randomBytes(24).toString("base64url");
@@ -182,8 +185,29 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
   }
 
   function failLogin(reply: FastifyReply, code: ErrorCode) {
+    recordSecurityEvent(db, { id: null, name: "Sign-in" }, "auth.failure", { code });
     return reply.header("Set-Cookie", flowCookie("", 0)).redirect(`/login?error=${code}`, 302);
   }
+
+  app.get(
+    "/api/v1/auth/config",
+    {
+      schema: {
+        tags: ["auth"],
+        summary: "Public sign-in provider type",
+        response: {
+          200: {
+            type: "object",
+            required: ["provider"],
+            properties: {
+              provider: { type: "string", enum: ["yourspace", "external"] },
+            },
+          },
+        },
+      },
+    },
+    async () => ({ provider: config.authProvider }),
+  );
 
   app.get(
     "/api/v1/auth/login",
@@ -229,7 +253,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     },
     async (request, reply) => {
       const { code, state, error } = request.query as { code?: string; state?: string; error?: string };
-      const cookieState = readCookie(request, FLOW_COOKIE);
+      const cookieState = readCookie(request, flowCookieName);
       if (!state || !cookieState || cookieState !== state) return failLogin(reply, "login_expired");
 
       const flow = orm
@@ -259,14 +283,18 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
 
       try {
         // Свежий профиль из каталога: новый участник входит сразу, деактивированный — нет.
-        await catalog.refresh(identity.subject);
+        if (config.authProvider === "yourspace") await catalog.refresh(identity.subject);
       } catch (catalogError) {
         request.log.warn({ err: catalogError }, "Catalog refresh before sign-in failed");
       }
 
       let user;
       try {
-        user = provisionUser(orm, identity, config.superadminEmails);
+        user = provisionUser(orm, identity, config.superadminEmails, {
+          issuer: config.yourspace.mode === "oidc" ? config.yourspace.issuer : "urn:yourtask:development",
+          external: config.authProvider === "external",
+          bootstrapSubject: config.bootstrapAdminSubject,
+        });
       } catch (provisionError) {
         if (provisionError instanceof AppError) {
           request.log.warn({ subject: identity.subject, code: provisionError.code }, provisionError.message);
@@ -278,13 +306,14 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         request.log.warn({ userId: user.id }, "Sign-in of a deactivated person was refused");
         return failLogin(reply, "account_deactivated");
       }
-      if (user.role === "superadmin" && !identity.mfa) {
+      if ((user.role === "superadmin" || config.bootstrapAdminSubject === identity.subject) && !identity.mfa) {
         // Администратору нужна вторая проверка: просим YourSpace о step-up один раз.
         if (!flow.requireMfa) return startFlow(reply, flow.method, flow.returnTo, true);
         request.log.warn({ userId: user.id }, "Superadmin sign-in without a second factor was refused");
         return failLogin(reply, "mfa_required");
       }
 
+      if (request.auth) sessions.revoke(request.auth.realUser.id, request.auth.session.id);
       const session = sessions.create({
         userId: user.id,
         method: identity.method,
@@ -294,6 +323,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         yourspaceToken: identity.accessToken,
         yourspaceTokenExpiresAt: identity.accessTokenExpiresAt,
       });
+      recordSecurityEvent(db, user, "auth.sign_in", { method: identity.method, mfa: identity.mfa });
       request.log.info({ userId: user.id, method: identity.method, mfa: identity.mfa }, "Signed in");
       return reply
         .header("Set-Cookie", [
@@ -316,6 +346,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     async (request, reply) => {
       const auth = requireAuth(request);
       sessions.revoke(auth.realUser.id, auth.session.id);
+      recordSecurityEvent(db, auth.realUser, "session.logout", { sessionId: auth.session.id });
       return reply.header("Set-Cookie", clearSessionCookie(config.secureCookies)).code(204).send();
     },
   );
@@ -337,20 +368,31 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     {
       schema: {
         tags: ["me"],
-        summary: "Update profile preferences (interface language)",
+        summary: "Update profile preferences",
         body: {
           type: "object",
           additionalProperties: false,
-          required: ["locale"],
-          properties: { locale: { type: "string", enum: LOCALES } },
+          minProperties: 1,
+          properties: {
+            locale: { type: "string", enum: LOCALES },
+            animationsEnabled: { type: "boolean" },
+          },
         },
         response: { 200: meSchema, ...problemResponses },
       },
     },
     async (request) => {
       const auth = requireAuth(request);
-      const { locale } = request.body as { locale: (typeof LOCALES)[number] };
-      return toMe({ ...auth, realUser: setLocale(orm, auth.realUser.id, locale) }, db);
+      const { locale, animationsEnabled } = request.body as {
+        locale?: (typeof LOCALES)[number];
+        animationsEnabled?: boolean;
+      };
+      let realUser = auth.realUser;
+      if (locale !== undefined) realUser = setLocale(orm, realUser.id, locale);
+      if (animationsEnabled !== undefined) {
+        realUser = setAnimationsEnabled(orm, realUser.id, animationsEnabled);
+      }
+      return toMe({ ...auth, realUser }, db);
     },
   );
 
@@ -394,8 +436,30 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       const auth = requireAuth(request);
       const { sessionId } = request.params as { sessionId: string };
       if (!sessions.revoke(auth.realUser.id, sessionId)) throw new AppError(404, "not_found", "Session not found");
+      recordSecurityEvent(db, auth.realUser, "session.revoke", { sessionId });
       if (sessionId === auth.session.id) reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
       return reply.code(204).send();
+    },
+  );
+
+  app.post(
+    "/api/v1/me/sessions/revoke-all",
+    {
+      schema: {
+        tags: ["me"],
+        summary: "Revoke all my sessions, including the current one",
+        response: {
+          200: { type: "object", required: ["revoked"], properties: { revoked: { type: "integer" } } },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const auth = requireAuth(request);
+      const revoked = sessions.revokeAll(auth.realUser.id);
+      recordSecurityEvent(db, auth.realUser, "session.revoke_all", { revoked });
+      reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
+      return { revoked };
     },
   );
 
@@ -413,7 +477,9 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     },
     async (request) => {
       const auth = requireAuth(request);
-      return { revoked: sessions.revokeAll(auth.realUser.id, auth.session.id) };
+      const revoked = sessions.revokeAll(auth.realUser.id, auth.session.id);
+      recordSecurityEvent(db, auth.realUser, "session.revoke_others", { revoked });
+      return { revoked };
     },
   );
 
@@ -440,6 +506,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         .get();
       if (!target) throw new AppError(404, "not_found", "User not found");
       const revoked = sessions.revokeAll(target.id);
+      recordSecurityEvent(db, auth.realUser, "session.admin_revoke", { targetId: target.id, revoked });
       request.log.info({ adminId: auth.user.id, userId: target.id, revoked }, "Sessions revoked by administrator");
       return { revoked };
     },

@@ -32,10 +32,22 @@ async function catalog() {
   return { types, fields, scales, type, field, scale };
 }
 
+const starterNames = [
+  "Цель",
+  "Эпик",
+  "Стори",
+  "Задача",
+  "Баг",
+  "Реквест",
+  "Билд",
+  "Отсутствие",
+  "Баг-репорт плейтеста",
+];
+
 describe("start data after installation", () => {
-  test("six start types, three start templates, T-shirt and days scales, default converter", async () => {
+  test("starter types, their templates, T-shirt and days scales, default converter", async () => {
     const { types, type, scale } = await catalog();
-    expect(types.map((item) => item.name)).toEqual(["Цель", "Эпик", "Стори", "Задача", "Баг", "Реквест"]);
+    expect(types.map((item) => item.name).sort()).toEqual([...starterNames].sort());
     expect(types.every((item) => item.system && /^#[0-9A-F]{6}$/.test(item.color))).toBe(true);
     expect(type("story").templates.map((item) => item.name)).toEqual(["Стори"]);
     expect(type("task").templates.map((item) => item.name)).toEqual(["Обычная задача"]);
@@ -338,7 +350,9 @@ describe("subordination rules", () => {
 describe("rights and isolation", () => {
   test("members read the structure but cannot change it; test types are hidden from regular users", async () => {
     const anna = (await signIn(app, { login: "anna" })).user;
-    expect((await items<TicketType>(anna, "/api/v1/ticket-types")).length).toBe(6);
+    expect((await items<TicketType>(anna, "/api/v1/ticket-types")).map(({ name }) => name).sort()).toEqual(
+      [...starterNames].sort(),
+    );
     expect(
       (await send(anna, "POST", "/api/v1/ticket-types", { name: "X", color: "#000000", icon: "flag" })).body.code,
     ).toBe("forbidden");

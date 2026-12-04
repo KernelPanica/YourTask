@@ -1,0 +1,34 @@
+.milestones { display: grid; gap: var(--space-4); }
+.milestones > p { margin: 0; }
+.milestones__board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: var(--space-6);
+  padding: var(--space-6);
+  margin: 0;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+}
+.milestones__card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-top: 3px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-panel);
+  overflow-wrap: anywhere;
+}
+.milestones__magnet { align-self: center; color: var(--color-primary-soft); }
+.milestones__card h3 { margin: 0; font-size: var(--text-lg); }
+.milestones__card p { margin: 0; }
+.milestones__card .link-action { margin-top: auto; }
+.milestone-action { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); max-width: 320px; }
+@media (max-width: 600px) { .milestones__board { padding: var(--space-3); gap: var(--space-3); } }

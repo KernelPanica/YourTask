@@ -10,6 +10,7 @@ COPY package.json package-lock.json ./
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
+COPY vendor ./vendor
 RUN npm ci
 
 COPY tsconfig.base.json ./
@@ -24,6 +25,10 @@ ENV NODE_ENV=production \
     YOURTASK_DATABASE_PATH=/data/yourtask.db
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gnupg python3 tar \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/contracts/package.json ./packages/contracts/package.json
@@ -32,6 +37,8 @@ COPY --from=build /app/apps/api/package.json ./apps/api/package.json
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY --from=build /app/apps/api/drizzle ./apps/api/drizzle
 COPY --from=build /app/apps/web/dist ./apps/web/dist
+COPY deploy/backup.sh ./deploy/backup.sh
+COPY deploy/link-identity.mjs ./deploy/link-identity.mjs
 
 RUN mkdir -p /data && chown -R node:node /data
 USER node

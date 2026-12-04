@@ -142,11 +142,13 @@ export function QueryEditor({
   onChange,
   onSubmit,
   vocabulary,
+  serverProblem,
 }: {
   value: string;
   onChange(text: string): void;
   onSubmit(text: string): void;
   vocabulary: TqlVocabulary | undefined;
+  serverProblem?: TqlProblem | null;
 }) {
   const { t } = useI18n();
   const [mode, setMode] = useState<"chips" | "text">(() => {
@@ -158,6 +160,7 @@ export function QueryEditor({
   });
   const customFields = useMemo(() => (vocabulary?.customFields ?? []).map((field) => field.key), [vocabulary]);
   const checked = useMemo(() => checkTql(value, { customFields }), [value, customFields]);
+  const problem = serverProblem ?? (!checked.ok && value.trim() ? checked.problem : null);
   const switchTo = (next: "chips" | "text") => {
     setMode(next);
     try {
@@ -189,13 +192,16 @@ export function QueryEditor({
         {chipsBlocked ? <span className="ui-field__hint">{t("tql.fixToChips")}</span> : null}
       </div>
       {mode === "chips" && checked.ok ? (
-        <ChipsEditor onChange={(query) => onChange(printTql(query))} query={checked.query} vocabulary={vocabulary} />
+        <>
+          <ChipsEditor onChange={(query) => onChange(printTql(query))} query={checked.query} vocabulary={vocabulary} />
+          {problem ? <TqlProblemView problem={problem} text={value} /> : null}
+        </>
       ) : (
         <TextEditor
           customFields={customFields}
           onChange={onChange}
           onSubmit={onSubmit}
-          problem={!checked.ok && value.trim() ? checked.problem : null}
+          problem={problem}
           value={value}
           vocabulary={vocabulary}
         />
@@ -371,8 +377,13 @@ function ChipsEditor({
       <div className="chips-order">
         <span className="ui-eyebrow">{t("tql.orderBy")}</span>
         {orderBy.map((item, index) => (
-          <span className="chip" key={`${item.field}-${index}`}>
-            {item.field} {item.dir}
+          <span
+            className="chip chip--sort"
+            key={`${item.field}-${index}`}
+            title={`${item.field} ${t(`tql.sort.${item.dir}` as MessageKey)}`}
+          >
+            <span>{item.field === "updated" ? t("tql.field.updated") : item.field}</span>
+            <span aria-hidden="true">{item.dir === "asc" ? "↑" : "↓"}</span>
             <button
               aria-label={t("tql.removeOrder", { field: item.field })}
               className="chip__remove"
@@ -603,6 +614,8 @@ function ConditionForm({
   });
   const [not, setNot] = useState(initialNot);
   const isFunction = subject.startsWith("fn:");
+  const predicate = PREDICATES.find((fn) => `fn:${fn.name}` === subject);
+  const hasArguments = Boolean(predicate?.args.length);
   const field: TqlFieldInfo | null =
     isFunction || !subject ? null : (tqlField(subject) ?? { name: subject, kind: "custom" });
   const operators = field ? operatorsFor(field) : [];
@@ -623,7 +636,7 @@ function ConditionForm({
   const save = () => {
     if (!ready) return;
     if (isFunction) {
-      onSave({ kind: "pred", name: subject.slice(3), args: parts.map(valueFromInput) }, not);
+      onSave({ kind: "pred", name: subject.slice(3), args: hasArguments ? parts.map(valueFromInput) : [] }, not);
       return;
     }
     const name = field?.name ?? subject;
@@ -665,7 +678,7 @@ function ConditionForm({
           ))}
         </Select>
       ) : null}
-      {needsValue || isFunction ? (
+      {needsValue || (isFunction && hasArguments) ? (
         <span className="ui-field">
           <label className="ui-field__label" htmlFor={`${listId}-value`}>
             {isFunction ? t("tql.arguments") : op === "in" || op === "not in" ? t("tql.values") : t("tql.value")}

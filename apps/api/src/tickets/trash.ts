@@ -26,6 +26,7 @@ import { json, placeholders } from "../ticket-types/common.js";
 import type { HistoryActor } from "./history.js";
 import { ticketService, type TicketRow, type TicketService } from "./service.js";
 import { notifier } from "../notifications/service.js";
+import { recordSecurityEvent, type SecurityActor } from "../security/audit.js";
 
 /**
  * Корзина (R-2.22), удаление родителя с выбором для детей и след родителя (R-2.8), права R-5.2
@@ -581,13 +582,16 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
             purgeAt: new Date((row.deleted_at as number) + retention).toISOString(),
             relations: (alive.get(row.id) as { n: number }).n,
             canRestore: rights.has("restore"),
-            canPurge: rights.has("purge"),
+            canPurge: ctx.superadmin && rights.has("purge"),
           };
         });
     },
 
     /** Досрочная окончательная очистка — только суперадмин (R-5.2). */
     async purge(viewer: UserRow, realUser: UserRow, keys: readonly string[]) {
+      if (viewer.role !== "superadmin" || viewer.lensProfileId || realUser.role !== "superadmin") {
+        throw forbidden("purge");
+      }
       const ctx = access.context(viewer);
       const rows = [...new Set(keys.map((key) => key.trim().toUpperCase()))].map((key) => {
         const row = tickets.deletedRow(viewer, key);
@@ -604,8 +608,7 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
           { field: "keys", message: "the «purge» right is missing" },
         ]);
       }
-      await service.purgeRows(rows, tickets.actorOf(viewer, "purge"));
-      access.log(realUser, "ticket.purge", { keys: rows.map((row) => row.key) });
+      await service.purgeRows(rows, tickets.actorOf(viewer, "purge"), realUser);
       return { purged: rows.map(ref) };
     },
 
@@ -613,7 +616,11 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
      * Очистка: содержимое, люди, файлы и комментарии уходят; остаются ключ и название (как в следах детей),
      * и история (R-2.22, R-2.25). Ключ не переиспользуется — счётчик только растёт (R-2.6).
      */
-    async purgeRows(rows: readonly TicketRow[], actor: HistoryActor) {
+    async purgeRows(
+      rows: readonly TicketRow[],
+      actor: HistoryActor,
+      auditActor: SecurityActor = { id: null, name: "System" },
+    ) {
       const files: string[] = [];
       const uploads: string[] = [];
       db.transaction(() => {
@@ -654,6 +661,11 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
             now,
           );
         }
+        if (rows.length)
+          recordSecurityEvent(db, auditActor, "ticket.purge", {
+            keys: rows.map((row) => row.key),
+            source: actor.source === "system" ? "scheduled" : "manual",
+          });
       })();
       const fileOf = (key: string) => join(attachmentsRoot, "files", key.slice(0, 2), key);
       for (const key of files) await rm(fileOf(key), { force: true });
@@ -673,12 +685,14 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
     },
 
     updateSettings(viewer: UserRow, retentionDays: number) {
-      db.prepare("UPDATE trash_settings SET retention_days = ?, updated_by = ?, updated_at = ? WHERE id = 1").run(
-        retentionDays,
-        viewer.id,
-        Date.now(),
-      );
-      access.log(viewer, "trash.settings", { retentionDays });
+      db.transaction(() => {
+        db.prepare("UPDATE trash_settings SET retention_days = ?, updated_by = ?, updated_at = ? WHERE id = 1").run(
+          retentionDays,
+          viewer.id,
+          Date.now(),
+        );
+        access.log(viewer, "trash.settings", { retentionDays });
+      })();
       return settings();
     },
 
@@ -943,7 +957,7 @@ export const trashRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      const auth = requireAuth(request);
+      const auth = requireSuperadmin(request);
       return service.purge(auth.user, auth.realUser, (request.body as { keys: string[] }).keys);
     },
   );

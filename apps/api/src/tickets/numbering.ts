@@ -155,6 +155,18 @@ export function numberingService(db: Database, tree: TreeStore, history: ReturnT
 
     /** Место нового верхнего тикета в пространстве: в конец или перед указанным. */
     rootPosition(spaceId: string, beforeId?: string | null) {
+      // Appending only needs the final root, not every root in the space.
+      if (!beforeId) {
+        const last = db
+          .prepare(
+            `SELECT t.root_position AS p FROM tickets t
+          WHERE t.space_id = ? AND t.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM ticket_parents x WHERE x.child_id = t.id)
+          ORDER BY t.root_position DESC, t.number DESC LIMIT 1`,
+          )
+          .get(spaceId) as { p: number | null } | undefined;
+        return (last?.p ?? 0) + 1;
+      }
       const rows = db
         .prepare(
           `SELECT t.id, t.root_position AS p FROM tickets t WHERE t.space_id = ? AND t.deleted_at IS NULL

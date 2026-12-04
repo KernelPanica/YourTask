@@ -1,0 +1,124 @@
+.ui-dialog.type-create-dialog {
+  width: min(100%, 640px);
+}
+
+fieldset.type-icon-editor {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.type-icon-editor > legend {
+  padding-inline: var(--space-2);
+  font-weight: 600;
+}
+
+.type-icon-editor__preview {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.type-icon-editor__preview .type-mark {
+  width: 40px;
+  height: 40px;
+}
+
+.type-icon-editor__library,
+fieldset.type-icon-editor__backgrounds {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--space-2);
+}
+
+.type-icon-editor__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.type-icon-editor__option {
+  position: relative;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.type-icon-editor__option:hover,
+.type-icon-editor__option:has(:checked) {
+  border-color: var(--color-primary-soft);
+  background: var(--color-primary-muted);
+}
+
+.type-icon-editor__option:has(:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.type-icon-editor__option:has(:disabled) {
+  cursor: default;
+}
+
+.type-icon-editor__swatch {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: var(--radius-sm);
+}
+
+.type-icon-editor__selected {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+}
+
+.type-icon-editor__swatch svg,
+.type-icon-editor__selected {
+  padding: 1px;
+  border-radius: 50%;
+  background: #fff;
+  color: #111;
+}
+
+.type-icon-editor__custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.type-icon-editor__custom input {
+  width: 72px;
+  padding: 4px;
+}
+
+.type-icon-editor__custom code {
+  padding-bottom: var(--space-2);
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 760px) {
+  fieldset.type-icon-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .type-icon-editor__option {
+    width: 44px;
+    height: 44px;
+  }
+}

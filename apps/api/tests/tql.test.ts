@@ -227,7 +227,7 @@ describe("full text (R-2.28)", () => {
     const value = await search(admin, "team = Toads");
     expect(value.body.tql).toMatchObject({ code: "unknown_value", found: "Toads" });
     const later = await search(admin, "overloaded()");
-    expect(later.body.tql).toMatchObject({ code: "not_available", detail: "YT-19" });
+    expect(later.status).toBe(200);
   });
 });
 
@@ -315,4 +315,38 @@ describe("saved filters (R-2.28)", () => {
       "tql_invalid",
     );
   });
+});
+
+test("import aliases resolve exactly across projects and incomplete history yields unknown metric dates", async () => {
+  const { create } = await world();
+  const general = await create("Imported general");
+  const core = await create("Imported core");
+  const other = await create("Imported 570");
+  for (const [ticket, project, ref] of [
+    [general, "General", 57],
+    [core, "Core", 57],
+    [other, "General", 570],
+  ] as const) {
+    app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE id = ?").run(`${project} #${ref}`, ticket.id);
+    for (const alias of [`${project.toLowerCase()}-fk #${ref}`, `T-${ref}`])
+      app.db.prepare("INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)").run(ticket.id, alias);
+  }
+  expect(keysOf(await search(admin, 'key = "T-57"'))).toEqual(["Imported core", "Imported general"]);
+  expect(keysOf(await search(admin, 'legacyNumber = "general-fk #57"'))).toEqual(["Imported general"]);
+  expect(keysOf(await search(admin, 'text ~ "general-fk #57"'))).toEqual(["Imported 570", "Imported general"]);
+  expect(keysOf(await search(admin, 'legacyNumber in ("T-57")'))).toEqual(["Imported core", "Imported general"]);
+
+  const active = app.db.prepare("SELECT id FROM scheme_statuses WHERE category = 'in_progress' LIMIT 1").get() as {
+    id: string;
+  };
+  app.db
+    .prepare("INSERT INTO ticket_history (ticket_id, at, source, field, to_value) VALUES (?, ?, 'system', 'status', ?)")
+    .run(general.id, Date.parse("2024-01-01T00:00:00Z"), JSON.stringify({ raw: active.id, text: "Active" }));
+  expect(keysOf(await search(admin, `key = ${general.key} and actualStart is not empty`))).toEqual([
+    "Imported general",
+  ]);
+  app.db.prepare("UPDATE tickets SET history_incomplete = 1 WHERE id = ?").run(general.id);
+  expect(keysOf(await search(admin, `key = ${general.key} and actualStart is not empty`))).toEqual([]);
+  expect(keysOf(await search(admin, `key = ${general.key} and actualStart is empty`))).toEqual(["Imported general"]);
+  expect(keysOf(await search(admin, `key = ${general.key} and dueShifts = 0`))).toEqual([]);
 });

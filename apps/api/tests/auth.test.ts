@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { TEST_PASSWORD } from "../src/testing/accounts.js";
 import { client, createTestApp, csrf, hiddenFields, location, me, signIn } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -112,4 +113,47 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
     const invalid = await user.request("PATCH", "/api/v1/me", { locale: "de" }, await csrf(user));
     expect(invalid.json().code).toBe("validation_failed");
   });
+
+  test("animation preference is stored per user", async () => {
+    app = await createTestApp();
+    const { user } = await signIn(app);
+    expect((await me(user)).json().user.animationsEnabled).toBe(true);
+    const response = await user.request("PATCH", "/api/v1/me", { animationsEnabled: false }, await csrf(user));
+    expect(response.statusCode).toBe(200);
+    expect(response.json().user.animationsEnabled).toBe(false);
+    expect((await me(user)).json().user.animationsEnabled).toBe(false);
+    const invalid = await user.request("PATCH", "/api/v1/me", { animationsEnabled: "off" }, await csrf(user));
+    expect(invalid.json().code).toBe("validation_failed");
+  });
+});
+
+test("secure sessions and login flows use cookie prefixes", async () => {
+  app = await createTestApp({ secureCookies: true });
+  const { response, user } = await signIn(app);
+  expect(response.statusCode).toBe(302);
+  expect(user.jar.get("__Host-yourtask_session")).toBeTruthy();
+  expect(user.jar.get("yourtask_session")).toBeUndefined();
+  expect(String(response.headers["set-cookie"])).toContain("__Secure-yourtask_login=");
+  expect(String(response.headers["set-cookie"])).toContain("Secure");
+  expect((await me(user)).statusCode).toBe(200);
+  const logout = await user.request("POST", "/api/v1/auth/logout", undefined, await csrf(user));
+  expect(String(logout.headers["set-cookie"])).toContain("__Host-yourtask_session=; Max-Age=0");
+});
+
+test("same-browser reauthentication rotates and revokes the old session", async () => {
+  app = await createTestApp();
+  const { user } = await signIn(app);
+  const oldCookie = user.jar.header();
+  const oldId = (await me(user)).json().session.id;
+  const start = await user.request("GET", "/api/v1/auth/login");
+  const form = await user.request("GET", location(start));
+  const authorized = await user.form("/dev/yourspace/authorize", {
+    ...hiddenFields(form.body),
+    login: "anna",
+    password: TEST_PASSWORD,
+  });
+  const callback = await user.request("GET", location(authorized));
+  expect(callback.statusCode).toBe(302);
+  expect((await me(user)).json().session.id).not.toBe(oldId);
+  expect((await app.inject({ method: "GET", url: "/api/v1/me", headers: { cookie: oldCookie } })).statusCode).toBe(401);
 });

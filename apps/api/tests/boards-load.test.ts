@@ -1,3 +1,4 @@
+import { recordLoadMeasurement } from "./load-measure.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -110,7 +111,7 @@ describe(`a board of ${ON_BOARD} cards over ${COUNT.toLocaleString("en")} ticket
       expect(response.statusCode, response.body).toBe(200);
       const body = response.json() as BoardView;
       expect(body.cards).toHaveLength(ON_BOARD);
-      process.stdout.write(
+      recordLoadMeasurement(
         `R-3.4 board round ${round}: ${Math.round(wall)} ms, server ${body.tookMs} ms, ${body.cards.length} cards\n`,
       );
       expect(wall, `${Math.round(wall)} ms`).toBeLessThan(2000);

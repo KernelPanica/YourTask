@@ -1,17 +1,26 @@
-import { LockSimple, Prohibit, Target, TreeStructure, Tray } from "@phosphor-icons/react";
+import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
+import { TicketTypeSelect } from "./TicketTypeSelect";
+import { ParentSuggestions, useParentSuggestions } from "./ParentSuggestions";
+import { MechanicHint } from "../onboarding/MechanicHint";
+import { LockSimple, Plus, Prohibit, Target, Tray } from "@phosphor-icons/react";
 import { useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { Space, TicketSummary, TicketType } from "@yourtask/contracts";
-import { useCreateTicket, useScheme, useTicketTypes, useTickets } from "../../api/hooks";
-import { Badge, Button, Card, Input, Select } from "../../components/ui";
+import { useCreateTicket, useMe, useScheme, useTicketTypes, useTickets } from "../../api/hooks";
+import { useAbsencePeople } from "../../api/absence";
+import { Badge, Button, Card, Dialog, Input } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
+import { AbsenceFields, type AbsenceDraft } from "./AbsenceFields";
 
-/** Тикеты пространства (YT-06): быстрое создание одной строкой, создание по шаблону, список. */
+/** Тикеты пространства (YT-06): компактный композер, создание по шаблону, список. */
 export function TicketsPanel({ space }: { space: Space }) {
   const { t } = useI18n();
+  const [creating, setCreating] = useState(false);
+  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const canCreate = space.rights.includes("create");
   const [archived, setArchived] = useState(false);
   const [sort, setSort] = useState<"number" | "flow" | "coverage">("number");
   // Поиск из адреса: ссылка «parentTrace(AOS-199)» со следа родителя открывает список бывших детей.
@@ -25,9 +34,6 @@ export function TicketsPanel({ space }: { space: Space }) {
     <section aria-labelledby="tickets-title" className="tickets-panel">
       <div className="tickets-panel__head">
         <h2 id="tickets-title">{t("tickets.title")}</h2>
-        <Link className="nav-link" to={`/spaces/${space.slug}/tree`}>
-          <TreeStructure aria-hidden="true" size={16} /> {t("tree.open")}
-        </Link>
         <label className="tickets-panel__sort">
           <span className="ui-field__hint">{t("tickets.sort")}</span>
           <select
@@ -44,19 +50,46 @@ export function TicketsPanel({ space }: { space: Space }) {
           <input checked={archived} onChange={(e) => setArchived(e.target.checked)} type="checkbox" />
           {t("tickets.showArchived")}
         </label>
+        {canCreate ? (
+          <Button aria-haspopup="dialog" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" size={18} />
+            {t("tickets.create")}
+          </Button>
+        ) : null}
       </div>
       <form
         className="tickets-panel__search"
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
           event.preventDefault();
           const value = String(new FormData(event.currentTarget).get("q") ?? "").trim();
-          setParams(value ? { q: value } : {}, { replace: true });
+          const next = new URLSearchParams(params);
+          if (value) next.set("q", value);
+          else next.delete("q");
+          setParams(next, { replace: true });
         }}
         role="search"
       >
         <Input defaultValue={query} hint={t("tickets.searchHint")} key={query} label={t("tickets.search")} name="q" />
       </form>
-      {space.rights.includes("create") ? <QuickCreate space={space} types={types.data?.items ?? []} /> : null}
+      {canCreate && creating ? (
+        <CreateTicketDialog
+          onClose={() => setCreating(false)}
+          onCreated={(key) => {
+            setCreatedKey(key);
+            setCreating(false);
+          }}
+          space={space}
+          types={types.data?.items ?? []}
+        />
+      ) : null}
+      {createdKey ? (
+        <p className="ticket-create__success" role="status">
+          {t("tickets.createdOnSpace", { key: createdKey })}{" "}
+          <Link className="link-action" to={`/tickets/${createdKey}`}>
+            {t("board.openTicket")}
+          </Link>
+        </p>
+      ) : null}
       {tickets.isPending ? <Loading /> : null}
       {tickets.isError ? <ErrorState error={tickets.error} onRetry={() => void tickets.refetch()} /> : null}
       {tickets.data?.items.length === 0 ? (
@@ -92,7 +125,7 @@ function TicketCard({ ticket, type, space }: { ticket: TicketSummary; type: Tick
     <li>
       <article className="ui-card ticket-card" onClick={open}>
         <div className="ticket-card__top">
-          {type ? <TypeMark color={type.color} icon={type.icon} size={16} /> : null}
+          {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} size={16} /> : null}
           <span className="ticket-key">{ticket.key}</span>
           {ticket.numbers.length ? (
             <span className="flow-number" title={t("flow.hint")}>
@@ -137,67 +170,152 @@ function TicketCard({ ticket, type, space }: { ticket: TicketSummary; type: Tick
   );
 }
 
-function QuickCreate({ space, types }: { space: Space; types: TicketType[] }) {
+function CreateTicketDialog({
+  space,
+  types,
+  onClose,
+  onCreated,
+}: {
+  space: Space;
+  types: TicketType[];
+  onClose(): void;
+  onCreated(key: string): void;
+}) {
   const { t } = useI18n();
   const create = useCreateTicket();
-  const navigate = useNavigate();
   const errorText = useErrorText();
   const [title, setTitle] = useState("");
   const [typeId, setTypeId] = useState("");
   const [templateId, setTemplateId] = useState("");
-  const type = types.find((item) => item.id === typeId) ?? types.find((item) => item.key === "task") ?? types[0];
+  const type =
+    types.find((item) => item.id === typeId) ?? types.find((item) => item.key === "task") ?? types[0];
+  const templates = type?.templates ?? [];
+  const isAbsence = type?.key.toLowerCase() === "absence";
+  const me = useMe();
+  const absencePeople = useAbsencePeople(isAbsence);
+  const [absence, setAbsence] = useState<AbsenceDraft>({
+    personId: "",
+    startDate: "",
+    endDate: "",
+    reason: "",
+  });
+  const suggestions = useParentSuggestions(
+    { spaceId: space.id, typeId: type?.id ?? "", title: title.trim(), ...(templateId ? { templateId } : {}) },
+    !isAbsence && !create.isPending,
+  );
+  const absenceDraft = { ...absence, personId: absence.personId || me.data?.user.id || "" };
+  const absenceReady =
+    absenceDraft.personId &&
+    absence.startDate &&
+    absence.endDate &&
+    absence.endDate >= absence.startDate &&
+    !absencePeople.isPending &&
+    !absencePeople.isError;
+
+  function close() {
+    if (!create.isPending) onClose();
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!title.trim() || !type) return;
+    if (!type || create.isPending || (isAbsence ? !absenceReady : !title.trim())) return;
     create.mutate(
-      { spaceId: space.id, typeId: type.id, title: title.trim(), ...(templateId ? { templateId } : {}) },
-      {
-        onSuccess: (ticket) => {
-          setTitle("");
-          navigate(`/tickets/${ticket.key}`);
-        },
-      },
+      isAbsence
+        ? {
+            spaceId: space.id,
+            typeId: type.id,
+            title: type.name,
+            startDate: absence.startDate,
+            endDate: absence.endDate,
+            people: { assigneeIds: [absenceDraft.personId] },
+            values: { absence_reason: absence.reason },
+          }
+        : {
+            spaceId: space.id,
+            typeId: type.id,
+            title: title.trim(),
+            ...(templateId ? { templateId } : {}),
+            ...(suggestions.parentKey ? { parentKey: suggestions.parentKey } : {}),
+          },
+      { onSuccess: (ticket) => onCreated(ticket.key) },
     );
   }
 
   return (
-    <>
-      <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-      <form className="inline-form ticket-create" onSubmit={submit}>
-        <Input
-          label={t("tickets.quickTitle")}
-          maxLength={500}
-          onChange={(e) => setTitle(e.target.value)}
-          required
-          value={title}
-        />
-        <Select
-          label={t("tickets.type")}
-          onChange={(e) => {
-            setTypeId(e.target.value);
-            setTemplateId("");
-          }}
-          value={type?.id ?? ""}
-        >
-          {types.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </Select>
-        <Select label={t("tickets.template")} onChange={(e) => setTemplateId(e.target.value)} value={templateId}>
-          <option value="">{t("tickets.noTemplate")}</option>
-          {(type?.templates ?? []).map((template) => (
-            <option key={template.id} value={template.id}>
-              {template.name}
-            </option>
-          ))}
-        </Select>
-        <Button loading={create.isPending} type="submit">
-          {t("tickets.create")}
-        </Button>
-      </form>
-    </>
+    <Dialog onClose={close} open title={t("tickets.create")}>
+      <CreateRecordForm
+        label={t("tickets.create")}
+        className="ticket-create-form"
+        onSubmit={submit}
+        pending={create.isPending}
+        {...(isAbsence
+          ? {}
+          : {
+              titleField: {
+                label: t("tickets.quickTitle"),
+                value: title,
+                onChange: setTitle,
+                required: true,
+                maxLength: 500,
+                autoFocus: true,
+              },
+            })}
+        actions={
+          <div className="dialog-actions">
+            <Button disabled={create.isPending} onClick={close} type="button" variant="secondary">
+              {t("common.cancel")}
+            </Button>
+            <Button
+              disabled={!type || (isAbsence ? !absenceReady : !title.trim())}
+              loading={create.isPending}
+              type="submit"
+            >
+              {t("tickets.create")}
+            </Button>
+          </div>
+        }
+      >
+        <MechanicHint id="create" />
+        <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
+        <fieldset className="form-stack ticket-create-form" disabled={create.isPending}>
+          <div className="yws-create-record-selectors">
+            <TicketTypeSelect
+              label={t("tickets.type")}
+              types={types}
+              value={type?.id ?? ""}
+              onChange={(id) => {
+                setTypeId(id);
+                setTemplateId("");
+              }}
+            />
+            {!isAbsence && templates.length ? (
+              <OptionPicker
+                label={t("tickets.template")}
+                value={templateId}
+                onChange={setTemplateId}
+                options={[
+                  { value: "", label: t("tickets.noTemplate") },
+                  ...templates.map((template) => ({ value: template.id, label: template.name })),
+                ]}
+              />
+            ) : null}
+          </div>
+          <ParentSuggestions suggestions={suggestions} />
+          {isAbsence ? (
+            <>
+              {absencePeople.isPending ? <Loading /> : null}
+              {absencePeople.isError ? (
+                <ErrorState error={absencePeople.error} onRetry={() => void absencePeople.refetch()} />
+              ) : null}
+              <AbsenceFields
+                value={absenceDraft}
+                people={absencePeople.data?.items ?? []}
+                onChange={(change) => setAbsence({ ...absenceDraft, ...change })}
+              />
+            </>
+          ) : null}
+        </fieldset>
+      </CreateRecordForm>
+    </Dialog>
   );
 }

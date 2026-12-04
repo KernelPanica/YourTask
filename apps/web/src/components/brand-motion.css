@@ -1,0 +1,15 @@
+@keyframes draw-yourtask-mark {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations="off"]) .yourtask-mark__check {
+    stroke-dasharray: 1 1;
+    animation: draw-yourtask-mark 760ms var(--ease-standard) both;
+  }
+}

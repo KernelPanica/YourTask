@@ -1,5 +1,7 @@
 # YourTask
 
+> Продукт предоставляется на условиях As-Is („как есть“). Услуги по дополнительной настройке и установке предоставляются только при покупке пакетов из листа SaaS.
+
 Таск-трекер экосистемы YourSpace. Сейчас это каркас: сервер, база, веб-интерфейс, вход аккаунтом YourSpace, документированный API и автотесты. На нём строятся остальные карточки.
 
 ## Навигация
@@ -7,6 +9,26 @@
 Слева: «Организация» (пространства, доски, люди, фичекоманды, колодцы, измерения, корзина), «Мои доски», «Я» (уведомления, сессии, собственный профиль) и «Настройка тикетов». Последняя категория видна только суперадмину. Поиск находится над категориями. «Профиль» открывает карточку вошедшего участника; кнопка «Выйти» находится только в собственной карточке. Нижнего блока аккаунта в боковом меню нет.
 
 English labels: Organization, My boards, Me and Ticket setup. Ticket setup is visible only to superadmins; Profile opens the signed-in person's card; Sign out appears only in that own-profile page. The sidebar has no account footer. Search remains above the categories.
+
+## Сопровождение
+
+Суперадминистратор управляет ежедневными копиями в разделе «Администрирование → Резервное копирование». Подключение внешнего хранилища, пробное восстановление и обновление описаны в [инструкции](deploy/BACKUP.md). Настройка оповещений и формат выгрузки пространства описаны в [руководстве по сопровождению](deploy/OPERATIONS.md).
+
+## Команды с клавиатуры / Keyboard commands
+
+**Ctrl+K** (**⌘K** на macOS) открывает командную строку. Введите ключ, название, старый номер Taiga либо название доски или сохранённого фильтра. Стрелки выбирают результат, **Enter** открывает его. Команды «Создать тикет», «Назначить на себя», «Сменить статус», «+ ребёнок» и «+ родитель» используют права открытого тикета и пространства. У ребёнка и родителя можно сразу выбрать тип и пространство.
+
+**Ctrl+K** (**⌘K** on macOS) opens the command palette. Enter a ticket key, title, legacy Taiga number, board name or saved filter name. Use the arrow keys to select and **Enter** to open. Create ticket, Assign to me, Change status, Add child and Add parent are available according to your permissions. You can choose a type and space for a related ticket in the same form.
+
+| Клавиша / Key | Действие / Action                                                     |
+| ------------- | --------------------------------------------------------------------- |
+| `?`           | Справка / Keyboard shortcuts                                          |
+| `C`           | Создать тикет / Create ticket                                         |
+| `S`           | Сменить статус открытого тикета / Change the open ticket’s status     |
+| `A`           | Назначить открытый тикет на себя / Assign the open ticket to yourself |
+| `Esc`         | Закрыть командную строку / Close the command palette                  |
+
+Одиночные клавиши работают вне полей ввода. Single-key shortcuts work outside text fields.
 
 ## Запуск одной командой
 
@@ -66,17 +88,18 @@ docker compose up --build
 
 ## Команды
 
-| Команда              | Что делает                                                    |
-| -------------------- | ------------------------------------------------------------- |
-| `npm run dev`        | API (порт 3000, перезапуск при изменениях) + Vite (порт 5173) |
-| `npm run check`      | формат, линтер, типы, все автотесты — то же, что CI           |
-| `npm test`           | автотесты API и интерфейса (Vitest)                           |
-| `npm run test:e2e`   | сквозные тесты в браузере (Playwright)                        |
-| `npm run format`     | отформатировать код (Prettier)                                |
-| `npm run build`      | production-сборка                                             |
-| `npm start`          | запустить собранное приложение                                |
-| `npm run db:migrate` | применить миграции (повторный запуск безопасен)               |
-| `npm run db:seed`    | миграции + тестовые данные (не работает в production)         |
+| Команда                | Что делает                                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `npm run dev`          | API (порт 3000, перезапуск при изменениях) + Vite (порт 5173)                                               |
+| `npm run check`        | формат, линтер, типы, все автотесты — то же, что CI                                                         |
+| `npm test`             | автотесты API и интерфейса (Vitest)                                                                         |
+| `npm run test:e2e`     | сквозные тесты в браузере (Playwright)                                                                      |
+| `npm run format`       | отформатировать код (Prettier)                                                                              |
+| `npm run build`        | production-сборка                                                                                           |
+| `npm start`            | запустить собранное приложение                                                                              |
+| `npm run db:migrate`   | применить миграции (повторный запуск безопасен)                                                             |
+| `npm run db:seed`      | миграции + тестовые данные (не работает в production)                                                       |
+| `npm run import:taiga` | импорт Taiga и роадмапа, по умолчанию на временной копии ([порядок запуска](docs/adr/0031-taiga-import.md)) |
 
 Для e2e нужен Chromium: системный (`/usr/bin/chromium`) или `npx playwright install chromium`.
 
@@ -103,15 +126,20 @@ e2e/                 Playwright
 docs/adr/            технические решения со ссылками на требования
 ```
 
+- **Вехи / Milestones:** закрепление завершённых тикетов и права ПМов описаны в [руководстве](docs/milestones.md).
 - **API:** документация — <http://localhost:3000/api/docs>, схема — `/api/openapi.json`. Ошибки — RFC 9457 Problem Details с полем `code` ([ADR 0004](docs/adr/0004-api-first-problem-details.md)).
+- **Лента YS-AI:** личные ключи с правом чтения уведомлений и курсор для фонового опроса описаны в [контракте интеграции](docs/bot-notifications.md).
+- **Правки из YS-AI:** отдельная выдача ключа, подтверждение правки в YourTask и откат описаны в [контракте редактирования](docs/bot-ticket-edits.md).
 - **Вход:** кнопка «Войти через YourSpace». При первом подтверждённом входе профиль YourTask создаётся автоматически; повторный вход использует тот же профиль по постоянному идентификатору YourSpace. Отдельной регистрации и паролей YourTask нет. Вход только аккаунтом YourSpace (отдельный сервис, OpenID Connect); YourTask паролей не хранит; суперадмину — обязательная вторая проверка; сессии отзываются ([ADR 0003](docs/adr/0003-yourspace-sign-in.md), [ADR 0009](docs/adr/0009-catalog-people.md)).
 - **Люди:** приходят из общего каталога YourSpace; YourTask ведёт только язык, норму WIP, колодцы и фичекоманды. Чувствительные поля профиля — только маской. Деактивация в каталоге сразу закрывает вход ([ADR 0009](docs/adr/0009-catalog-people.md)).
 - **Типы тикетов:** типы, поля, шаблоны и шкалы оценки настраивает админ без разработчика; конвертер оценок — на пространство ([ADR 0010](docs/adr/0010-ticket-types.md)).
 - **Статусы и тикеты:** схема статусов на тип в пространстве ([ADR 0011](docs/adr/0011-status-schemes.md)); тикет с ключом AOS-N и защитой от потери параллельных правок ([ADR 0012](docs/adr/0012-tickets.md)); неизменяемый журнал и комментарии ([ADR 0013](docs/adr/0013-history-comments.md)).
 - **Права, иерархия, свёртки:** каждое чтение и изменение проверяет права «кто × где × что» и видимость на сервере ([ADR 0014](docs/adr/0014-access-rights.md)); несколько родителей и дерево ([ADR 0015](docs/adr/0015-hierarchy.md)); родитель знает статус, прогресс, даты и оценки по детям ([ADR 0016](docs/adr/0016-rollups.md)); номер в потоке 1.3.2 пересчитывается сам, ссылки — только по ключу ([ADR 0017](docs/adr/0017-flow-numbers.md)); связи видны с обеих сторон, документы YourWiki — с живым названием и доступом каждого человека через API WK-02 ([ADR 0018](docs/adr/0018-links.md)); вложения — вне публичного каталога, только через права, с лимитами админа и докачкой ([ADR 0019](docs/adr/0019-attachments.md)).
 - **Доски:** доска — фильтр TQL с владельцем (пространство или человек) и раскладкой; колонки — дерево зон с детализацией 1 / 2 / 3, перенос с выбором статуса, «Не сопоставлено», WIP на зоне, живые изменения через `GET /api/v1/events` ([ADR 0022](docs/adr/0022-boards-zones.md)); дорожки и чипы по любому измерению и фильтрам TQL, состояние доски в ссылке ([ADR 0023](docs/adr/0023-board-lanes-chips-link.md)).
-- **Уведомления:** события R-2.27 → одно сообщение на получателя за запрос → очередь событий с каналами (колокольчик, тестовый адаптер; позже почта и Telegram); живые записи; права проверяются при каждом чтении, в «Режиме показа» — глазами роли ([ADR 0024](docs/adr/0024-notifications.md)).
+- **Уведомления.** Колокольчик, подписки на сохранённые TQL-фильтры и почтовый канал с пакетами и утренней сводкой. Почта требует настройки транспорта. API и параметры включения описаны в [ADR 0024](docs/adr/0024-notifications.md).
 - **Профили:** `development`, `test` (автотесты, БД в памяти) и `production` ([ADR 0002](docs/adr/0002-modular-monolith.md)).
+- **Безопасность:** [проверка YT-27](docs/security/YT-27-ASVS.md), [копии и восстановление](deploy/BACKUP.md), [действия при инциденте](deploy/INCIDENT.md). Выход со всех устройств доступен на странице «Сессии». In English, open **Sessions → Sign out on all devices**.
+
 - **Решения:** [каталог ADR](docs/adr/README.md).
 
 ## Оформление / Appearance
@@ -122,18 +150,27 @@ The interface shares YourWiki's visual system. Light and dark themes follow the 
 
 ## Production
 
+Для независимой установки используйте [готовый image-only install kit](deploy/standalone/README.md):
+`scripts/build-install-kit.sh yourtask:VERSION /path/to/new-kit` создаёт полный комплект
+с образом, Compose, `.env.example`, контрольными суммами и инструкциями запуска,
+восстановления и обновления. На целевой машине нужны только Docker и Compose;
+исходники и соседние продукты не нужны. Доступны стандартный внешний OIDC
+(`YOURTASK_AUTH_PROVIDER=external`) и работающий YourSpace (`yourspace`, по умолчанию).
+Первый администратор внешнего OIDC задаётся явно по subject и входит с MFA.
+
 ```bash
 cp .env.example .env   # заполнить секрет, адрес и настройки YourSpace
 docker compose -f compose.prod.yaml up -d --build
 ```
 
-В production обязательны `YOURTASK_SECRET_KEY`, `YOURTASK_PUBLIC_URL` и OIDC-настройки YourSpace; заглушка YourSpace и тестовые данные запрещены — приложение не запустится.
+В production обязательны `YOURTASK_SECRET_KEY`, `YOURTASK_PUBLIC_URL` и OIDC-настройки выбранного провайдера; заглушка YourSpace и тестовые данные запрещены — приложение не запустится.
 
 Подключение к YourSpace (протокол — `docs/connect-a-product.md` в репозитории YourSpace):
 
 1. На сервере YourSpace: `npm run cli -- client add yourtask "YourTask" https://task.example.com/api/v1/auth/callback` — команда печатает `client_id` и `client_secret`.
 2. В `.env` YourTask: `YOURTASK_PROFILE=production`, `YOURTASK_YOURSPACE_MODE=oidc`, `YOURTASK_SEED_TEST_DATA=false`, `YOURTASK_YOURSPACE_ISSUER` (адрес YourSpace), `YOURTASK_YOURSPACE_CLIENT_ID`, `YOURTASK_YOURSPACE_CLIENT_SECRET`. Тот же клиент читает каталог людей.
 3. Для блока «Из YourTask» в профиле YourSpace: задать `YOURTASK_CATALOG_EXPORT_TOKEN` и передать его YourSpace; он читает `GET /api/v1/catalog/org`.
+   Для чтения с проверкой текущего зрителя предусмотрен `GET /api/v1/integrations/yourspace/people/:subject/org` и отдельный `YOURTASK_YOURSPACE_DELEGATION_PUBLIC_KEY`; контракт, границы видимости и признак текущего ПМа описаны в [протоколе делегирования](docs/yourdash-delegation.md).
 4. После первого запуска суперадмин открывает «Люди → Отчёт сопоставления» и разбирает строки, пока неразобранных не останется.
 
 ### Переключатель сайтов YourSpace
@@ -144,3 +181,13 @@ docker compose -f compose.prod.yaml up -d --build
 | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `YOURTASK_YOURSPACE_URL`                                                                               | Адрес YourSpace, откуда берётся список сайтов. По умолчанию — `YOURTASK_YOURSPACE_ISSUER`, в разработке — заглушка `/dev/yourspace/`.                                                                                                                                                                                                                                                           |
 | `YOURSPACE_YOURDASH_URL`, `YOURSPACE_YOURMAIL_URL`, `YOURSPACE_YOURTASK_URL`, `YOURSPACE_YOURWIKI_URL` | Только для разработки: адреса сайтов, которые отдаёт заглушка YourSpace (`/dev/yourspace/api/products`). Это те же переменные, что в `.env` YourSpace. Пустая — сайт не подключён и не показывается. Адрес полный, через HTTPS (http — только localhost), без логина и пароля. При неверном адресе YourTask не стартует и называет переменную. В production адреса задаются в `.env` YourSpace. |
+
+## Название продукта и архивы
+
+Текущее название продукта — **YourTask**. Локальный каталог — `Ecosystem/YourTask`, конфигурация Nginx — `deploy/yourtask.nginx.conf`, roadmap — [YourTask-Roadmap.md](YourTask-Roadmap.md). Переменные тестового сервера: `YOURTASK_E2E_PORT`, `YOURTASK_E2E_DATA_DIR` и `YOURTASK_E2E_PREBUILT`.
+
+В архивных документах сохранены прежние технические идентификаторы `taska`, команды удалённой Python-реализации и старого SDK. Исторические адреса опубликованных релизов, имена контейнеров, журналы проверок и данные не переименовываются вместе с продуктом.
+
+## Общие компоненты YourWorkspace
+
+[Примеры и каталог SDK для этого продукта](vendor/sdk/reference/README.md) доступны прямо в репозитории. Общий [справочник конструктора](../shared-sdk/docs/sdk-guide.md) входит в рабочую область Ecosystem. При самостоятельной установке откройте `SDK-GUIDE.md`, `sdk-catalog.json` и папку `examples/` из архива SDK 1.3.1. Версии пакетов, подключённых к этому продукту, закреплены в его lockfile.

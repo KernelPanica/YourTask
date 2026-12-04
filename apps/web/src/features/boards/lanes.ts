@@ -23,6 +23,8 @@ export interface LaneLabels {
   hiddenParent: string;
   /** Остальные карточки, когда дорожки только по фильтрам. */
   others: string;
+  shared?: string;
+  noCoordinator?: string;
 }
 
 /** Значения карточки в разрезе: id и подпись; родитель — ещё и ключ. */
@@ -32,6 +34,10 @@ export function valuesOf(
 ): { id: string; title: string; key: string | null }[] {
   if (mode === "parent") return card.parents.map((p) => ({ id: p.id, title: p.title ?? "", key: p.key }));
   if (mode === "team") return card.team ? [{ id: card.team.id, title: card.team.name, key: null }] : [];
+  if (mode === "involvedTeams")
+    return (card.involvedTeams ?? []).map((team) => ({ id: team.id, title: team.name, key: null }));
+  if (mode === "coordinator")
+    return card.coordinator ? [{ id: card.coordinator.id, title: card.coordinator.name, key: null }] : [];
   if (mode === "stream") return card.streams.map((s) => ({ id: s.id, title: s.name, key: null }));
   if (mode === "assignee") return card.assignees.map((p) => ({ id: p.id, title: p.name, key: null }));
   if (mode === "type") return [{ id: card.typeId, title: card.typeId, key: null }];
@@ -71,22 +77,36 @@ export function lanesFor(
         ? labels.others
         : mode === "parent"
           ? labels.noParent
-          : mode === "team"
+          : mode === "team" || mode === "involvedTeams"
             ? labels.noTeam
-            : mode === "stream"
-              ? labels.noStream
-              : mode === "assignee"
-                ? labels.noAssignee
-                : mode === "tags"
-                  ? labels.noTags
-                  : labels.noField(fieldName(mode.slice(6))),
+            : mode === "coordinator"
+              ? (labels.noCoordinator ?? labels.noAssignee)
+              : mode === "stream"
+                ? labels.noStream
+                : mode === "assignee"
+                  ? labels.noAssignee
+                  : mode === "tags"
+                    ? labels.noTags
+                    : labels.noField(fieldName(mode.slice(6))),
     key: null,
     rest: true,
     pinned: null,
     cards: [],
   };
+  const shared: Lane = {
+    id: "__shared",
+    title: labels.shared ?? "Общие",
+    key: null,
+    rest: false,
+    pinned: null,
+    cards: [],
+  };
   const lanes = new Map<string, Lane>();
   for (const card of cards) {
+    if (["none", "parent", "team"].includes(mode) && !card.team && card.involvedTeams?.length) {
+      shared.cards.push({ card, repeat: false });
+      continue;
+    }
     const at = hitSets.findIndex((set) => set.has(card.id));
     if (at >= 0) {
       (pinned[at] as Lane).cards.push({ card, repeat: false });
@@ -116,10 +136,10 @@ export function lanesFor(
       : a.title.localeCompare(b.title, "ru"),
   );
   // Без дорожек и без фильтров — одна дорожка без заголовка.
-  if (mode === "none" && !overlay.filters.length) {
+  if (mode === "none" && !overlay.filters.length && !shared.cards.length) {
     return [{ ...rest, id: "all", title: "", rest: false }];
   }
-  const result = [...pinned.filter((lane) => lane.cards.length), ...ordered];
+  const result = [...(shared.cards.length ? [shared] : []), ...pinned.filter((lane) => lane.cards.length), ...ordered];
   if (rest.cards.length) result.push(rest);
   // «Тот же тикет»: второе и следующие появления по порядку дорожек.
   const seen = new Set<string>();

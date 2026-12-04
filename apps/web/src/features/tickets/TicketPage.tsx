@@ -1,3 +1,5 @@
+import { ProcessHints } from "../onboarding/ProcessHints";
+import { MechanicHint } from "../onboarding/MechanicHint";
 import { ArrowLeft, Prohibit, TreeStructure, Trash, UserPlus, Warning } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -5,6 +7,7 @@ import {
   ARCHIVE_REASONS,
   CANCELLED_OUTCOME,
   canTransition,
+  missingRequirements,
   PRIORITIES,
   type ArchiveReason,
   type ChecklistItem,
@@ -16,6 +19,7 @@ import {
   type TicketField,
   type TicketType,
   type TitleOnlyTicket,
+  type WorkflowStatus,
 } from "@yourtask/contracts";
 import { ApiError } from "../../api/client";
 import {
@@ -40,10 +44,19 @@ import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { ValueEditor } from "../setup/fieldValues";
 import { MarkdownPreview, TypeMark } from "../setup/shared";
-import { MentionTextarea, TicketActivity, type MentionExtra } from "./TicketActivity";
+import { TicketActivity } from "./TicketActivity";
+import { TicketMarkdownEditor, type MentionExtra } from "./TicketMarkdownEditor";
 import { attachmentMarkdown, AttachmentsCard, UploadRow, useTicketUploads } from "./Attachments";
 import { ProgressBar, RelationsCard, TitleOnlyView, VisibilityCard, WebLinksCard } from "./TicketRelations";
+import { MilestoneButton } from "./MilestoneButton";
+import { CloneTicket } from "./CloneTicket";
+import { MergeTicket } from "./MergeTicket";
 import { DeletedTicketView, TrashButton } from "../trash/Trash";
+import { TagsInput } from "../tags/TagsInput";
+import { WipExceptionDialog } from "../boards/WipExceptionDialog";
+import { ReworkPanel } from "./ReworkPanel";
+import { SharedWorkPanel } from "./SharedWorkPanel";
+import { AbsenceDetails, AbsenceStatus } from "./AbsenceFields";
 
 /** Карточка тикета (YT-06): шапка, описание, чеклист, люди, поля, статус, отмена, архив, смена типа. */
 export function TicketPage() {
@@ -129,11 +142,17 @@ function TicketView({ ticket, type, space }: { ticket: Ticket; type: TicketType;
 
   return (
     <>
-      <header className="ticket-header">
+      <header className="ticket-header" data-onboarding-anchor="ticket">
         <p className="ticket-header__meta">
-          <TypeMark color={type.color} icon={type.icon} />
+          <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} />
           <span>{type.name}</span>
           <span className="ticket-key">{ticket.key}</span>
+          {ticket.legacyNumber ? <span title={t("ticket.legacyNumber")}>{ticket.legacyNumber}</span> : null}
+          {ticket.historyIncomplete ? <Badge variant="warning">{t("ticket.historyIncomplete")}</Badge> : null}
+          {ticket.importedEstimateReview && ticket.importedSize ? (
+            <Badge variant="warning">{t("ticket.importedEstimateReview", { size: ticket.importedSize })}</Badge>
+          ) : null}
+          {ticket.roadmapGroup ? <Badge variant="neutral">{ticket.roadmapGroup}</Badge> : null}
           {ticket.numbers.map((entry) => (
             <span className="flow-number" key={`${entry.number}-${entry.parentKey ?? ""}`} title={t("flow.hint")}>
               {entry.parentKey
@@ -160,8 +179,15 @@ function TicketView({ ticket, type, space }: { ticket: Ticket; type: TicketType;
           ) : null}
         </p>
         <div className="ticket-header__title">
-          <TitleEditor onError={onError} ticket={ticket} />
+          {type.key.toLowerCase() === "absence" ? (
+            <h1>{ticket.title}</h1>
+          ) : (
+            <TitleEditor onError={onError} ticket={ticket} />
+          )}
           <div className="ticket-header__actions">
+            {type.key.toLowerCase() !== "absence" ? <CloneTicket space={space} ticket={ticket} /> : null}
+            {type.key.toLowerCase() !== "absence" ? <MergeTicket ticket={ticket} /> : null}
+            <MilestoneButton done={status?.category === "done"} spaceId={ticket.spaceId} ticketKey={ticket.key} />
             <TrashButton space={space} ticket={ticket} />
           </div>
         </div>
@@ -173,6 +199,20 @@ function TicketView({ ticket, type, space }: { ticket: Ticket; type: TicketType;
           · {t("ticket.updated", { date: new Date(ticket.updatedAt).toLocaleString(locale) })}
         </p>
       </header>
+      <MechanicHint
+        id="ticket"
+        example={
+          <span>
+            {ticket.key} · {ticket.title}
+          </span>
+        }
+      />
+      <ProcessHints
+        targets={[
+          { kind: "type", targetId: ticket.typeId },
+          { kind: "status", targetId: ticket.statusId },
+        ]}
+      />
       {ticket.rollup.progress ? <ProgressBar progress={ticket.rollup.progress} /> : null}
       {ticket.rollup.closeSuggested ? (
         <p className="ticket-banner ticket-banner--suggest" role="status">
@@ -193,19 +233,44 @@ function TicketView({ ticket, type, space }: { ticket: Ticket; type: TicketType;
           {t("ticket.cancelledBecause", { reason: ticket.cancelReason })}
         </p>
       ) : null}
+      {status?.responsibleRoles.length ? (
+        <p className="ticket-banner" role="status">
+          {t("ticket.awaitingRoles", {
+            roles: status.responsibleRoles.map((role) => t(`scheme.role.${role}` as MessageKey)).join(", "),
+          })}
+        </p>
+      ) : null}
       <div className="ticket-layout">
         <div className="ticket-main">
-          <DescriptionEditor onError={onError} ticket={ticket} />
-          <AttachmentsCard ticket={ticket} />
-          <ChecklistEditor onError={onError} ticket={ticket} />
-          <RelationsCard spaceSlug={space?.slug} ticket={ticket} />
-          <WebLinksCard ticket={ticket} />
+          {type.key.toLowerCase() === "absence" ? (
+            <AbsenceDetails ticket={ticket} onError={onError} />
+          ) : (
+            <>
+              {!ticket.values.team ? <SharedWorkPanel ticket={ticket} type={type} /> : null}
+              {type.key === "story" || type.key === "bug" ? <ReworkPanel ticket={ticket} /> : null}
+              <DescriptionEditor onError={onError} status={status} ticket={ticket} />
+              <AttachmentsCard ticket={ticket} />
+              <ChecklistEditor frozen={Boolean(status?.freezeRequirements)} onError={onError} ticket={ticket} />
+              <RelationsCard spaceSlug={space?.slug} ticket={ticket} />
+              <WebLinksCard ticket={ticket} />
+            </>
+          )}
           <TicketActivity ticket={ticket} />
         </div>
         <div className="ticket-side">
-          {scheme.data ? <StatusCard onError={onError} scheme={scheme.data} ticket={ticket} type={type} /> : null}
-          <PropertiesCard onError={onError} ticket={ticket} type={type} />
-          <VisibilityCard key={`${ticket.id}-${ticket.version}`} ticket={ticket} />
+          {scheme.data ? (
+            type.key.toLowerCase() === "absence" ? (
+              <AbsenceStatus onError={onError} scheme={scheme.data} ticket={ticket} />
+            ) : (
+              <StatusCard onError={onError} scheme={scheme.data} ticket={ticket} type={type} />
+            )
+          ) : null}
+          {type.key.toLowerCase() !== "absence" ? (
+            <PropertiesCard onError={onError} ticket={ticket} type={type} />
+          ) : null}
+          {type.key.toLowerCase() !== "absence" ? (
+            <VisibilityCard key={`${ticket.id}-${ticket.version}`} ticket={ticket} />
+          ) : null}
         </div>
       </div>
     </>
@@ -279,10 +344,28 @@ function TitleEditor({ ticket, onError }: { ticket: Ticket; onError: OnError }) 
  * Описание в Markdown: просмотр без HTML, правка явной кнопкой с живым предпросмотром.
  * Через @ — человек, связанный тикет или документ YourWiki из блока «Ссылки» (R-2.24).
  */
-function DescriptionEditor({ ticket, onError }: { ticket: Ticket; onError: OnError }) {
+function DescriptionEditor({
+  ticket,
+  status,
+  onError,
+}: {
+  ticket: Ticket;
+  status: WorkflowStatus | undefined;
+  onError: OnError;
+}) {
   const { t } = useI18n();
+  const errorText = useErrorText();
   const update = useUpdateTicket(ticket.key);
+  const changeRequirements = useTicketAction<{
+    version: number;
+    description: string;
+    checklist: ChecklistItem[];
+    reason: string;
+  }>(ticket.key, "change-requirements");
   const [editing, setEditing] = useState(false);
+  const [changingRequirements, setChangingRequirements] = useState(false);
+  const [reason, setReason] = useState("");
+  const [checklist, setChecklist] = useState(ticket.checklist);
   const [base, setBase] = useState(ticket);
   const [text, setText] = useState(ticket.description);
   const mentions = useDescriptionMentions(ticket.key, ticket.description);
@@ -323,51 +406,130 @@ function DescriptionEditor({ ticket, onError }: { ticket: Ticket; onError: OnErr
     <Card className="ticket-section">
       <div className="ticket-section__head">
         <h2>{t("ticket.description")}</h2>
-        {!editing && ticket.permissions.edit ? (
+        {!editing && (status?.freezeRequirements ? ticket.permissions.frozen : ticket.permissions.edit) ? (
           <Button
             onClick={() => {
               setText(ticket.description);
               setBase(ticket);
+              setChangingRequirements(Boolean(status?.freezeRequirements));
+              setReason("");
+              setChecklist(ticket.checklist.map((item) => ({ ...item })));
+              update.reset();
+              changeRequirements.reset();
               setEditing(true);
             }}
             variant="ghost"
           >
-            {t("ticket.edit")}
+            {t(status?.freezeRequirements ? "ticket.changeRequirements" : "ticket.edit")}
           </Button>
         ) : null}
       </div>
+      {status?.freezeRequirements ? <p className="ui-field__hint">{t("ticket.requirementsFrozen")}</p> : null}
       {editing ? (
         <form
           className="form-stack"
           onSubmit={(event) => {
             event.preventDefault();
+            if (status?.freezeRequirements && !changingRequirements) return;
+            if (changingRequirements) {
+              if (!reason.trim()) return;
+              changeRequirements.mutate(
+                { version: base.version, description: text, checklist, reason: reason.trim() },
+                { onSuccess: () => setEditing(false), onError: onError(base) },
+              );
+              return;
+            }
             update.mutate(
-              { version: ticket.version, description: text },
+              { version: base.version, description: text },
               { onSuccess: () => setEditing(false), onError: onError(base) },
             );
           }}
         >
+          <Notice
+            error={
+              changeRequirements.isError
+                ? errorText(changeRequirements.error)
+                : update.isError
+                  ? errorText(update.error)
+                  : null
+            }
+            onDismiss={() => {
+              update.reset();
+              changeRequirements.reset();
+            }}
+          />
+          {changingRequirements ? (
+            <Input
+              label={t("ticket.requirementsReason")}
+              onChange={(event) => setReason(event.target.value)}
+              required
+              maxLength={2000}
+              value={reason}
+            />
+          ) : null}
           <div className="description-editor">
-            <MentionTextarea
+            <TicketMarkdownEditor
               extra={extra}
               hint={t("ticket.descriptionHint")}
               label={t("ticket.description")}
               onChange={setText}
               onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
-              rows={16}
+              split
+              mentions={preview}
+              scopeKey={ticket.key + "-description"}
               value={text}
             />
-            <div className="description-editor__preview" aria-label={t("ticket.preview")}>
-              <span className="ui-field__label">{t("ticket.preview")}</span>
-              <MarkdownPreview mentions={preview} source={text} />
-            </div>
           </div>
           {uploads.map((upload) => (
             <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
           ))}
+          {changingRequirements ? (
+            <fieldset className="plain-fieldset form-stack">
+              <legend className="ui-field__label">{t("ticket.checklist")}</legend>
+              {checklist.map((item, index) => (
+                <div className="ticket-inline-form" key={item.id}>
+                  <Input
+                    label={t("ticket.requirementsCriterion", { number: index + 1 })}
+                    hint={item.childKey ?? undefined}
+                    maxLength={500}
+                    onChange={(event) =>
+                      setChecklist((current) =>
+                        current.map((entry) => (entry.id === item.id ? { ...entry, text: event.target.value } : entry)),
+                      )
+                    }
+                    required
+                    value={item.text}
+                  />
+                  <Button
+                    aria-label={t("ticket.checklistRemove", { text: item.text })}
+                    onClick={() => setChecklist((current) => current.filter((entry) => entry.id !== item.id))}
+                    variant="ghost"
+                  >
+                    <Trash aria-hidden="true" size={16} />
+                  </Button>
+                </div>
+              ))}
+              <Button
+                onClick={() =>
+                  setChecklist((current) => [...current, { id: crypto.randomUUID(), text: "", done: false }])
+                }
+                variant="secondary"
+              >
+                {t("ticket.checklistAddButton")}
+              </Button>
+            </fieldset>
+          ) : null}
           <div className="page-actions">
-            <Button loading={update.isPending} type="submit">
-              {t("ticket.save")}
+            <Button
+              disabled={
+                !status ||
+                (changingRequirements && !reason.trim()) ||
+                (status.freezeRequirements && !changingRequirements)
+              }
+              loading={update.isPending || changeRequirements.isPending}
+              type="submit"
+            >
+              {t(changingRequirements ? "ticket.changeRequirements" : "ticket.save")}
             </Button>
             <Button onClick={() => setEditing(false)} variant="secondary">
               {t("ticket.cancelEdit")}
@@ -387,12 +549,13 @@ function DescriptionEditor({ ticket, onError }: { ticket: Ticket; onError: OnErr
  * Чеклист: самостоятельные пункты (отметка сохраняется сразу) и пункты-дети (R-2.12):
  * пункт-ребёнок отмечается сам, когда ребёнка закроют, и в прогрессе учитывается один раз.
  */
-function ChecklistEditor({ ticket, onError }: { ticket: Ticket; onError: OnError }) {
+function ChecklistEditor({ ticket, frozen, onError }: { ticket: Ticket; frozen: boolean; onError: OnError }) {
   const { t } = useI18n();
   const update = useUpdateTicket(ticket.key);
   const [text, setText] = useState("");
   const [childKey, setChildKey] = useState("");
   const canEdit = ticket.permissions.edit;
+  const canChange = canEdit && !frozen;
   // Отметка видна сразу; если сервер не принял — возвращаем как было.
   const [items, setItems] = useState(ticket.checklist);
   useEffect(() => setItems(ticket.checklist), [ticket.checklist]);
@@ -453,7 +616,7 @@ function ChecklistEditor({ ticket, onError }: { ticket: Ticket; onError: OnError
               {item.childKey ? (
                 <span className="ui-field__hint">{t("ticket.checklistChildHint", { key: item.childKey })}</span>
               ) : null}
-              {canEdit ? (
+              {canChange ? (
                 <button
                   aria-label={t("ticket.checklistRemove", { text: item.childKey ?? item.text })}
                   className="ui-icon-button"
@@ -467,7 +630,7 @@ function ChecklistEditor({ ticket, onError }: { ticket: Ticket; onError: OnError
           );
         })}
       </ul>
-      {canEdit ? (
+      {canChange ? (
         <form
           className="ticket-inline-form"
           onSubmit={(event) => {
@@ -493,7 +656,7 @@ function ChecklistEditor({ ticket, onError }: { ticket: Ticket; onError: OnError
           </Button>
         </form>
       ) : null}
-      {canEdit && free.length ? (
+      {canChange && free.length ? (
         <form
           className="ticket-inline-form"
           onSubmit={(event) => {
@@ -545,7 +708,13 @@ function StatusCard({
   const errorText = useErrorText();
   const fields = useFields();
   const types = useTicketTypes();
-  const transition = useTicketAction<{ version: number; statusId: string; outcome?: string }>(ticket.key, "transition");
+  const transition = useTicketAction<{
+    version: number;
+    statusId: string;
+    outcome?: string;
+    wipOverride?: { reason: string };
+  }>(ticket.key, "transition");
+  const [transitionOverride, setTransitionOverride] = useState(false);
   const cancel = useTicketAction<{ version: number; reason: string }>(ticket.key, "cancel");
   const archive = useTicketAction<{ version: number; reason: ArchiveReason }>(ticket.key, "archive");
   const unarchive = useTicketAction<{ version: number }>(ticket.key, "unarchive");
@@ -565,6 +734,7 @@ function StatusCard({
   const targetStatus = scheme.statuses.find((status) => status.id === target);
   const doneOutcomes = (targetStatus?.outcomes ?? []).filter((key) => key !== CANCELLED_OUTCOME);
   const fieldName = (key: string) => fields.data?.items.find((field) => field.key === key)?.name ?? key;
+  const missing = targetStatus ? missingRequirements(targetStatus, ticket) : [];
 
   /** Ошибка перехода человеческим языком: что заполнить, по полям. */
   const blocked =
@@ -576,12 +746,42 @@ function StatusCard({
               ? t("ticket.req.field", { name: fieldName(error.field.slice(7)) })
               : error.field.startsWith("people.")
                 ? t(`ticket.req.people.${error.field.slice(7)}` as MessageKey)
-                : error.field === "description" || error.field === "checklist_done"
+                : [
+                      "description",
+                      "checklist_done",
+                      "checklist_present",
+                      "goal_or_milestone",
+                      "no_blocking_bugs",
+                      "bug_report",
+                      "tester_if_required",
+                      "comment",
+                    ].includes(error.field)
                   ? t(`ticket.req.${error.field}` as MessageKey)
                   : error.message,
           ),
         }
       : null;
+
+  function move(reason?: string) {
+    setTransitionOverride(false);
+    transition.mutate(
+      {
+        version: ticket.version,
+        statusId: target,
+        ...(targetStatus?.category === "done" ? { outcome: outcome || doneOutcomes[0] } : {}),
+        ...(reason ? { wipOverride: { reason } } : {}),
+      },
+      {
+        onError: (error) => {
+          if (error instanceof ApiError && error.code === "wip_blocked" && error.problem?.wip?.canOverride) {
+            setTransitionOverride(true);
+          } else {
+            onError(ticket)(error);
+          }
+        },
+      },
+    );
+  }
 
   if (!ticket.permissions.status) {
     const current = scheme.statuses.find((status) => status.id === ticket.statusId);
@@ -610,14 +810,7 @@ function StatusCard({
             className="form-stack"
             onSubmit={(event: FormEvent) => {
               event.preventDefault();
-              transition.mutate(
-                {
-                  version: ticket.version,
-                  statusId: target,
-                  ...(targetStatus?.category === "done" ? { outcome: outcome || doneOutcomes[0] } : {}),
-                },
-                { onError: onError(ticket) },
-              );
+              move();
             }}
           >
             <Select label={t("ticket.moveTo")} onChange={(e) => setTarget(e.target.value)} value={target}>
@@ -627,6 +820,29 @@ function StatusCard({
                 </option>
               ))}
             </Select>
+            {targetStatus?.responsibleRoles.length ? (
+              <p className="ui-field__hint">
+                {t("ticket.awaitingRoles", {
+                  roles: targetStatus.responsibleRoles.map((role) => t(`scheme.role.${role}` as MessageKey)).join(", "),
+                })}
+              </p>
+            ) : null}
+            {missing.length ? (
+              <div className="ui-field__hint">
+                <strong>{t("ticket.blockedMove", { status: targetStatus?.name ?? "" })}</strong>
+                <ul>
+                  {missing.map((requirement, index) => (
+                    <li key={index}>
+                      {requirement.kind === "field"
+                        ? t("ticket.req.field", { name: fieldName(requirement.fieldKey) })
+                        : requirement.kind === "people"
+                          ? t(`ticket.req.people.${requirement.role}` as MessageKey)
+                          : t(`ticket.req.${requirement.kind}` as MessageKey)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {targetStatus?.category === "done" ? (
               <Select
                 label={t("ticket.outcome")}
@@ -657,6 +873,9 @@ function StatusCard({
               {t("ticket.move")}
             </Button>
           </form>
+          {transitionOverride ? (
+            <WipExceptionDialog onClose={() => setTransitionOverride(false)} onConfirm={move} />
+          ) : null}
 
           <form
             className="form-stack ticket-danger"
@@ -809,6 +1028,7 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
   const [base, setBase] = useState(ticket);
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [assignmentOverride, setAssignmentOverride] = useState(false);
   // Чужие изменения подтягиваются в форму, только пока человек сам ничего не правит.
   useEffect(() => {
     if (!dirty) {
@@ -827,6 +1047,7 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
       type.fieldIds
         .map((id) => fields.data?.items.find((field) => field.id === id))
         .filter((field): field is TicketField => Boolean(field))
+        .filter((field) => !["coordinator", "involvedTeams"].includes(field.key))
         // Поля под маской зритель не видит и не отправляет (R-2.20).
         .filter((field) => !ticket.masked.includes(field.key)),
     [fields.data, type.fieldIds, ticket.masked],
@@ -842,7 +1063,9 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
     return label ?? (range.min === range.max ? `${number(range.min)}` : `${number(range.min)}–${number(range.max)}`);
   };
   const dateText = (value: string | null) => (value ? new Date(`${value}T00:00:00`).toLocaleDateString(locale) : "…");
-  const hidden = Object.keys(ticket.values).filter((key) => !typeFields.some((field) => field.key === key));
+  const hidden = Object.keys(ticket.values).filter(
+    (key) => !["coordinator", "involvedTeams"].includes(key) && !typeFields.some((field) => field.key === key),
+  );
   const options = (people.data?.items ?? []).map((person) => ({
     id: person.id,
     label: person.name,
@@ -850,12 +1073,13 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
   }));
   const datesWrong = Boolean(form.startDate && form.endDate && form.endDate < form.startDate);
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
+  function save(reason?: string) {
+    setAssignmentOverride(false);
     const values = Object.fromEntries(typeFields.map((field) => [field.key, form.values[field.key] ?? null]));
     update.mutate(
       {
         version: ticket.version,
+        ...(reason ? { wipOverride: { reason } } : {}),
         priority: form.priority,
         tags: form.tags
           .split(",")
@@ -878,7 +1102,13 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
           setDirty(false);
           setSaved(true);
         },
-        onError: onError(base),
+        onError: (error) => {
+          if (error instanceof ApiError && error.code === "wip_blocked" && error.problem?.wip?.canOverride) {
+            setAssignmentOverride(true);
+          } else {
+            onError(base)(error);
+          }
+        },
       },
     );
   }
@@ -909,7 +1139,14 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
           setSaved(false);
         }}
       />
-      <form className="form-stack" onSubmit={submit}>
+      {assignmentOverride ? <WipExceptionDialog onClose={() => setAssignmentOverride(false)} onConfirm={save} /> : null}
+      <form
+        className="form-stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+      >
         <fieldset className="plain-fieldset" disabled={!can.assign}>
           <CheckboxPicker
             label={t("ticket.assignees")}
@@ -963,12 +1200,7 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
                 </option>
               ))}
             </Select>
-            <Input
-              hint={t("ticket.tagsHint")}
-              label={t("ticket.tags")}
-              onChange={(e) => edit({ tags: e.target.value })}
-              value={form.tags}
-            />
+            <TagsInput onChange={(tags) => edit({ tags })} value={form.tags} />
           </div>
         </fieldset>
         <fieldset className="plain-fieldset form-stack" disabled={!can.dates}>
@@ -1016,6 +1248,7 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
             <legend className="ui-field__label">{t("ticket.fields")}</legend>
             {typeFields.map((field) => (
               <div key={field.id}>
+                <ProcessHints targets={[{ kind: "field", targetId: field.id }]} />
                 <ValueEditor
                   field={field}
                   onChange={(value) => edit({ values: { ...form.values, [field.key]: value } })}

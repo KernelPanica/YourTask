@@ -1,0 +1,50 @@
+.tree-view,
+.tree-view .tree-list,
+.tree-view .tree-list > li {
+  min-width: 0;
+}
+
+.tree-view .tree-row {
+  padding-inline-start: calc(var(--tree-depth) * var(--space-5));
+}
+
+.tree-view .tree-row > a,
+.tree-view .tree-row > .flow-number {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.tree-view .tree-row > .ui-icon-button,
+.tree-view .tree-row__spacer,
+.tree-view .tree-row__grip,
+.tree-view .tree-row__add {
+  flex-shrink: 0;
+}
+
+@media (max-width: 40rem) {
+  .tree-view .tree-row {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding-block: var(--space-3);
+    padding-inline-start: calc(min(var(--tree-depth), 4) * 0.5rem);
+  }
+
+  .tree-view .tree-row__grip {
+    display: none;
+  }
+
+  .tree-view .tree-row__title {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .tree-view .tree-row > .ui-field__hint,
+  .tree-view .tree-row > .flow-number,
+  .tree-view .tree-row > .ui-badge {
+    order: 2;
+  }
+
+  .tree-view .tree-row__add {
+    margin-inline-start: auto;
+  }
+}

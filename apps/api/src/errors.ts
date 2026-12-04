@@ -6,6 +6,8 @@ const TITLES: Record<ErrorCode, string> = {
   validation_failed: "Validation failed",
   unauthenticated: "Authentication required",
   csrf_invalid: "Invalid CSRF token",
+  invalid_cursor: "Invalid notification cursor",
+  yourspace_link_required: "A linked YourSpace account is required",
   forbidden: "Forbidden",
   mfa_required: "Second factor required",
   not_found: "Not found",
@@ -16,6 +18,7 @@ const TITLES: Record<ErrorCode, string> = {
   account_conflict: "Account conflict",
   account_deactivated: "Account deactivated",
   version_conflict: "Someone else changed this first",
+  wip_blocked: "WIP limit exceeded",
   transition_blocked: "Status change is blocked",
   status_choice_required: "Choose a status",
   ticket_title_only: "Only the title is open to you",
@@ -31,6 +34,7 @@ const TITLES: Record<ErrorCode, string> = {
   ticket_in_trash: "The ticket is in the trash",
   ticket_purged: "The ticket was deleted for good",
   tql_invalid: "The query has an error",
+  board_create_filter_mismatch: "The ticket does not match this board filter",
   zone_not_for_type: "This type has no status in the zone",
   catalog_unavailable: "YourSpace catalog is unavailable",
   identity_provider_error: "YourSpace is unavailable",
@@ -135,7 +139,7 @@ export function registerErrorHandling(app: FastifyInstance) {
 
   app.setErrorHandler((error: FastifyError | AppError, request, reply) => {
     if (error instanceof AppError) {
-      request.log.info({ code: error.code, status: error.status }, error.message);
+      request.log.info({ code: error.code, status: error.status }, "Application error");
       return sendProblem(request, reply, error.status, error.code, error.message, error.errors, error.extensions);
     }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { CatalogReport, FeatureTeam, Guild, Person } from "@yourtask/contracts";
+import type { CatalogReport, FeatureTeam, Guild, HistoryEntry, Person, Ticket } from "@yourtask/contracts";
 import type { DevCatalog } from "../src/catalog/dev-catalog.js";
 import { client, createTestApp, csrf, FakeCatalog, location, me, signIn, type Client } from "./helpers.js";
 
@@ -102,6 +102,74 @@ describe("people come from the YourSpace catalog", () => {
     expect((await findPerson(admin, "anna"))?.deactivated).toBe(false);
   });
 
+  test("deactivation moves open tasks without active assignees to their PM queue and keeps history", async () => {
+    const { catalog, admin } = await setup();
+    const pm = (await signIn(app, { login: "ben" })).user;
+    const anna = (await findPerson(admin, "anna"))!;
+    const ben = (await findPerson(admin, "ben"))!;
+    const team = (
+      await send<FeatureTeam>(admin, "POST", "/api/v1/feature-teams", {
+        key: "AuditOwnership",
+        name: "Audit ownership",
+        pmId: ben.id,
+        memberIds: [anna.id, ben.id],
+      })
+    ).body;
+    const create = async (title: string, assigneeIds: string[]) => {
+      const result = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+        title,
+        typeId: "type-task",
+        spaceId: "space-production",
+      });
+      expect(result.status, JSON.stringify(result.body)).toBe(201);
+      const updated = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${result.body.key}`, {
+        version: result.body.version,
+        values: { team: team.id },
+        people: { assigneeIds },
+      });
+      expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+      return updated.body;
+    };
+    const sole = await create("Open task with one assignee", [anna.id]);
+    const shared = await create("Open task with another assignee", [anna.id, ben.id]);
+    const archived = await create("Archived task", [anna.id]);
+    expect(
+      (
+        await send(admin, "POST", `/api/v1/tickets/${archived.key}/archive`, {
+          version: archived.version,
+          reason: "postponed",
+        })
+      ).status,
+    ).toBe(200);
+    const queue = () =>
+      get<{ items: { key: string }[] }>(
+        pm,
+        "/api/v1/search?q=" +
+          encodeURIComponent('team = "Audit ownership" and assignee is empty and statusCategory != done'),
+      );
+    expect((await queue()).items).toHaveLength(0);
+    catalog.setActive("ys-test-anna", false);
+    await app.catalogSync.sync();
+    expect((await queue()).items.map((item) => item.key)).toEqual([sole.key]);
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${shared.key}`)).people.assignees.map(({ id }) => id)).toEqual([
+      ben.id,
+    ]);
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${archived.key}`)).people.assignees.map(({ id }) => id)).toEqual([
+      anna.id,
+    ]);
+    const removals = async () =>
+      (await get<{ items: HistoryEntry[] }>(admin, `/api/v1/tickets/${sole.key}/history`)).items.filter(
+        ({ source, field }) => source === "system" && field === "people.assignees",
+      );
+    expect(await removals()).toMatchObject([{ from: { raw: [anna.id], text: anna.name }, to: null }]);
+    // Replayed catalog events cannot add duplicate journal entries or reassign a reactivated user.
+    await app.catalogSync.refresh("ys-test-anna");
+    expect(await removals()).toHaveLength(1);
+    catalog.setActive("ys-test-anna", true);
+    await app.catalogSync.sync();
+    expect((await queue()).items.map((item) => item.key)).toEqual([sole.key]);
+  });
+
   test("a deactivated person is refused by YourTask even with a valid YourSpace code", async () => {
     const { catalog } = await setup();
     const user = client(app);
@@ -162,6 +230,24 @@ describe("people come from the YourSpace catalog", () => {
       comments: "…",
       unavailabilityRisk: "…",
     });
+    const bulkDisclosures = app.db
+      .prepare("SELECT detail FROM security_events WHERE action = 'profile.disclose_many'")
+      .all() as { detail: string }[];
+    expect(
+      bulkDisclosures.some((event) =>
+        JSON.parse(event.detail).people.some((entry: { targetId: string }) => entry.targetId === person!.id),
+      ),
+    ).toBe(true);
+    await admin.request("GET", `/api/v1/people/${person!.id}`);
+    const disclosures = app.db
+      .prepare("SELECT actor_id, detail FROM security_events WHERE action = 'profile.disclose'")
+      .all() as { actor_id: string; detail: string }[];
+    expect(disclosures).toContainEqual(expect.objectContaining({ detail: expect.stringContaining(person!.id) }));
+    for (const event of disclosures) {
+      expect(JSON.parse(event.detail).fields).toEqual(expect.arrayContaining(["phone", "birthDate"]));
+      for (const raw of ["345-67-89", "1990-01-02", "secret@", "личное", "high"])
+        expect(event.detail).not.toContain(raw);
+    }
     const stored = JSON.stringify(
       (
         app as unknown as { catalogSync: { options: { db: { prepare(sql: string): { all(): unknown[] } } } } }
@@ -307,6 +393,14 @@ describe("guilds, teams, lead and PM go to YourSpace for the profile", () => {
     const head = (await anonymous.request("GET", `/api/v1/catalog/org/${lead.id}`, undefined, auth)).json();
     expect(head.guilds).toEqual([expect.objectContaining({ name: "Код", isHead: true })]);
     expect(head.teams).toEqual([expect.objectContaining({ name: "Барсуки", isHead: true })]);
+    const exports = app.db
+      .prepare("SELECT actor_id, actor_name, detail FROM security_events WHERE action = 'export.catalog_org'")
+      .all() as { actor_id: string | null; actor_name: string; detail: string }[];
+    expect(exports).toHaveLength(3);
+    expect(exports[0]).toMatchObject({ actor_id: null, actor_name: "YourSpace catalog export" });
+    expect(JSON.parse(exports[0]!.detail)).toMatchObject({ scope: "all", count: all.items.length });
+    expect(JSON.parse(exports[1]!.detail)).toEqual({ scope: "person", catalogId: member.id });
+    expect(JSON.stringify(exports)).not.toContain(EXPORT_TOKEN);
   });
 
   test("export is off without a configured token", async () => {

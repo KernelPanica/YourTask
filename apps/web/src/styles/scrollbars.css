@@ -1,0 +1,11 @@
+/* Keep wheel, touch and keyboard scrolling available. Boards retain their scrollbars. */
+:root:not(:has(.board-page)),
+:root :not(:where(.board-page, .board-page *, :has(.board-page), .board-scroll, .board-scroll *)) {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+
+:root:not(:has(.board-page))::-webkit-scrollbar,
+:root :not(:where(.board-page, .board-page *, :has(.board-page), .board-scroll, .board-scroll *))::-webkit-scrollbar {
+  display: none;
+}

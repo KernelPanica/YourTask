@@ -1,3 +1,4 @@
+import { ConfirmAction } from "@yourworkspace/ui";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -64,10 +65,19 @@ function ScaleCard({ scale }: { scale: EstimateScale }) {
     values: scale.values.map((value) => value.label).join("\n"),
   });
   const [form, setForm] = useState(toForm);
+  const [confirming, setConfirming] = useState(false);
   useEffect(() => setForm(toForm()), [scale]);
 
   return (
     <Card>
+      {isSuperadmin && !scale.system ? <ConfirmAction
+        open={confirming} onClose={() => setConfirming(false)}
+        title={t("common.delete")} description={<p>{`${t("common.delete")}: ${scale.name}?`}</p>}
+        confirmLabel={t("common.delete")} cancelLabel={t("common.cancel")} closeLabel={t("common.cancel")}
+        pending={remove.isPending} error={remove.isError ? errorText(remove.error) : undefined}
+        failureMessage={t("error.internal_error")}
+        onConfirm={async () => { await remove.mutateAsync(scale.id); setConfirming(false); }}
+      /> : null}
       <div className="person-card__head">
         <h2>{scale.name}</h2>
         {scale.system ? <Badge>{t("types.system")}</Badge> : null}
@@ -128,7 +138,8 @@ function ScaleCard({ scale }: { scale: EstimateScale }) {
               <Button
                 loading={remove.isPending}
                 onClick={() => {
-                  if (window.confirm(`${t("common.delete")}: ${scale.name}?`)) remove.mutate(scale.id);
+                  remove.reset();
+                  setConfirming(true);
                 }}
                 variant="danger"
               >

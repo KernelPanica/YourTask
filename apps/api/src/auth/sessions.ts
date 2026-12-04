@@ -7,6 +7,9 @@ import { sessions, users } from "../db/schema.js";
 import { AppError } from "../errors.js";
 
 export const SESSION_COOKIE = "yourtask_session";
+export function sessionCookieName(secure: boolean) {
+  return secure ? `__Host-${SESSION_COOKIE}` : SESSION_COOKIE;
+}
 const TOUCH_INTERVAL_MS = 60_000;
 
 /**
@@ -54,6 +57,7 @@ export class SessionStore {
     private readonly orm: Orm,
     private readonly secretKey: string,
     private readonly ttlHours: number,
+    private readonly idleMinutes = 30,
   ) {}
 
   private hash(token: string) {
@@ -124,7 +128,7 @@ export class SessionStore {
   }
 
   /** Активная сессия по токену из cookie или null (отозванные и истёкшие — не активны). */
-  resolve(token: string | undefined): Auth | null {
+  resolve(token: string | undefined, touch = true): Auth | null {
     if (!token) return null;
     const row = this.orm
       .select({ session: sessions, user: users })
@@ -134,9 +138,13 @@ export class SessionStore {
       .get();
     const now = Date.now();
     if (!row || row.session.revokedAt !== null || row.session.expiresAt <= now) return null;
+    if (now - row.session.lastSeenAt >= this.idleMinutes * 60_000) {
+      this.revoke(row.user.id, row.session.id);
+      return null;
+    }
     // Деактивированный в каталоге человек не входит, даже если сессию не успели отозвать (R-2.2).
     if (row.user.deactivatedAt !== null) return null;
-    if (now - row.session.lastSeenAt > TOUCH_INTERVAL_MS) {
+    if (touch && now - row.session.lastSeenAt >= Math.min(TOUCH_INTERVAL_MS, (this.idleMinutes * 60_000) / 2)) {
       this.orm.update(sessions).set({ lastSeenAt: now }).where(eq(sessions.id, row.session.id)).run();
       row.session.lastSeenAt = now;
     }
@@ -179,7 +187,9 @@ export class SessionStore {
       .from(sessions)
       .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)))
       .all()
-      .filter((session) => session.expiresAt > Date.now())
+      .filter(
+        (session) => session.expiresAt > Date.now() && Date.now() - session.lastSeenAt < this.idleMinutes * 60_000,
+      )
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .map((session) => ({
         id: session.id,
@@ -239,15 +249,16 @@ export function requireAuth(request: FastifyRequest): Auth {
 /** Администратор с подтверждённой второй проверкой в этой сессии (R-2.1, docs/adr/0003). */
 export function requireSuperadmin(request: FastifyRequest): Auth {
   const auth = requireAuth(request);
-  if (auth.user.role !== "superadmin") throw new AppError(403, "forbidden", "Superadmin role required");
+  if (auth.session.lensKind || auth.realUser.role !== "superadmin" || auth.user.role !== "superadmin")
+    throw new AppError(403, "forbidden", "Superadmin role required");
   if (!auth.session.mfa) throw new AppError(403, "mfa_required", "Sign in again with a second factor");
   return auth;
 }
 
 export function sessionCookie(token: string, maxAgeSeconds: number, secure: boolean) {
-  return `${SESSION_COOKIE}=${token}; Max-Age=${maxAgeSeconds}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
+  return `${sessionCookieName(secure)}=${token}; Max-Age=${maxAgeSeconds}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
 }
 
 export function clearSessionCookie(secure: boolean) {
-  return `${SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
+  return `${sessionCookieName(secure)}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
 }

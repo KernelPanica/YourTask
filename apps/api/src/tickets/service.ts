@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { enforceWip } from "../wip/service.js";
 import {
   type BulkEditInput,
   canTransition,
   cancelTarget,
   CANCELLED_OUTCOME,
+  PRIORITIES,
   mapStatusOnTypeChange,
   missingRequirements,
   type ArchiveReason,
@@ -45,6 +47,19 @@ import { historyService, type Change, type HistoryActor } from "./history.js";
 import { numberingService } from "./numbering.js";
 import { rollupService } from "./rollups.js";
 import { treeStore } from "./tree.js";
+import { sharedTeams, notifyShared } from "./shared-meta.js";
+import { canonicalTags } from "../tags/service.js";
+import {
+  ABSENCE_REASON,
+  absenceAssignee,
+  absenceManagers,
+  absencePeople,
+  absenceTitle,
+  canManageAbsence,
+  canReadAbsenceReason,
+  isAbsenceType,
+  validateAbsencePeriod,
+} from "./absence.js";
 
 /**
  * Тикеты (R-2.5, R-2.6, R-2.10, R-2.11, R-3.1; YT-06, docs/adr/0012).
@@ -59,6 +74,7 @@ export interface TicketRow {
   space_id: string;
   type_id: string;
   status_id: string;
+  status_changed_at: number;
   outcome: string | null;
   title: string;
   description: string;
@@ -92,6 +108,10 @@ export interface TicketRow {
   trash_batch_id: string | null;
   purged_at: number | null;
   legacy_number: string | null;
+  history_incomplete: number;
+  imported_estimate_review: number;
+  imported_size: "S" | "M" | "L" | null;
+  roadmap_group: string | null;
 }
 
 type Role = "assignee" | "customer" | "tester" | "watcher";
@@ -101,9 +121,30 @@ const REQUIREMENT_TEXT: Record<EntryRequirement["kind"], string> = {
   people: "assign",
   description: "fill in the description",
   checklist_done: "tick every checklist item",
+  checklist_present: "add acceptance criteria to the checklist",
+  goal_or_milestone: "link a goal or milestone ancestor",
+  tester_if_required: "assign a tester when testing is required",
+  no_blocking_bugs: "resolve acceptance-blocking bugs and decide what to do with undecided bugs",
+  bug_report: "complete the bug report and link the feature",
+  comment: "add a comment from the responsible role",
 };
 
 const GOAL_TYPE_KEY = "goal";
+
+function bugReportSections(description: string) {
+  const sections = new Map<string, string>();
+  let heading = "";
+  for (const line of description.split(/\r?\n/)) {
+    const match = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match?.[1]) {
+      heading = match[1].toLocaleLowerCase("ru");
+    } else if (heading) {
+      const content = line.replace(/^\s*(?:[-*+]\s*|\d+[.)]\s*)/, "").trim();
+      if (content) sections.set(heading, [sections.get(heading), content].filter(Boolean).join(" "));
+    }
+  }
+  return sections;
+}
 
 export const progressOf = (
   row: Pick<TicketRow, "progress_done" | "progress_total" | "progress_percent">,
@@ -121,11 +162,44 @@ export function ticketService(db: Database, keyPrefix: string) {
   const rollups = rollupService(db, tree, history);
   const numbering = numberingService(db, tree, history);
 
+  function hasCompleteBugReport(ticket: Ticket) {
+    if (db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(ticket.id)) {
+      return true;
+    }
+    const sections = bugReportSections(ticket.description);
+    const completed = (ru: string, en: string) => sections.get(ru) || sections.get(en);
+    if (
+      !completed("краткое описание", "summary") ||
+      !completed("шаги воспроизведения", "steps to reproduce") ||
+      !completed("ожидаемый результат", "expected result") ||
+      !completed("фактический результат", "actual result")
+    )
+      return false;
+    const materials = completed("материалы", "materials");
+    if (
+      (!materials || materials === "Скриншоты, видео, логи, сборка.") &&
+      !db.prepare("SELECT 1 FROM attachments WHERE ticket_id = ? LIMIT 1").get(ticket.id)
+    )
+      return false;
+    return Boolean(
+      db
+        .prepare(
+          `SELECT 1 FROM ticket_links l JOIN link_types lt ON lt.id = l.type_id
+       JOIN tickets feature ON feature.id = l.from_id
+       WHERE l.to_id = ? AND lt.key = 'causes' AND feature.deleted_at IS NULL LIMIT 1`,
+        )
+        .get(ticket.id),
+    );
+  }
+
   /** Тикет по ключу или id; тестовые видны только тестовым (docs/adr/0006). Права — отдельно. */
   function baseRow(viewer: UserRow, keyOrId: string): TicketRow | undefined {
     return db
       .prepare(
-        `SELECT t.* FROM tickets t WHERE (t.key = ? OR t.id = ?) AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")}`,
+        `SELECT t.* FROM tickets original
+         LEFT JOIN ticket_redirects redirect ON redirect.source_id = original.id
+         JOIN tickets t ON t.id = coalesce(redirect.target_id, original.id)
+         WHERE (original.key = ? OR original.id = ?) AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")}`,
       )
       .get(keyOrId.toUpperCase(), keyOrId) as TicketRow | undefined;
   }
@@ -259,7 +333,25 @@ export function ticketService(db: Database, keyPrefix: string) {
         item.archived_at === null || item.archive_reason === null
           ? null
           : { reason: item.archive_reason, at: new Date(item.archived_at).toISOString() },
-      legacyNumber: item.legacy_number,
+      historyIncomplete: item.history_incomplete === 1,
+      importedEstimateReview: item.imported_estimate_review === 1,
+      importedSize: item.imported_size,
+      roadmapGroup: item.roadmap_group,
+      legacyNumber:
+        [
+          ...new Set(
+            [
+              item.legacy_number,
+              ...(
+                db
+                  .prepare(
+                    "SELECT t.legacy_number FROM ticket_redirects r JOIN tickets t ON t.id = r.source_id WHERE r.target_id = ? ORDER BY t.number",
+                  )
+                  .all(item.id) as { legacy_number: string | null }[]
+              ).map((r) => r.legacy_number),
+            ].filter((n): n is string => Boolean(n)),
+          ),
+        ].join(", ") || null,
       people: {
         assignees: of("assignee"),
         customer: of("customer")[0] ?? null,
@@ -461,7 +553,12 @@ export function ticketService(db: Database, keyPrefix: string) {
   function hydrate(viewer: UserRow, item: TicketRow, acc?: TicketAccess, ctx = access.context(viewer)): Ticket {
     const rights = acc ?? access.evaluate(viewer, item.id, ctx);
     const ticket = snapshot(item);
+    if (!ticket.values.team) {
+      ticket.values.involvedTeams = sharedTeams(db, viewer, item.id).map(({ id }) => id);
+    }
     const masked = access.maskedFields(rights.profiles);
+    if (isAbsenceType(item.type_id) && !canReadAbsenceReason(db, viewer, item.id, rights.profiles))
+      masked.add(ABSENCE_REASON);
     for (const key of masked) delete ticket.values[key];
     ticket.masked = [...masked];
     const spaceRights = access.spaceRights(viewer, item.space_id, ctx);
@@ -477,6 +574,7 @@ export function ticketService(db: Database, keyPrefix: string) {
       visibility: can("visibility"),
       create: spaceRights.has("create"),
       export: can("export"),
+      frozen: can("frozen"),
     };
     ticket.visibility = visibilityOf(viewer, item, ctx);
     const checklistChildren = new Set(ticket.checklist.map((entry) => entry.childKey).filter(Boolean) as string[]);
@@ -539,6 +637,35 @@ export function ticketService(db: Database, keyPrefix: string) {
     }
   }
 
+  type BasicPatch = Pick<TicketPatch, "title" | "description" | "priority">;
+  type BasicChange = { field: "title" | "description" | "priority"; before: string; after: string };
+
+  function rejectFrozenRequirements(): never {
+    throw new AppError(
+      409,
+      "conflict",
+      "Requirements are frozen in this status. Use Change requirements and provide a reason.",
+      [{ field: "description", message: "requirements are frozen" }],
+    );
+  }
+
+  /** Shared normalization and change detection for ordinary edits and bot previews. */
+  function basicEdits(current: TicketRow, patch: BasicPatch, frozen: boolean | undefined) {
+    const diff: BasicChange[] = [];
+    const sets: [string, unknown][] = [];
+    const add = (field: BasicChange["field"], after: string) => {
+      sets.push([field, after]);
+      if (current[field] !== after) diff.push({ field, before: current[field], after });
+    };
+    if (patch.title !== undefined) add("title", patch.title.trim());
+    if (patch.description !== undefined) {
+      if (frozen && patch.description !== current.description) rejectFrozenRequirements();
+      add("description", patch.description);
+    }
+    if (patch.priority !== undefined) add("priority", patch.priority);
+    return { diff, sets };
+  }
+
   const byId = (id: string) => db.prepare("SELECT * FROM tickets WHERE id = ?").get(id) as TicketRow;
   const actorOf = (viewer: UserRow, detail?: string | null): HistoryActor => ({
     id: viewer.id,
@@ -559,20 +686,66 @@ export function ticketService(db: Database, keyPrefix: string) {
         user_id: string;
       }[]
     ).map((row) => row.user_id);
-    if (!watchers.length) return;
     const name = (statusId: string) =>
       (db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(statusId) as { name: string } | undefined)
         ?.name ?? null;
+    notifyShared(db, id, "shared_status_changed", viewer.id, { from: name(from), to: name(to) });
     notifier(db).publish({
       kind: "status_changed",
       actorId: viewer.id,
       recipients: watchers,
       entries: [{ ticketId: id, from: name(from), to: name(to) }],
     });
+    const status = db.prepare("SELECT name, responsible_roles FROM scheme_statuses WHERE id = ?").get(to) as
+      | { name: string; responsible_roles: string }
+      | undefined;
+    const roles = status ? json<WorkflowStatus["responsibleRoles"]>(status.responsible_roles, []) : [];
+    if (!roles.length) return;
+    const ticket = snapshot(byId(id));
+    const recipients = new Set<string>();
+    if (roles.includes("assignees")) ticket.people.assignees.forEach((person) => recipients.add(person.id));
+    if (roles.includes("tester") && ticket.people.tester) recipients.add(ticket.people.tester.id);
+    if (roles.includes("pm") && typeof ticket.values.team === "string") {
+      const team = db.prepare("SELECT pm_id FROM feature_teams WHERE id = ?").get(ticket.values.team) as
+        | { pm_id: string | null }
+        | undefined;
+      if (team?.pm_id) recipients.add(team.pm_id);
+    }
+    if (roles.includes("gd") && Array.isArray(ticket.values.stream)) {
+      const leads = db
+        .prepare(
+          "SELECT lead_id, key, name FROM guilds WHERE id IN (SELECT value FROM json_each(?)) AND lead_id IS NOT NULL",
+        )
+        .all(JSON.stringify(ticket.values.stream)) as { lead_id: string; key: string | null; name: string }[];
+      for (const guild of leads) {
+        if (guild.key?.toLowerCase() === "gd" || guild.name.toLocaleLowerCase("ru") === "гд") {
+          recipients.add(guild.lead_id);
+        }
+      }
+    }
+    notifier(db).publish({
+      kind: "status_action_required",
+      actorId: viewer.id,
+      recipients: [...recipients],
+      entries: [{ ticketId: id, from: name(from), to: status?.name ?? null }],
+    });
   }
 
-  function bump(id: string, viewer: UserRow, sets: [string, unknown][], before?: Ticket) {
+  function notifyAbsence(viewer: UserRow, id: string, kind: "absence_created" | "absence_changed") {
+    const row = byId(id);
+    const person = absenceAssignee(db, id);
+    if (!person || !isAbsenceType(row.type_id)) return;
+    notifier(db).publish({
+      kind,
+      actorId: viewer.id,
+      recipients: absenceManagers(db, person),
+      entries: [{ ticketId: id, from: row.start_date, to: row.end_date }],
+    });
+  }
+
+  function bump(id: string, viewer: UserRow, sets: [string, unknown][], before?: Ticket, wipReason?: string) {
     const statusBefore = byId(id).status_id;
+    const original = before ?? snapshot(byId(id));
     db.transaction(() => {
       const initial = before ?? snapshot(byId(id));
       const now = Date.now();
@@ -580,11 +753,40 @@ export function ticketService(db: Database, keyPrefix: string) {
       db.prepare(
         `UPDATE tickets SET ${all.map(([column]) => `${column} = ?`).join(", ")}, version = version + 1 WHERE id = ?`,
       ).run(...all.map(([, value]) => value), id);
+      enforceWip(db, viewer, initial, snapshot(byId(id)), wipReason, keyPrefix);
       history.record(id, actorOf(viewer), history.diff(initial, snapshot(byId(id))), now);
       rollups.recompute([id]);
     })();
+    const absence = isAbsenceType(byId(id).type_id);
+    if (absence) notifyAbsence(viewer, id, "absence_changed");
     const statusAfter = byId(id).status_id;
-    if (statusAfter !== statusBefore) notifyStatus(viewer, id, statusBefore, statusAfter);
+    if (!absence && statusAfter !== statusBefore) notifyStatus(viewer, id, statusBefore, statusAfter);
+    if (sets.some(([field]) => field === "field_values")) {
+      const after = json<Record<string, unknown>>(byId(id).field_values, {});
+      if (original.values.team !== after.team) {
+        for (const { parent_id } of db.prepare("SELECT parent_id FROM ticket_parents WHERE child_id=?").all(id) as {
+          parent_id: string;
+        }[]) {
+          notifyShared(db, parent_id, "shared_child_added", viewer.id, { childId: id });
+        }
+      }
+    }
+    if (sets.some(([field]) => field === "start_date" || field === "end_date" || field === "field_values")) {
+      const current = byId(id);
+      const nextValues = json<Record<string, unknown>>(current.field_values, {});
+      const previousDue = original.values.due_date ?? original.endDate;
+      const nextDue = nextValues.due_date ?? current.end_date;
+      if (
+        original.startDate !== current.start_date ||
+        original.endDate !== current.end_date ||
+        previousDue !== nextDue
+      ) {
+        notifyShared(db, id, "shared_dates_changed", viewer.id, {
+          from: previousDue !== nextDue && typeof previousDue === "string" ? previousDue : null,
+          to: previousDue !== nextDue && typeof nextDue === "string" ? nextDue : null,
+        });
+      }
+    }
   }
 
   function schemeFor(viewer: UserRow, item: Pick<TicketRow, "type_id" | "space_id">): StatusScheme {
@@ -647,13 +849,6 @@ export function ticketService(db: Database, keyPrefix: string) {
       .filter((item) => item.text && !seen.has(item.id) && seen.add(item.id));
   }
 
-  function cleanTags(tags: readonly string[]) {
-    const seen = new Set<string>();
-    return tags
-      .map((tag) => tag.trim())
-      .filter((tag) => tag && !seen.has(tag.toLocaleLowerCase("ru")) && seen.add(tag.toLocaleLowerCase("ru")));
-  }
-
   const linkText = (item: Pick<TicketRow, "id" | "key" | "title">) => ({
     raw: item.id,
     text: `${item.key} ${item.title}`,
@@ -663,7 +858,10 @@ export function ticketService(db: Database, keyPrefix: string) {
    * Проверки связи parent → child: циклы и ограничители подчинения (R-2.8, R-2.7).
    * Связь между пространствами разрешена (R-2.17).
    */
-  function checkLink(parent: TicketRow, child: TicketRow) {
+  function checkLink(parent: TicketRow, child: Pick<TicketRow, "id" | "key" | "type_id" | "space_id">) {
+    if (isAbsenceType(parent.type_id) || isAbsenceType(child.type_id)) {
+      throw new AppError(422, "validation_failed", "Absences are standalone tickets");
+    }
     if (tree.isAncestorOrSelf(child.id, parent.id)) {
       throw new AppError(
         422,
@@ -701,6 +899,8 @@ export function ticketService(db: Database, keyPrefix: string) {
     const now = Date.now();
     history.record(child.id, actorOf(viewer, detail), [{ field: "parents", from: null, to: linkText(parent) }], now);
     history.record(parent.id, actorOf(viewer, detail), [{ field: "children", from: null, to: linkText(child) }], now);
+    if (detail !== "shared task part")
+      notifyShared(db, parent.id, "shared_child_added", viewer.id, { childId: child.id });
   }
 
   function detach(viewer: UserRow, pairs: { parent: TicketRow; child: TicketRow }[], detail?: string) {
@@ -716,9 +916,38 @@ export function ticketService(db: Database, keyPrefix: string) {
     }
   }
 
-  function insertTicket(viewer: UserRow, input: TicketCreateInput, spaceId: string, detail?: string) {
+  function insertTicket(
+    viewer: UserRow,
+    input: TicketCreateInput,
+    spaceId: string,
+    detail?: string,
+    initialTeamId?: string,
+  ) {
     const type = types.get(viewer, input.typeId);
-    const template = input.templateId ? types.template(viewer, input.templateId) : null;
+    const absence = isAbsenceType(type.id);
+    const absencePerson = input.people?.assigneeIds ?? [viewer.id];
+    if (absence) {
+      if (absencePerson.length !== 1) throw new AppError(400, "validation_failed", "Choose exactly one absent person");
+      requirePeople(viewer, absencePerson, "people.assigneeIds");
+      if (!canManageAbsence(db, viewer, absencePerson[0]!)) throw forbidden("create");
+      validateAbsencePeriod(input.startDate, input.endDate);
+      if (input.parentKey || input.childKey)
+        throw new AppError(400, "validation_failed", "Absences are standalone tickets");
+      if (Object.keys(input.values ?? {}).some((key) => key !== ABSENCE_REASON))
+        throw new AppError(400, "validation_failed", "Use the absence reason field");
+    } else if (input.startDate !== undefined || input.endDate !== undefined || input.people || input.values) {
+      throw new AppError(400, "validation_failed", "Creation fields are only supported for an absence");
+    }
+    const defaultTemplate =
+      (type.key === "build" || absence) && !input.templateId
+        ? (
+            db.prepare("SELECT id FROM ticket_templates WHERE type_id = ? ORDER BY position LIMIT 1").get(type.id) as
+              | { id: string }
+              | undefined
+          )?.id
+        : undefined;
+    const templateId = input.templateId ?? defaultTemplate;
+    const template = templateId ? types.template(viewer, templateId) : null;
     if (template && template.typeId !== type.id) {
       throw new AppError(400, "validation_failed", "The template belongs to another type", [
         { field: "templateId", message: "choose a template of this type" },
@@ -726,13 +955,15 @@ export function ticketService(db: Database, keyPrefix: string) {
     }
     const first = schemes.get(viewer, type.id, spaceId).statuses[0];
     if (!first) throw new AppError(409, "conflict", "The type has no statuses");
+    if (absence && first.category !== "queue")
+      throw new AppError(422, "validation_failed", "Absences must start as planned");
     const id = randomUUID();
     const now = Date.now();
     const number = nextNumber();
     db.prepare(
       `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, description, checklist, field_values,
-         is_test, created_by, updated_by, created_at, updated_at, status_changed_at, root_position)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         is_test, created_by, updated_by, created_at, updated_at, status_changed_at, root_position, start_date, end_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       number,
@@ -740,10 +971,20 @@ export function ticketService(db: Database, keyPrefix: string) {
       spaceId,
       type.id,
       first.id,
-      input.title.trim(),
-      template?.description ?? "",
-      JSON.stringify((template?.checklist ?? []).map((text) => ({ id: randomUUID(), text, done: false }))),
-      JSON.stringify(template?.values ?? {}),
+      absence ? absenceTitle(db, absencePerson[0]!, input.startDate!, input.endDate!) : input.title.trim(),
+      absence ? "" : (template?.description ?? ""),
+      JSON.stringify(
+        absence ? [] : (template?.checklist ?? []).map((text) => ({ id: randomUUID(), text, done: false })),
+      ),
+      JSON.stringify(
+        absence
+          ? types.checkValues(viewer, type.id, input.values ?? {})
+          : {
+              ...(template?.values ?? {}),
+              ...(type.key === "build" ? { coordinator: viewer.id } : {}),
+              ...(initialTeamId ? types.checkValues(viewer, type.id, { team: initialTeamId }) : {}),
+            },
+      ),
       createdAsTest(viewer),
       viewer.id,
       viewer.id,
@@ -751,8 +992,14 @@ export function ticketService(db: Database, keyPrefix: string) {
       now,
       now,
       numbering.rootPosition(spaceId),
+      absence ? input.startDate : null,
+      absence ? input.endDate : null,
     );
     tree.addNode(id);
+    if (absence) {
+      writePeople(id, "assignee", absencePerson);
+      writePeople(id, "watcher", absenceManagers(db, absencePerson[0]!));
+    }
     const changes: Change[] = history.diff(null, snapshot(byId(id)));
     if (template)
       changes.splice(1, 0, { field: "template", from: null, to: { raw: template.id, text: template.name } });
@@ -817,6 +1064,46 @@ export function ticketService(db: Database, keyPrefix: string) {
     detach,
     insertTicket,
     requireCreate,
+    /** Read-only preview uses the same fields, normalization, freeze rule and edit right as update. */
+    previewBotEdit(viewer: UserRow, keyOrId: string, version: number, patch: BasicPatch) {
+      const { row: current, acc } = load(viewer, keyOrId);
+      checkVersion(viewer, current, version);
+      if (isAbsenceType(current.type_id)) {
+        throw new AppError(422, "validation_failed", "Absence records require their dedicated editing form");
+      }
+      if (
+        (patch.title !== undefined &&
+          (typeof patch.title !== "string" || !patch.title.trim() || patch.title.length > 500)) ||
+        (patch.description !== undefined &&
+          (typeof patch.description !== "string" || patch.description.length > 100_000)) ||
+        (patch.priority !== undefined && !PRIORITIES.includes(patch.priority))
+      ) {
+        throw new AppError(400, "validation_failed", "Use a valid title, description and priority");
+      }
+      const masked = access.maskedFields(acc.profiles);
+      if (Object.keys(patch).some((field) => masked.has(field))) {
+        throw new AppError(403, "forbidden", "Some fields are hidden from your role");
+      }
+      const frozen = schemeFor(viewer, current).statuses.find(
+        (status) => status.id === current.status_id,
+      )?.freezeRequirements;
+      const { diff } = basicEdits(current, patch, frozen);
+      if (diff.length) requireRight(acc, "edit");
+      return { ticketId: current.id, ticketKey: current.key, diff };
+    },
+    /** Read-only creation validation shared with parent suggestions. */
+    creationType(viewer: UserRow, typeId: string, spaceId: string) {
+      const type = types.get(viewer, typeId);
+      if (!schemes.get(viewer, type.id, spaceId).statuses.length)
+        throw new AppError(409, "conflict", "The type has no statuses");
+      return type;
+    },
+    creationTemplate(viewer: UserRow, templateId: string, typeId: string) {
+      const template = types.template(viewer, templateId);
+      if (template.typeId !== typeId)
+        throw new AppError(400, "validation_failed", "The template belongs to another type");
+      return template;
+    },
     linkText,
     actorOf,
     byId,
@@ -832,6 +1119,11 @@ export function ticketService(db: Database, keyPrefix: string) {
     },
 
     summaries,
+    absencePeople(viewer: UserRow) {
+      return absencePeople(db, viewer)
+        .map((id) => personRef(id))
+        .filter((person) => person !== null);
+    },
 
     list(
       viewer: UserRow,
@@ -859,13 +1151,13 @@ export function ticketService(db: Database, keyPrefix: string) {
             ? db
                 .prepare(
                   `SELECT t.* FROM tickets t JOIN json_each(?) j ON j.value = t.id
-                   WHERE t.space_id = ? AND t.deleted_at IS NULL AND ${archived} ORDER BY t.number DESC LIMIT 2000`,
+                   WHERE t.space_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived} ORDER BY t.number DESC LIMIT 2000`,
                 )
                 .all(JSON.stringify(only), space.id)
             : []
           : db
               .prepare(
-                `SELECT t.* FROM tickets t WHERE t.space_id = ? AND t.deleted_at IS NULL AND ${archived}
+                `SELECT t.* FROM tickets t WHERE t.space_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived}
                    AND ${visibleSql(viewer, "t.is_test")}
                  ORDER BY t.number DESC LIMIT 2000`,
               )
@@ -905,7 +1197,7 @@ export function ticketService(db: Database, keyPrefix: string) {
      * Создание по шаблону или одной строкой (название + тип). Начальный статус — первый в схеме.
      * С parentKey / childKey тикет сразу связывается: «+ ребёнок» и «+ родитель» (R-2.17).
      */
-    create(viewer: UserRow, input: TicketCreateInput, detail?: string) {
+    create(viewer: UserRow, input: TicketCreateInput, detail?: string, initialTeamId?: string) {
       const ctx = access.context(viewer);
       const space = requireCreate(viewer, input.spaceId, ctx);
       const parent = input.parentKey ? load(viewer, input.parentKey, ctx) : null;
@@ -913,7 +1205,7 @@ export function ticketService(db: Database, keyPrefix: string) {
       if (child) requireRight(child.acc, "move");
       let id = "";
       db.transaction(() => {
-        const created = insertTicket(viewer, input, space.id, detail);
+        const created = insertTicket(viewer, input, space.id, detail, initialTeamId);
         id = created.id;
         if (parent) attach(viewer, parent.row, created, tree.positionBefore(parent.row.id, input.beforeKey));
         const childWasRoot = child ? tree.parents(child.row.id).length === 0 : false;
@@ -927,8 +1219,10 @@ export function ticketService(db: Database, keyPrefix: string) {
           },
           { kind: "inserted", key: created.key },
         );
+        enforceWip(db, viewer, null, snapshot(byId(created.id)), input.wipOverride?.reason, keyPrefix);
         rollups.recompute([created.id, ...(child ? [child.row.id] : [])]);
       })();
+      if (isAbsenceType(byId(id).type_id)) notifyAbsence(viewer, id, "absence_created");
       return service.get(viewer, id);
     },
 
@@ -936,34 +1230,68 @@ export function ticketService(db: Database, keyPrefix: string) {
       const ctx = access.context(viewer);
       const { row: current, acc } = load(viewer, keyOrId, ctx);
       checkVersion(viewer, current, patch.version);
+      if (isAbsenceType(current.type_id)) {
+        const previousPerson = absenceAssignee(db, current.id);
+        if (!previousPerson || !canManageAbsence(db, viewer, previousPerson)) throw forbidden("edit");
+        if (
+          patch.people?.assigneeIds &&
+          (patch.people.assigneeIds.length !== 1 || patch.people.assigneeIds[0] !== previousPerson)
+        ) {
+          throw new AppError(422, "validation_failed", "The person on an absence record cannot be changed");
+        }
+        const start = patch.startDate === undefined ? current.start_date : patch.startDate;
+        const end = patch.endDate === undefined ? current.end_date : patch.endDate;
+        validateAbsencePeriod(start, end);
+        if (
+          (patch.description !== undefined && patch.description !== "") ||
+          patch.checklist?.length ||
+          (patch.values && Object.keys(patch.values).some((key) => key !== ABSENCE_REASON)) ||
+          patch.blocked ||
+          patch.blockedReason ||
+          patch.people?.customerId ||
+          patch.people?.testerId
+        ) {
+          throw new AppError(400, "validation_failed", "Use the protected absence reason field");
+        }
+        patch = {
+          ...patch,
+          title: absenceTitle(db, previousPerson, start!, end!),
+          description: "",
+          people: {
+            ...patch.people,
+            watcherIds: [
+              ...new Set([
+                ...(patch.people?.watcherIds ?? snapshot(current).people.watchers.map((person) => person.id)),
+                ...absenceManagers(db, previousPerson),
+              ]),
+            ],
+          },
+        };
+      }
       const sets: [string, unknown][] = [];
       const need = new Set<Right>();
       const before = snapshot(current);
+      const frozen = schemeFor(viewer, current).statuses.find(
+        (status) => status.id === current.status_id,
+      )?.freezeRequirements;
       // Право нужно только на то, что действительно меняется: клиент может прислать всю форму целиком.
       const differs = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
       const sameSet = (a: readonly string[], b: readonly string[]) => !differs([...a].sort(), [...b].sort());
       const want = (right: Right, changed: boolean) => {
         if (changed) need.add(right);
       };
-      if (patch.title !== undefined) {
-        want("edit", patch.title.trim() !== current.title);
-        sets.push(["title", patch.title.trim()]);
-      }
-      if (patch.description !== undefined) {
-        want("edit", patch.description !== current.description);
-        sets.push(["description", patch.description]);
-      }
+      const basic = basicEdits(current, patch, frozen);
+      want("edit", basic.diff.length > 0);
+      sets.push(...basic.sets);
       if (patch.checklist !== undefined) {
         const cleaned = cleanChecklist(current.id, patch.checklist);
+        const criteria = (items: ChecklistItem[]) => items.map(({ done: _done, ...item }) => item);
+        if (frozen && differs(criteria(cleaned), criteria(before.checklist))) rejectFrozenRequirements();
         want("edit", differs(cleaned, before.checklist));
         sets.push(["checklist", JSON.stringify(cleaned)]);
       }
-      if (patch.priority !== undefined) {
-        want("edit", patch.priority !== current.priority);
-        sets.push(["priority", patch.priority]);
-      }
       if (patch.tags !== undefined) {
-        const cleaned = cleanTags(patch.tags);
+        const cleaned = canonicalTags(db, patch.tags, viewer);
         want("edit", differs(cleaned, before.tags));
         sets.push(["tags", JSON.stringify(cleaned)]);
       }
@@ -986,6 +1314,13 @@ export function ticketService(db: Database, keyPrefix: string) {
         sets.push(["blocked", Number(patch.blocked)], ["blocked_reason", patch.blocked ? reason : null]);
       }
       if (patch.values !== undefined) {
+        if (
+          patch.values.bug_decision !== undefined &&
+          patch.values.bug_decision !== before.values.bug_decision &&
+          db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(current.id)
+        ) {
+          throw new AppError(403, "forbidden", "Use the feature owner's bug decision action");
+        }
         const masked = access.maskedFields(acc.profiles);
         // Поле под маской клиент не знает: пустое значение для него — «не трогать», значение — отказ.
         const hidden = Object.entries(patch.values).filter(
@@ -997,6 +1332,18 @@ export function ticketService(db: Database, keyPrefix: string) {
           ]);
         }
         const incoming = Object.fromEntries(Object.entries(patch.values).filter(([key]) => !masked.has(key)));
+        if (incoming.involvedTeams !== undefined && !before.values.team) {
+          const projected = sharedTeams(db, viewer, current.id)
+            .map(({ id }) => id)
+            .sort();
+          const received = Array.isArray(incoming.involvedTeams) ? [...incoming.involvedTeams].sort() : [];
+          if (!differs(projected, received)) delete incoming.involvedTeams;
+        }
+        if (incoming.coordinator !== undefined && differs(incoming.coordinator, before.values.coordinator)) {
+          requireRight(acc, "assign");
+          const candidate = incoming.coordinator;
+          if (candidate && typeof candidate === "string") requirePeople(viewer, [candidate], "coordinator");
+        }
         // Проверяем только присланные значения: скрытые значения полей, убранных из типа, не трогаем (R-2.7).
         const provided = Object.fromEntries(
           Object.entries(incoming).filter(([, value]) => value !== null && value !== ""),
@@ -1046,7 +1393,7 @@ export function ticketService(db: Database, keyPrefix: string) {
         if (watchers) writePeople(current.id, "watcher", watchers);
         if (customer) writePeople(current.id, "customer", customer);
         if (tester) writePeople(current.id, "tester", tester);
-        bump(current.id, viewer, sets, before);
+        bump(current.id, viewer, sets, before, patch.wipOverride?.reason);
       })();
       // Назначение (R-2.27): только тем, кого добавили.
       const added = (assignees ?? []).filter((id) => !assignedBefore.has(id));
@@ -1069,6 +1416,21 @@ export function ticketService(db: Database, keyPrefix: string) {
       const keys = [...new Set(input.keys.map((key) => key.toUpperCase()))];
       const result: Ticket[] = [];
       db.transaction(() => {
+        // Check the complete selection before writing. Even a one-item bulk request needs this right.
+        const ctx = access.context(viewer);
+        for (const key of keys) {
+          const { row, acc } = load(viewer, key, ctx);
+          requireRight(acc, "bulk");
+          if (input.versions) {
+            const expected = input.versions[row.key];
+            if (expected === undefined) {
+              throw new AppError(400, "validation_failed", `Missing version for ${row.key}`, [
+                { field: "versions", message: row.key },
+              ]);
+            }
+            checkVersion(viewer, row, expected);
+          }
+        }
         for (const key of keys) {
           let ticket = service.get(viewer, key);
           if (input.status) {
@@ -1088,10 +1450,11 @@ export function ticketService(db: Database, keyPrefix: string) {
               });
             }
           }
-          if (input.priority || input.assigneeIds || input.watcherIds) {
+          if (input.priority || input.assigneeIds || input.watcherIds || input.values) {
             ticket = service.update(viewer, ticket.id, {
               version: ticket.version,
               ...(input.priority ? { priority: input.priority } : {}),
+              ...(input.values ? { values: input.values } : {}),
               ...(input.assigneeIds || input.watcherIds
                 ? {
                     people: {
@@ -1121,8 +1484,66 @@ export function ticketService(db: Database, keyPrefix: string) {
       return service.update(viewer, keyOrId, { version, people: { assigneeIds: [...ids, viewer.id] } });
     },
 
+    changeRequirements(
+      viewer: UserRow,
+      keyOrId: string,
+      input: {
+        version: number;
+        description?: string;
+        checklist?: ChecklistItem[];
+        reason: string;
+      },
+    ) {
+      const { row: current, acc } = load(viewer, keyOrId);
+      if (isAbsenceType(current.type_id))
+        throw new AppError(422, "validation_failed", "Use the protected absence reason field");
+      checkVersion(viewer, current, input.version);
+      requireRight(acc, "frozen");
+      if (current.archived_at !== null) throw new AppError(409, "conflict", "Return the ticket from the archive first");
+      const status = db
+        .prepare("SELECT freeze_requirements FROM scheme_statuses WHERE id = ?")
+        .get(current.status_id) as { freeze_requirements: number } | undefined;
+      if (!status?.freeze_requirements) throw new AppError(409, "conflict", "The requirements are no longer frozen");
+      const reason = input.reason.trim();
+      if (!reason || (input.description === undefined && input.checklist === undefined)) {
+        throw new AppError(400, "validation_failed", "Provide changed requirements and a reason", [
+          { field: "reason", message: "a reason and changed requirements are required" },
+        ]);
+      }
+      const before = snapshot(current);
+      const checklist = input.checklist === undefined ? before.checklist : cleanChecklist(current.id, input.checklist);
+      const description = input.description ?? current.description;
+      if (description === current.description && JSON.stringify(checklist) === JSON.stringify(before.checklist)) {
+        throw new AppError(400, "validation_failed", "Change the description or acceptance criteria before saving");
+      }
+      db.transaction(() => {
+        const now = Date.now();
+        db.prepare(
+          "UPDATE tickets SET description = ?, checklist = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ?",
+        ).run(description, JSON.stringify(checklist), now, viewer.id, current.id);
+        history.record(
+          current.id,
+          actorOf(viewer, `requirements:${reason}`),
+          history.diff(before, snapshot(byId(current.id))),
+          now,
+        );
+        rollups.recompute([current.id]);
+        notifier(db).publish({
+          kind: "requirements_changed",
+          actorId: viewer.id,
+          recipients: before.people.assignees.map((person) => person.id),
+          entries: [{ ticketId: current.id, excerpt: reason }],
+        });
+      })();
+      return service.get(viewer, current.id);
+    },
+
     /** Смена статуса по правилам схемы: порядок (если строгий), обязательное на входе, исход у завершённого. */
-    transition(viewer: UserRow, keyOrId: string, input: { version: number; statusId: string; outcome?: string }) {
+    transition(
+      viewer: UserRow,
+      keyOrId: string,
+      input: { version: number; statusId: string; outcome?: string; wipOverride?: { reason: string } },
+    ) {
       const { row: current, acc } = load(viewer, keyOrId);
       requireRight(acc, "status");
       checkVersion(viewer, current, input.version);
@@ -1133,6 +1554,34 @@ export function ticketService(db: Database, keyPrefix: string) {
         throw new AppError(400, "validation_failed", "The status is not in this type's scheme", [
           { field: "statusId", message: "unknown status" },
         ]);
+      }
+      if (isAbsenceType(current.type_id) && target.category === "in_progress") {
+        throw new AppError(422, "transition_blocked", "Absences cannot be in progress");
+      }
+      const managed = db
+        .prepare("SELECT feature_id, fix_state FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL")
+        .get(current.id) as { feature_id: string; fix_state: string } | undefined;
+      const currentStatus = scheme.statuses.find((status) => status.id === current.status_id);
+      const hasTestBugs = Boolean(
+        db.prepare("SELECT 1 FROM ticket_rework WHERE feature_id = ? LIMIT 1").get(current.id),
+      );
+      if (
+        (managed || hasTestBugs) &&
+        currentStatus?.name === "Test" &&
+        scheme.statuses.indexOf(target) < scheme.statuses.indexOf(currentStatus)
+      ) {
+        throw new AppError(422, "transition_blocked", "Use the rework actions while keeping the bug in Test", [
+          { field: "statusId", message: "rework stays in Test" },
+        ]);
+      }
+      if (managed && target.category === "done" && input.outcome === "fixed") {
+        const tester = snapshot(current).people.tester;
+        if ((tester?.id !== viewer.id && viewer.role !== "superadmin") || managed.fix_state !== "waiting_review") {
+          throw new AppError(403, "forbidden", "The tester must verify the submitted fix before closing this bug");
+        }
+      }
+      if (managed && target.category === "done" && input.outcome !== "fixed") {
+        throw new AppError(403, "forbidden", "Use the feature owner's decision to close this test bug without a fix");
       }
       if (!canTransition(scheme, current.status_id, target.id)) {
         const from = scheme.statuses.find((status) => status.id === current.status_id);
@@ -1154,21 +1603,124 @@ export function ticketService(db: Database, keyPrefix: string) {
             { field: "outcome", message: "use the cancel action" },
           ]);
         }
+        const linkedManaged = db
+          .prepare(
+            `SELECT b.id, b.key FROM ticket_rework r JOIN tickets b ON b.id=r.ticket_id
+           JOIN scheme_statuses s ON s.id=b.status_id
+           WHERE r.feature_id=? AND b.deleted_at IS NULL AND s.category<>'done'
+           AND (r.decision IS NULL OR r.decision='before_acceptance')`,
+          )
+          .all(current.id) as { id: string; key: string }[];
+        if (linkedManaged.length) {
+          const seen = access.evaluateMany(
+            viewer,
+            linkedManaged.map(({ id }) => id),
+          );
+          const keys = linkedManaged.filter(({ id }) => seen.get(id)?.level !== "none").map(({ key }) => key);
+          const hidden = linkedManaged.length - keys.length;
+          const reason = `Resolve blocking bugs: ${keys.join(", ")}${hidden ? ` (${hidden} unavailable)` : ""}`;
+          throw new AppError(422, "transition_blocked", reason, [{ field: "no_blocking_bugs", message: reason }]);
+        }
       }
-      service.assertRequirements(target, snapshot(current));
-      bump(current.id, viewer, [
-        ["status_id", target.id],
-        ["outcome", target.category === "done" ? input.outcome : null],
-        ["cancel_reason", null],
-        ["status_changed_at", Date.now()],
-      ]);
+      service.assertRequirements(target, { ...snapshot(current), outcome: input.outcome ?? null }, viewer);
+      bump(
+        current.id,
+        viewer,
+        [
+          ["status_id", target.id],
+          ["outcome", target.category === "done" ? input.outcome : null],
+          ["cancel_reason", null],
+          ...(target.id !== current.status_id ? ([["status_changed_at", Date.now()]] as [string, unknown][]) : []),
+        ],
+        undefined,
+        input.wipOverride?.reason,
+      );
       return service.get(viewer, current.id);
     },
 
     /** Незаполненное обязательное на входе блокирует переход понятной ошибкой. */
-    assertRequirements(target: WorkflowStatus, ticket: Ticket) {
-      const missing = missingRequirements(target, ticket);
+    assertRequirements(target: WorkflowStatus, ticket: Ticket, viewer?: UserRow) {
+      if (!target.requirements.length) return;
+      const kinds = new Set(target.requirements.map(({ kind }) => kind));
+      const goal =
+        kinds.has("goal_or_milestone") &&
+        db
+          .prepare(
+            `SELECT 1 FROM ticket_closure c JOIN tickets t ON t.id = c.ancestor_id JOIN ticket_types ty ON ty.id = t.type_id
+         WHERE c.descendant_id = ? AND c.depth > 0 AND ty.key = 'goal' AND t.deleted_at IS NULL LIMIT 1`,
+          )
+          .get(ticket.id);
+      const blockingBugs =
+        kinds.has("no_blocking_bugs") &&
+        (db
+          .prepare(
+            `SELECT b.id, b.key FROM ticket_links l JOIN link_types lt ON lt.id = l.type_id
+         JOIN tickets b ON b.id = l.to_id JOIN ticket_types ty ON ty.id = b.type_id
+         JOIN scheme_statuses s ON s.id = b.status_id
+         WHERE l.from_id = ? AND lt.key = 'causes' AND ty.key = 'bug' AND b.deleted_at IS NULL
+         AND s.category <> 'done'
+         AND (b.field_values ->> '$.bug_decision' IS NULL OR b.field_values ->> '$.bug_decision' = 'field-bug-decision-before')
+         `,
+          )
+          .all(ticket.id) as { id: string; key: string }[] | false);
+      const hasComment = (role: "assignees" | "tester") =>
+        target.requirements.some(
+          (requirement) =>
+            requirement.kind === "comment" &&
+            requirement.role === role &&
+            (!requirement.outcome || requirement.outcome === ticket.outcome),
+        ) &&
+        Boolean(
+          db
+            .prepare(
+              `SELECT 1 FROM ticket_comments c JOIN ticket_people p ON p.user_id = c.author_id AND p.ticket_id = c.ticket_id
+         WHERE c.ticket_id = ? AND p.role = ? AND c.deleted_at IS NULL AND trim(c.body) <> '' AND c.created_at >= ? LIMIT 1`,
+            )
+            .get(ticket.id, role === "assignees" ? "assignee" : role, byId(ticket.id).status_changed_at),
+        );
+      const currentStatusName = (
+        db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(ticket.statusId) as { name: string }
+      ).name;
+      const typeKey = (db.prepare("SELECT key FROM ticket_types WHERE id = ?").get(ticket.typeId) as { key: string })
+        .key;
+      const skipTest =
+        target.category === "done" &&
+        typeKey === "story" &&
+        currentStatusName === "Creation Done" &&
+        ticket.values.test_required !== "field-test-required-yes";
+      const validationTarget = skipTest
+        ? {
+            ...target,
+            requirements: target.requirements.filter(
+              (requirement) => requirement.kind !== "comment" || requirement.role !== "tester",
+            ),
+          }
+        : target;
+      const missing = missingRequirements(validationTarget, {
+        ...ticket,
+        workflowChecks: {
+          goalOrMilestone: Boolean(goal),
+          noBlockingBugs: !blockingBugs || blockingBugs.length === 0,
+          bugReportComplete: kinds.has("bug_report") && hasCompleteBugReport(ticket),
+          comments: { assignees: hasComment("assignees"), tester: hasComment("tester") },
+        },
+      });
       if (!missing.length) return;
+      const blockerAccess =
+        viewer && blockingBugs
+          ? access.evaluateMany(
+              viewer,
+              blockingBugs.map(({ id }) => id),
+            )
+          : null;
+      const blockerKeys = blockingBugs
+        ? blockingBugs
+            .filter(({ id }) => blockerAccess?.get(id)?.level !== "none" && blockerAccess?.has(id))
+            .map(({ key }) => key)
+        : [];
+      const blockerText = blockingBugs
+        ? `Resolve blocking bugs: ${blockerKeys.join(", ")}${blockingBugs.length > blockerKeys.length ? ` (${blockingBugs.length - blockerKeys.length} unavailable)` : ""}`
+        : "";
       const fields = new Map(
         (
           db
@@ -1181,20 +1733,26 @@ export function ticketService(db: Database, keyPrefix: string) {
       throw new AppError(
         422,
         "transition_blocked",
-        `To move to "${target.name}", fill in what the status requires`,
+        blockingBugs && blockingBugs.length
+          ? blockerText
+          : `To move to "${target.name}", fill in what the status requires`,
         missing.map((requirement) => ({
           field:
             requirement.kind === "field"
               ? `values.${requirement.fieldKey}`
               : requirement.kind === "people"
                 ? `people.${requirement.role}`
-                : requirement.kind,
+                : requirement.kind === "comment"
+                  ? `comment.${requirement.role}`
+                  : requirement.kind,
           message:
             requirement.kind === "field"
               ? `${REQUIREMENT_TEXT.field}: ${fields.get(requirement.fieldKey) ?? requirement.fieldKey}`
-              : requirement.kind === "people"
-                ? `${REQUIREMENT_TEXT.people}: ${requirement.role}`
-                : REQUIREMENT_TEXT[requirement.kind],
+              : requirement.kind === "no_blocking_bugs"
+                ? blockerText
+                : requirement.kind === "people"
+                  ? `${REQUIREMENT_TEXT.people}: ${requirement.role}`
+                  : REQUIREMENT_TEXT[requirement.kind],
         })),
       );
     },
@@ -1204,6 +1762,9 @@ export function ticketService(db: Database, keyPrefix: string) {
       const { row: current, acc } = load(viewer, keyOrId);
       requireRight(acc, "status");
       checkVersion(viewer, current, input.version);
+      if (db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(current.id)) {
+        throw new AppError(403, "forbidden", "Use the feature owner's decision to close this test bug");
+      }
       const reason = input.reason.trim();
       if (!reason) {
         throw new AppError(400, "validation_failed", "Say why the ticket is cancelled", [
@@ -1215,8 +1776,8 @@ export function ticketService(db: Database, keyPrefix: string) {
       bump(current.id, viewer, [
         ["status_id", target.id],
         ["outcome", CANCELLED_OUTCOME],
-        ["cancel_reason", reason],
-        ["status_changed_at", Date.now()],
+        ["cancel_reason", isAbsenceType(current.type_id) ? "Отсутствие отменено" : reason],
+        ...(target.id !== current.status_id ? ([["status_changed_at", Date.now()]] as [string, unknown][]) : []),
       ]);
       return service.get(viewer, current.id);
     },
@@ -1254,6 +1815,13 @@ export function ticketService(db: Database, keyPrefix: string) {
       requireRight(acc, "edit");
       checkVersion(viewer, current, input.version);
       const type = types.get(viewer, input.typeId);
+      if (isAbsenceType(current.type_id) || isAbsenceType(type.id)) {
+        throw new AppError(
+          422,
+          "validation_failed",
+          "Create an absence using its own form instead of changing the ticket type",
+        );
+      }
       const from = schemeFor(viewer, current).statuses.find((status) => status.id === current.status_id);
       const target = schemes.get(viewer, type.id, current.space_id).statuses;
       let statusId = input.statusId;

@@ -1,4 +1,5 @@
 import type { Lens, Right } from "./access.js";
+import type { WipBlocked } from "./wip.js";
 /**
  * Общие контракты API YourTask. Используются сервером, веб-интерфейсом,
  * а позже — помощником и мобильным приложением (см. docs/adr/0004).
@@ -40,6 +41,8 @@ export interface Problem {
   count?: number;
   /** tql_invalid: где ошибка в запросе и что подсказать (R-2.28). */
   tql?: unknown;
+  /** wip_blocked: affected limits and whether the viewer may record an exception. */
+  wip?: WipBlocked;
 }
 
 export interface ProblemFieldError {
@@ -52,6 +55,8 @@ export const ERROR_CODES = [
   "validation_failed",
   "unauthenticated",
   "csrf_invalid",
+  "invalid_cursor",
+  "yourspace_link_required",
   "forbidden",
   "mfa_required",
   "not_found",
@@ -64,6 +69,7 @@ export const ERROR_CODES = [
   "catalog_unavailable",
   "version_conflict",
   "transition_blocked",
+  "wip_blocked",
   "status_choice_required",
   "ticket_title_only",
   "hierarchy_cycle",
@@ -78,6 +84,7 @@ export const ERROR_CODES = [
   "ticket_in_trash",
   "ticket_purged",
   "tql_invalid",
+  "board_create_filter_mismatch",
   "zone_not_for_type",
   "identity_provider_error",
   "internal_error",
@@ -93,6 +100,8 @@ export interface User {
   name: string;
   role: UserRole;
   locale: Locale;
+  /** Whether interface motion is enabled. Optional for compatibility with older clients and fixtures. */
+  animationsEnabled?: boolean;
 }
 
 export interface Me {
@@ -131,6 +140,16 @@ export interface Space {
   rights: Right[];
   /** Ограничители подчинения типов действуют в этом пространстве (R-2.7); по умолчанию выключены. */
   enforceSubordination: boolean;
+  /** Days in the current status before aging; null disables aging for this class. */
+  agingDays: number | null;
+  waitingAgingDays: number | null;
+  createdAt: string;
+}
+
+export interface SpaceTemplateSummary {
+  id: string;
+  name: string;
+  version: number;
   createdAt: string;
 }
 
@@ -316,3 +335,7 @@ export * from "./products.js";
 export * from "./boards.js";
 export * from "./notifications.js";
 export * from "./wip.js";
+export * from "./rework.js";
+
+export * from "./shared-work.js";
+export * from "./yourdash.js";

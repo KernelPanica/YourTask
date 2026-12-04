@@ -134,6 +134,174 @@
       "when": 1795110000000,
       "tag": "0018_wip",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1795120000000,
+      "tag": "0019_ticket_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1795130000000,
+      "tag": "0020_ticket_merge",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1795140000000,
+      "tag": "0021_bulk_clone_results",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1795150000000,
+      "tag": "0022_templates_pins",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1795160000000,
+      "tag": "0023_ticket_type_icon_color",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795170000000,
+      "tag": "0024_custom_attachment_types",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1795180000000,
+      "tag": "0025_starter_workflow",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1795190000000,
+      "tag": "0026_test_rework",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1795200000000,
+      "tag": "0027_shared_work",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1795210000000,
+      "tag": "0028_absences",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1795220000000,
+      "tag": "0029_security_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1795230000000,
+      "tag": "0030_process_hints",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1795240000000,
+      "tag": "0031_taiga_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1795250000000,
+      "tag": "0032_backup_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795260000000,
+      "tag": "0033_user_animation_preference",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1795270000000,
+      "tag": "0034_email_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1795280000000,
+      "tag": "0035_bot_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795290000000,
+      "tag": "0036_bot_ticket_edits",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1795310000000,
+      "tag": "0038_source_links_playtest",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1795320000000,
+      "tag": "0039_ticket_root_position_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1795330000000,
+      "tag": "0040_card_aging",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1795340000000,
+      "tag": "0041_space_milestones",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1795350000000,
+      "tag": "0042_bug_due_date_field",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1795360000000,
+      "tag": "0043_oidc_identities",
+      "breakpoints": true
     }
   ]
 }

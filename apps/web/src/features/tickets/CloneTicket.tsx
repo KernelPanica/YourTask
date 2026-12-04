@@ -1,0 +1,84 @@
+import { CreateRecordForm } from "@yourworkspace/ui";
+import { useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import type { Space, Ticket } from "@yourtask/contracts";
+import { api } from "../../api/client";
+import { Button } from "../../components/ui";
+import { useI18n } from "../../i18n";
+import { Notice, useErrorText } from "../directory/shared";
+
+export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space | undefined }) {
+  const { t } = useI18n();
+  const errorText = useErrorText();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [children, setChildren] = useState(false);
+  const [links, setLinks] = useState(false);
+  const retry = useRef<{ fingerprint: string; id: string } | null>(null);
+  const clone = useMutation({
+    mutationFn: () => {
+      const fingerprint = JSON.stringify({ version: ticket.version, children, links });
+      if (retry.current?.fingerprint !== fingerprint)
+        retry.current = { fingerprint, id: crypto.randomUUID() };
+      return api<Ticket>(`/api/v1/tickets/${encodeURIComponent(ticket.key)}/clone`, {
+        method: "POST",
+        body: JSON.stringify({ version: ticket.version, requestId: retry.current.id, children, links }),
+      });
+    },
+    onSuccess: async (copy) => {
+      await client.invalidateQueries();
+      navigate(`/tickets/${copy.key}`);
+    },
+  });
+  if (!ticket.permissions.create || !ticket.permissions.edit || ticket.masked.length) return null;
+  return (
+    <div className="form-stack">
+      <Button variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t("clone.title")}
+      </Button>
+      {open ? (
+        <CreateRecordForm
+          label={t("clone.title")}
+          className="form-stack"
+          pending={clone.isPending}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!clone.isPending) clone.mutate();
+          }}
+          actions={
+            <Button type="submit" loading={clone.isPending}>
+              {t("clone.create")}
+            </Button>
+          }
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setOpen(false);
+          }}
+        >
+          {space?.rights.includes("bulk") ? (
+            <label className="bulk-bar__all">
+              <input
+                type="checkbox"
+                checked={children}
+                disabled={clone.isPending}
+                onChange={(event) => setChildren(event.target.checked)}
+              />
+              {t("clone.children")}
+            </label>
+          ) : null}
+          <label className="bulk-bar__all">
+            <input
+              type="checkbox"
+              checked={links}
+              disabled={clone.isPending}
+              onChange={(event) => setLinks(event.target.checked)}
+            />
+            {t("clone.links")}
+          </label>
+          <Notice error={clone.error ? errorText(clone.error) : null} onDismiss={() => clone.reset()} />
+        </CreateRecordForm>
+      ) : null}
+    </div>
+  );
+}

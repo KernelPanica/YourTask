@@ -1,0 +1,150 @@
+.rework-panel {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.rework-panel__header,
+.rework-bug__heading,
+.rework-panel__counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.rework-panel__header {
+  justify-content: space-between;
+}
+
+.rework-panel__header h2,
+.rework-panel__header h3 {
+  margin: 0;
+}
+
+.rework-report {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+}
+
+.rework-report textarea {
+  min-height: 5rem;
+  resize: vertical;
+}
+
+.rework-report__footer,
+.rework-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.rework-report__footer {
+  justify-content: space-between;
+}
+
+.rework-panel__owner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+  max-width: 30rem;
+}
+
+.rework-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rework-bug {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.rework-bug--undecided {
+  border-color: var(--color-warning);
+  background: var(--color-warning-muted);
+}
+
+.rework-bug__heading .link-action {
+  overflow-wrap: anywhere;
+}
+
+.rework-bug__meta {
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.rework-bug__form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.rework-bug__form .picker {
+  max-width: 32rem;
+}
+
+.rework-blockers {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-muted);
+}
+
+.rework-blockers p {
+  margin: 0;
+}
+
+.rework-blockers .button-row {
+  flex-wrap: wrap;
+}
+
+.rework-notification {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-1);
+}
+
+.bell__item-content {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.rework-notification .ui-button {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 620px) {
+  .rework-panel__owner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rework-bug__meta {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .rework-actions .ui-button {
+    flex: 1 1 auto;
+  }
+}

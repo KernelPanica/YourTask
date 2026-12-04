@@ -1,3 +1,5 @@
+import { AGED_SQL } from "../tickets/aging.js";
+import { workload } from "../wip/service.js";
 import { randomUUID } from "node:crypto";
 import {
   BOARD_SORTS,
@@ -25,6 +27,7 @@ import {
   type BoardZone,
   type BoardZoneInput,
   type Ticket,
+  type TicketPatch,
   type TqlExpr,
   type TqlQuery,
   type TqlValue,
@@ -38,6 +41,7 @@ import { schemeService } from "../ticket-types/schemes.js";
 import { ticketService, type TicketRow } from "../tickets/service.js";
 import { tqlService } from "../tickets/tql.js";
 import type { ViewerContext } from "../access/service.js";
+import { teamBoardQuery } from "./default-query.js";
 
 /**
  * Доски (R-2.18) и зоны (R-2.19), docs/adr/0022.
@@ -104,6 +108,12 @@ export function boardService(db: Database, keyPrefix: string) {
   function load(viewer: UserRow, id: string) {
     const row = rowById(id);
     if (!row || !visible(viewer, row)) throw notFound();
+    const teamTemplate = db
+      .prepare(
+        "SELECT 1 FROM board_template_instances i JOIN board_templates t ON t.id = i.template_id WHERE i.board_id = ? AND t.parameter_kind = 'team'",
+      )
+      .get(row.id);
+    if (teamTemplate) row.query = teamBoardQuery(tql.parse(row.query));
     return row;
   }
 
@@ -197,7 +207,8 @@ export function boardService(db: Database, keyPrefix: string) {
     const row = db.prepare("SELECT prefs FROM board_prefs WHERE board_id = ? AND user_id = ?").get(boardId, userId) as
       | { prefs: string }
       | undefined;
-    return { ...DEFAULT_BOARD_PREFS, ...(row ? (JSON.parse(row.prefs) as Partial<BoardPrefs>) : {}) };
+    const prefs = { ...DEFAULT_BOARD_PREFS, ...(row ? (JSON.parse(row.prefs) as Partial<BoardPrefs>) : {}) };
+    return { ...prefs, expanded: [...new Set(prefs.expanded ?? [])].slice(0, 200) };
   }
 
   /** Значение условия как текст: «Frogs», "ГД", me(). */
@@ -226,8 +237,8 @@ export function boardService(db: Database, keyPrefix: string) {
   const groupId = (table: "feature_teams" | "guilds", value: string) =>
     (
       db
-        .prepare(`SELECT id FROM ${table} WHERE lower(key) = lower(?) OR lower(name) = lower(?) LIMIT 1`)
-        .get(value, value) as { id: string } | undefined
+        .prepare(`SELECT id FROM ${table} WHERE id = ? OR lower(key) = lower(?) OR lower(name) = lower(?) LIMIT 1`)
+        .get(value, value, value) as { id: string } | undefined
     )?.id;
 
   const both = (a: TqlExpr | null, b: TqlExpr | null): TqlExpr | null =>
@@ -280,14 +291,15 @@ export function boardService(db: Database, keyPrefix: string) {
     const doneBefore = Date.now() - row.done_days * DAY;
     const rows = db
       .prepare(
-        `SELECT t.*, s.name AS status_name, s.category AS status_category, s.waiting AS status_waiting
+        `SELECT t.*, s.name AS status_name, s.category AS status_category, s.waiting AS status_waiting, ${AGED_SQL} AS aged
          FROM json_each(?) j JOIN tickets t ON t.id = j.value JOIN scheme_statuses s ON s.id = t.status_id
          ORDER BY j.key`,
       )
-      .all(JSON.stringify(full)) as (TicketRow & {
+      .all(Date.now(), JSON.stringify(full)) as (TicketRow & {
       status_name: string;
       status_category: BoardStatusOption["category"];
       status_waiting: number;
+      aged: number;
       status_changed_at: number;
     })[];
     const fresh = rows.filter((item) => item.status_category !== "done" || item.status_changed_at >= doneBefore);
@@ -303,16 +315,25 @@ export function boardService(db: Database, keyPrefix: string) {
         item.name,
       ]),
     );
+    const typeKeys = new Map(
+      (db.prepare("SELECT id, key FROM ticket_types").all() as { id: string; key: string }[]).map(({ id, key }) => [
+        id,
+        key,
+      ]),
+    );
     const guilds = new Map(
       (db.prepare("SELECT id, name FROM guilds").all() as { id: string; name: string }[]).map((item) => [
         item.id,
         item.name,
       ]),
     );
+    // Keep the small displayed-card ID set first; starting from the live-ticket deletion
+    // index otherwise scans the whole space for these parent/child lookups.
     const parentRows = db
       .prepare(
-        `SELECT p.child_id, p.parent_id FROM ticket_parents p JOIN json_each(?) j ON j.value = p.child_id
-         JOIN tickets t ON t.id = p.parent_id WHERE t.deleted_at IS NULL ORDER BY p.created_at`,
+        `SELECT p.child_id, p.parent_id FROM json_each(?) j
+         CROSS JOIN ticket_parents p CROSS JOIN tickets t
+         WHERE p.child_id = j.value AND t.id = p.parent_id AND t.deleted_at IS NULL ORDER BY p.created_at`,
       )
       .all(list) as { child_id: string; parent_id: string }[];
     const parentIds = [...new Set(parentRows.map((item) => item.parent_id))];
@@ -342,6 +363,47 @@ export function boardService(db: Database, keyPrefix: string) {
       ).map((item) => [item.ticket_id, item.rank]),
     );
 
+    const childRows = db
+      .prepare(
+        `SELECT p.parent_id, child.id, child.key, child.title, child.field_values ->> '$.team' AS team_id,
+        s.name AS status_name, s.category
+       FROM json_each(?) j CROSS JOIN ticket_parents p
+       CROSS JOIN tickets child CROSS JOIN scheme_statuses s
+       WHERE p.parent_id = j.value AND child.id = p.child_id AND s.id = child.status_id
+         AND child.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects redirect WHERE redirect.source_id = child.id)
+       ORDER BY child.number`,
+      )
+      .all(list) as {
+      parent_id: string;
+      id: string;
+      key: string;
+      title: string;
+      team_id: string | null;
+      status_name: string;
+      category: BoardStatusOption["category"];
+    }[];
+    const childAccess = access.evaluateMany(viewer, [...new Set(childRows.map(({ id }) => id))], ctx);
+    const masksByProfiles = new Map<string, Set<string>>();
+    const noProfiles = new Set<string>();
+    const masksFor = (profiles = noProfiles) => {
+      const key = JSON.stringify([...profiles].sort());
+      let masks = masksByProfiles.get(key);
+      if (!masks) {
+        masks = access.maskedFields(profiles);
+        masksByProfiles.set(key, masks);
+      }
+      return masks;
+    };
+    const childrenByParent = new Map<string, typeof childRows>();
+    for (const child of childRows) {
+      const seen = childAccess.get(child.id);
+      if (seen?.level !== "full") continue;
+      const teamMasked = masksFor(seen.profiles).has("team");
+      const children = childrenByParent.get(child.parent_id) ?? [];
+      children.push(teamMasked ? { ...child, team_id: null } : child);
+      childrenByParent.set(child.parent_id, children);
+    }
+
     const dims = dimensionFields();
     const seenDims = new Set<string>();
     const schemeMap: Record<string, BoardStatusOption[]> = {};
@@ -363,6 +425,39 @@ export function boardService(db: Database, keyPrefix: string) {
       const streams = Array.isArray(values.stream) ? (values.stream as string[]) : [];
       const sum = summaries.get(item.id);
       const own: BoardCard["dims"] = {};
+      const masked = masksFor(accs.get(item.id)?.profiles);
+      const children = childrenByParent.get(item.id) ?? [];
+      const manualTeams =
+        !masked.has("involvedTeams") && Array.isArray(values.involvedTeams)
+          ? values.involvedTeams.filter((value): value is string => typeof value === "string")
+          : [];
+      const involvedTeams = masked.has("involvedTeams")
+        ? []
+        : [...new Set([...manualTeams, ...children.flatMap(({ team_id }) => (team_id ? [team_id] : []))])]
+            .filter((id) => teams.has(id))
+            .map((id) => ({ id, name: teams.get(id)! }));
+      const coordinator =
+        !masked.has("coordinator") && typeof values.coordinator === "string"
+          ? tickets.personRef(values.coordinator)
+          : null;
+      const sharedWork =
+        !team && involvedTeams.length
+          ? {
+              parts: children.map((child) => ({
+                id: child.id,
+                key: child.key,
+                title: child.title,
+                team:
+                  child.team_id && teams.has(child.team_id)
+                    ? { id: child.team_id, name: teams.get(child.team_id)! }
+                    : null,
+                statusName: child.status_name,
+                done: child.category === "done",
+              })),
+              done: children.filter(({ category }) => category === "done").length,
+              total: children.length,
+            }
+          : undefined;
       for (const field of dims.fields) {
         const raw = values[field.key];
         const list = (Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === "" ? [] : [raw]).map(
@@ -377,11 +472,13 @@ export function boardService(db: Database, keyPrefix: string) {
         key: item.key,
         title: item.title,
         typeId: item.type_id,
+        typeKey: typeKeys.get(item.type_id) ?? "",
         spaceId: item.space_id,
         statusId: item.status_id,
         statusName: item.status_name,
         category: item.status_category,
         waiting: item.status_waiting === 1,
+        aged: item.aged === 1,
         outcome: item.outcome,
         scheme,
         version: item.version,
@@ -391,9 +488,13 @@ export function boardService(db: Database, keyPrefix: string) {
         due: due ?? null,
         overdue: Boolean(due && due < today && item.status_category !== "done"),
         team: team ? { id: team, name: teams.get(team) ?? team } : null,
+        involvedTeams,
+        coordinator,
+        ...(sharedWork ? { sharedWork } : {}),
         streams: streams.map((id) => ({ id, name: guilds.get(id) ?? id })),
         parents: parentsOf.get(item.id) ?? [],
         progress: sum?.progress ?? null,
+        coverage: sum?.coverage ?? 0,
         blocked: item.blocked === 1,
         tags: JSON.parse(item.tags) as string[],
         dims: own,
@@ -403,6 +504,43 @@ export function boardService(db: Database, keyPrefix: string) {
     });
     // Дорожки и чипы-фильтры TQL: тот же разборщик и те же права; запрос сужен до карточек доски.
     const shownIds = new Set(result.map((card) => card.id));
+    const cardsById = new Map(result.map((card) => [card.id, card]));
+    const reworkRows = db
+      .prepare(
+        `SELECT r.ticket_id, r.feature_id, r.decision, r.fix_state, r.rework_rounds
+         FROM ticket_rework r JOIN json_each(?) j ON j.value = r.feature_id
+         WHERE r.feature_id IS NOT NULL`,
+      )
+      .all(list) as {
+      ticket_id: string;
+      feature_id: string;
+      decision: "before_acceptance" | "later" | "wont_fix" | null;
+      fix_state: "waiting_fix" | "waiting_review";
+      rework_rounds: number;
+    }[];
+    for (const item of reworkRows) {
+      const feature = cardsById.get(item.feature_id);
+      const bug = cardsById.get(item.ticket_id);
+      // Board filters and access apply to both cards, including the nested representation.
+      if (!feature || !bug || bug.category === "done") continue;
+      feature.rework ??= { awaiting: 0, active: 0, known: 0, bugs: [] };
+      if (item.decision === null) feature.rework.awaiting += 1;
+      if (item.decision === "before_acceptance") feature.rework.active += 1;
+      if (item.decision === "later") feature.rework.known += 1;
+      feature.rework.bugs.push({
+        id: bug.id,
+        key: bug.key,
+        title: bug.title,
+        statusName: bug.statusName,
+        version: bug.version,
+        decision: item.decision,
+        fixState: item.fix_state,
+        rounds: item.rework_rounds,
+        assignees: bug.assignees,
+        canFix: false,
+      });
+      if (item.decision === "before_acceptance") bug.reworkStoryIds = [feature.id];
+    }
     const hits = (list: BoardFilter[]) =>
       Object.fromEntries(
         list.map((item) => {
@@ -422,19 +560,79 @@ export function boardService(db: Database, keyPrefix: string) {
     };
   }
 
+  /** Order keys must be visible members of this board, not arbitrary tickets. */
+  function orderMembers(viewer: UserRow, row: BoardRow, keys: readonly string[], requireMove: boolean) {
+    const normalized = keys.map((key) => key.toUpperCase());
+    if (normalized.length > CARD_LIMIT || new Set(normalized).size !== normalized.length) {
+      throw new AppError(400, "validation_failed", "The card order contains duplicate or too many tickets");
+    }
+    if (!normalized.length) return [];
+    const base = tql.parse(row.query);
+    const { ids, accs } = tql.match(
+      viewer,
+      {
+        where: both(base.where, {
+          kind: "cond",
+          field: "key",
+          op: "in",
+          values: normalized.map((text) => ({ kind: "word", text })),
+        }),
+        orderBy: [],
+      },
+      {},
+    );
+    const members = db
+      .prepare("SELECT t.id, t.key FROM json_each(?) j JOIN tickets t ON t.id = j.value")
+      .all(JSON.stringify(ids)) as { id: string; key: string }[];
+    const byKey = new Map(
+      members.filter((item) => accs.get(item.id)?.level === "full").map((item) => [item.key, item.id]),
+    );
+    return normalized.map((key) => {
+      const id = byKey.get(key);
+      if (!id)
+        throw new AppError(
+          422,
+          "validation_failed",
+          "A ticket is unavailable or no longer matches this board. Refresh the board and try again.",
+        );
+      if (requireMove) tickets.requireRight(accs.get(id)!, "status");
+      return id;
+    });
+  }
+
   function writeRanks(boardId: string, order: readonly string[]) {
-    const ids = db
-      .prepare("SELECT t.id, t.key FROM json_each(?) j JOIN tickets t ON t.key = upper(j.value)")
-      .all(JSON.stringify(order)) as { id: string; key: string }[];
-    const byKey = new Map(ids.map((item) => [item.key, item.id]));
+    if (!order.length) return;
+    const existing = db
+      .prepare(`SELECT ticket_id FROM board_ranks WHERE board_id = ? ORDER BY rank, ticket_id`)
+      .all(boardId) as { ticket_id: string }[];
+    const ranked = existing.map((item) => item.ticket_id);
+    const known = new Set(ranked);
+    for (const id of order) if (!known.has(id)) ranked.push(id);
+    const selected = new Set(order);
+    let next = 0;
+    // Only replace the submitted cards' slots: filtered-out cards retain their relative positions.
+    const merged = ranked.map((id) => (selected.has(id) ? order[next++]! : id));
     const upsert = db.prepare(
       `INSERT INTO board_ranks (board_id, ticket_id, rank) VALUES (?, ?, ?)
        ON CONFLICT (board_id, ticket_id) DO UPDATE SET rank = excluded.rank`,
     );
-    order.forEach((key, index) => {
-      const id = byKey.get(key.toUpperCase());
-      if (id) upsert.run(boardId, id, (index + 1) * 1024);
-    });
+    merged.forEach((id, index) => upsert.run(boardId, id, (index + 1) * 1024));
+  }
+
+  function checkAnchorOrder(boardId: string, order: readonly string[], movedId: string) {
+    const anchors = order.filter((id) => id !== movedId);
+    if (anchors.length < 2) return;
+    const ranked = db
+      .prepare(
+        `SELECT t.id FROM json_each(?) j JOIN tickets t ON t.id = j.value
+         LEFT JOIN board_ranks r ON r.ticket_id = t.id AND r.board_id = ?
+         ORDER BY r.rank ASC NULLS LAST,
+           COALESCE(t.field_values ->> '$.due_date', t.end_date, '9999'), t.number`,
+      )
+      .all(JSON.stringify(anchors), boardId) as { id: string }[];
+    if (ranked.some(({ id }, index) => id !== anchors[index])) {
+      throw new AppError(409, "conflict", "The card order changed. Refresh the board and try again.");
+    }
   }
 
   const service = {
@@ -463,6 +661,7 @@ export function boardService(db: Database, keyPrefix: string) {
       const result = cards(viewer, row, ctx, extra);
       return {
         board: toBoard(viewer, row),
+        wip: workload(db, viewer, row.space_id ?? undefined),
         prefs: prefsOf(row.id, viewer.id),
         cards: result.cards,
         schemes: result.schemes,
@@ -496,7 +695,7 @@ export function boardService(db: Database, keyPrefix: string) {
         name,
         input.spaceId ?? null,
         input.spaceId ? null : viewer.id,
-        canonical(input.query),
+        teamBoardQuery(tql.parse(canonical(input.query))),
         input.lanes ?? "none",
         input.sort ?? "due",
         input.doneDays ?? 14,
@@ -599,12 +798,14 @@ export function boardService(db: Database, keyPrefix: string) {
       const clean: BoardPrefs = {
         detail: prefs.detail,
         collapsed: [...new Set(prefs.collapsed)].slice(0, 200),
+        expanded: [...new Set(prefs.expanded ?? [])].slice(0, 200),
         hiddenLevels: [...new Set(prefs.hiddenLevels)].slice(0, 10),
         density: CARD_DENSITIES.includes(prefs.density) ? prefs.density : "normal",
         chipsOff: [...new Set(prefs.chipsOff)].slice(0, 500),
         lanes: prefs.lanes,
         lanesCollapsed: [...new Set(prefs.lanesCollapsed)].slice(0, 500),
         tqlOn: [...new Set(prefs.tqlOn ?? [])].slice(0, 50),
+        bugsSeparate: Boolean(prefs.bugsSeparate),
       };
       db.prepare(
         `INSERT INTO board_prefs (board_id, user_id, prefs, updated_at) VALUES (?, ?, ?, ?)
@@ -618,54 +819,108 @@ export function boardService(db: Database, keyPrefix: string) {
      * Нет таких — 422 zone_not_for_type с причиной; несколько и не выбран — 409 status_choice_required с вариантами.
      */
     move(viewer: UserRow, id: string, input: BoardMoveInput): { ticket: Ticket } {
-      const row = load(viewer, id);
-      const board = toBoard(viewer, row);
-      const { row: current, acc } = tickets.load(viewer, input.key);
-      tickets.requireRight(acc, "status");
-      const zone = board.zones.find((item) => item.id === input.zoneId);
-      if (!zone) {
-        throw new AppError(422, "zone_not_for_type", "Tickets are moved into zones; «Not mapped» only collects strays");
-      }
-      const names = new Set(zoneStatusNames(board.zones, zone.id));
-      const scheme = schemes.get(viewer, current.type_id, current.space_id);
-      const options = scheme.statuses.filter((status) => names.has(status.name));
-      const typeName = (
-        db.prepare("SELECT name FROM ticket_types WHERE id = ?").get(current.type_id) as { name: string }
-      ).name;
-      if (!options.length) {
-        throw new AppError(
-          422,
-          "zone_not_for_type",
-          `«${typeName}» has no status in the zone «${zone.name}»: its scheme passes this zone by`,
-          undefined,
-          { zone: zone.name, ticketType: typeName, zoneStatuses: [...names] },
-        );
-      }
-      let target = input.statusId ? options.find((status) => status.id === input.statusId) : undefined;
-      if (input.statusId && !target) {
-        throw new AppError(422, "zone_not_for_type", `This status is not in the zone «${zone.name}» for «${typeName}»`);
-      }
-      if (!target) {
-        const here = options.find((status) => status.id === current.status_id);
-        if (options.length === 1) target = options[0];
-        else if (here) target = here;
-        else {
-          throw new AppError(409, "status_choice_required", `Choose the status in «${zone.name}»`, undefined, {
-            candidates: options.map((status) => ({ id: status.id, name: status.name, waiting: status.waiting })),
-          });
+      return db.transaction(() => {
+        const row = load(viewer, id);
+        const board = toBoard(viewer, row);
+        const { row: current, acc } = tickets.load(viewer, input.key);
+        orderMembers(viewer, row, [current.key], false);
+        if (current.version !== input.version) {
+          throw new AppError(
+            409,
+            "version_conflict",
+            "The ticket was changed by someone else. Refresh the board and try again.",
+            undefined,
+            { current: tickets.get(viewer, current.id) },
+          );
         }
-      }
-      const chosen = target as (typeof options)[number];
-      const ticket =
-        chosen.id === current.status_id
-          ? tickets.get(viewer, current.id)
-          : tickets.transition(viewer, current.id, {
-              version: input.version,
-              statusId: chosen.id,
-              ...(input.outcome ? { outcome: input.outcome } : {}),
+        if (current.archived_at !== null)
+          throw new AppError(409, "conflict", "Return the ticket from the archive first");
+        const order =
+          input.order?.length && board.sort === "manual" ? orderMembers(viewer, row, input.order, false) : [];
+        if (order.length && !order.includes(current.id)) {
+          throw new AppError(400, "validation_failed", "The card order must include the moved ticket");
+        }
+        tickets.requireRight(acc, "status");
+        checkAnchorOrder(row.id, order, current.id);
+        // Unmapped is not a status destination, but its existing cards still support manual ordering.
+        const currentStatus = db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(current.status_id) as {
+          name: string;
+        };
+        if (
+          input.zoneId === UNMAPPED_ZONE &&
+          order.length &&
+          (!input.statusId || input.statusId === current.status_id) &&
+          !board.zones.some((item) => item.statuses.includes(currentStatus.name))
+        ) {
+          db.prepare("UPDATE tickets SET version = version + 1, updated_at = ?, updated_by = ? WHERE id = ?").run(
+            Date.now(),
+            viewer.id,
+            current.id,
+          );
+          writeRanks(row.id, order);
+          return { ticket: tickets.get(viewer, current.id) };
+        }
+        const zone = board.zones.find((item) => item.id === input.zoneId);
+        if (!zone) {
+          throw new AppError(
+            422,
+            "zone_not_for_type",
+            "Tickets are moved into zones; «Not mapped» only collects strays",
+          );
+        }
+        const names = new Set(zoneStatusNames(board.zones, zone.id));
+        const scheme = schemes.get(viewer, current.type_id, current.space_id);
+        const options = scheme.statuses.filter((status) => names.has(status.name));
+        const typeName = (
+          db.prepare("SELECT name FROM ticket_types WHERE id = ?").get(current.type_id) as { name: string }
+        ).name;
+        if (!options.length) {
+          throw new AppError(
+            422,
+            "zone_not_for_type",
+            `«${typeName}» has no status in the zone «${zone.name}»: its scheme passes this zone by`,
+            undefined,
+            { zone: zone.name, ticketType: typeName, zoneStatuses: [...names] },
+          );
+        }
+        let target = input.statusId ? options.find((status) => status.id === input.statusId) : undefined;
+        if (input.statusId && !target) {
+          throw new AppError(
+            422,
+            "zone_not_for_type",
+            `This status is not in the zone «${zone.name}» for «${typeName}»`,
+          );
+        }
+        if (!target) {
+          const here = options.find((status) => status.id === current.status_id);
+          if (options.length === 1) target = options[0];
+          else if (here) target = here;
+          else {
+            throw new AppError(409, "status_choice_required", `Choose the status in «${zone.name}»`, undefined, {
+              candidates: options.map((status) => ({ id: status.id, name: status.name, waiting: status.waiting })),
             });
-      if (input.order?.length && board.sort === "manual") writeRanks(row.id, input.order.slice(0, CARD_LIMIT));
-      return { ticket };
+          }
+        }
+        const chosen = target as (typeof options)[number];
+        if (chosen.id === current.status_id && order.length) {
+          db.prepare("UPDATE tickets SET version = version + 1, updated_at = ?, updated_by = ? WHERE id = ?").run(
+            Date.now(),
+            viewer.id,
+            current.id,
+          );
+        }
+        const ticket =
+          chosen.id === current.status_id
+            ? tickets.get(viewer, current.id)
+            : tickets.transition(viewer, current.id, {
+                version: input.version,
+                statusId: chosen.id,
+                ...(input.outcome ? { outcome: input.outcome } : {}),
+                ...(input.wipOverride ? { wipOverride: input.wipOverride } : {}),
+              });
+        writeRanks(row.id, order);
+        return { ticket };
+      })();
     },
 
     /** Ручной порядок без смены статуса. */
@@ -674,53 +929,142 @@ export function boardService(db: Database, keyPrefix: string) {
       if (row.sort !== "manual") {
         throw new AppError(409, "conflict", "Turn on manual order for the board first");
       }
-      writeRanks(row.id, order.slice(0, CARD_LIMIT));
+      db.transaction(() => writeRanks(row.id, orderMembers(viewer, row, order, true)))();
     },
 
     /**
-     * «Создать» на доске: тикет в пространстве доски; команда, стрим и «исполнитель — я» берутся из фильтра,
-     * чтобы карточка сразу попала на доску. onBoard — попала ли.
+     * Создание на доске атомарно применяет её начальные значения и проверяет фильтр:
+     * успешный ответ означает, что зритель увидит карточку на исходной доске.
      */
     createTicket(viewer: UserRow, id: string, input: BoardCreateTicketInput): { ticket: Ticket; onBoard: boolean } {
       const row = load(viewer, id);
-      const spaceId = input.spaceId ?? row.space_id;
+      if (row.space_id && input.spaceId && input.spaceId !== row.space_id) {
+        throw new AppError(400, "validation_failed", "Create this ticket in the board's space", [
+          { field: "spaceId", message: "must match the board's space" },
+        ]);
+      }
+      const spaceId = row.space_id ?? input.spaceId;
       if (!spaceId) {
         throw new AppError(400, "validation_failed", "Choose the space for the new ticket", [
           { field: "spaceId", message: "required" },
         ]);
       }
-      let ticket = tickets.create(viewer, { spaceId, typeId: input.typeId, title: input.title });
-      const query = tql.parse(row.query);
-      const apply = (patch: Record<string, unknown>) => {
-        try {
-          ticket = tickets.update(viewer, ticket.key, { version: ticket.version, ...patch });
-        } catch (error) {
-          if (!(error instanceof AppError)) throw error;
+      return db.transaction(() => {
+        const query = tql.parse(row.query);
+        const conditions = equalities(query.where);
+        const teamIds = new Set(
+          conditions.filter(({ field }) => field === "team").map(({ value }) => groupId("feature_teams", value)),
+        );
+        const teamId = teamIds.size === 1 ? [...teamIds][0] : undefined;
+        // A member can create directly in their team. Applying the team after insert
+        // would require edit rights on the ticket while it is still outside the team.
+        const belongsToTeam =
+          teamId &&
+          db
+            .prepare(
+              `SELECT 1 FROM feature_teams t WHERE t.id = ? AND ${visibleSql(viewer, "t.is_test")}
+           AND (t.pm_id = ? OR EXISTS (
+             SELECT 1 FROM feature_team_members m WHERE m.team_id = t.id AND m.user_id = ?
+           ))`,
+            )
+            .get(teamId, viewer.id, viewer.id);
+        const initialTeamId = belongsToTeam ? teamId : undefined;
+        let ticket = tickets.create(
+          viewer,
+          {
+            spaceId,
+            typeId: input.typeId,
+            title: input.title,
+            ...(input.templateId ? { templateId: input.templateId } : {}),
+            ...(input.parentKey ? { parentKey: input.parentKey } : {}),
+          },
+          undefined,
+          initialTeamId,
+        );
+        const apply = (patch: Omit<TicketPatch, "version">) => {
+          try {
+            ticket = tickets.update(viewer, ticket.key, { version: ticket.version, ...patch });
+          } catch (error) {
+            if (!(error instanceof AppError)) throw error;
+          }
+        };
+        for (const { field, value } of conditions) {
+          if (field === "team" || field === "involvedteams") {
+            const team = groupId("feature_teams", value);
+            if (team && (field !== "team" || team !== initialTeamId)) {
+              apply({
+                values:
+                  field === "team"
+                    ? { team }
+                    : {
+                        involvedTeams: [
+                          ...new Set([
+                            ...(Array.isArray(ticket.values.involvedTeams) ? ticket.values.involvedTeams : []),
+                            team,
+                          ]),
+                        ],
+                      },
+              });
+            }
+          } else if (field === "stream") {
+            const guild = groupId("guilds", value);
+            if (guild) {
+              apply({
+                values: {
+                  stream: [...new Set([...(Array.isArray(ticket.values.stream) ? ticket.values.stream : []), guild])],
+                },
+              });
+            }
+          } else if (field === "assignee" && value === "me()") {
+            apply({ people: { assigneeIds: [viewer.id] } });
+          }
         }
-      };
-      for (const { field, value } of equalities(query.where)) {
-        if (field === "team" || field === "involvedteams") {
-          const team = groupId("feature_teams", value);
-          if (team && field === "team") apply({ values: { team } });
-        } else if (field === "stream") {
-          const guild = groupId("guilds", value);
-          if (guild) apply({ values: { stream: [guild] } });
-        } else if (field === "assignee" && value === "me()") {
-          apply({ people: { assigneeIds: [viewer.id] } });
+        if (input.zoneId) {
+          const board = toBoard(viewer, row);
+          const zone = board.zones.find((item) => item.id === input.zoneId);
+          const currentStatus = schemes
+            .get(viewer, ticket.typeId, ticket.spaceId)
+            .statuses.find((status) => status.id === ticket.statusId);
+          const alreadyInColumn = Boolean(
+            zone &&
+              input.statusId === ticket.statusId &&
+              currentStatus &&
+              zoneStatusNames(board.zones, zone.id).includes(currentStatus.name),
+          );
+          // Creating in the initial status only needs create permission.
+          if (!alreadyInColumn) {
+            ticket = service.move(viewer, id, {
+              key: ticket.key,
+              version: ticket.version,
+              zoneId: input.zoneId,
+              ...(input.statusId ? { statusId: input.statusId } : {}),
+              ...(input.outcome ? { outcome: input.outcome } : {}),
+            }).ticket;
+          }
+        } else if (input.statusId || input.outcome) {
+          throw new AppError(400, "validation_failed", "Choose the board column for the new ticket");
         }
-      }
-      const probe: TqlQuery = {
-        where: {
-          kind: "and",
-          items: [
-            { kind: "cond", field: "key", op: "=", value: { kind: "word", text: ticket.key } },
-            ...(query.where ? [query.where] : []),
-          ],
-        },
-        orderBy: [],
-      };
-      const onBoard = tql.match(viewer, probe, {}).ids.includes(ticket.id);
-      return { ticket, onBoard };
+        const probe: TqlQuery = {
+          where: {
+            kind: "and",
+            items: [
+              { kind: "cond", field: "key", op: "=", value: { kind: "word", text: ticket.key } },
+              ...(query.where ? [query.where] : []),
+            ],
+          },
+          orderBy: [],
+        };
+        const membership = tql.match(viewer, probe, {});
+        if (!membership.ids.includes(ticket.id) || membership.accs.get(ticket.id)?.level !== "full") {
+          throw new AppError(
+            422,
+            "board_create_filter_mismatch",
+            "The new ticket cannot match this board's filter with the selected type, space and status",
+            [{ field: "boardId", message: "Choose values that satisfy the board's filter" }],
+          );
+        }
+        return { ticket, onBoard: true };
+      })();
     },
   };
   return service;

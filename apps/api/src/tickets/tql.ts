@@ -1,6 +1,10 @@
+import { AGED_SQL } from "./aging.js";
+import { overloadedPersonIds } from "../wip/service.js";
 import { randomUUID } from "node:crypto";
+import { filterSubscriptions, filterSubscriptionRoutes } from "../tql/subscriptions.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
+  BUG_DECISIONS,
   PRIORITIES,
   STARTER_ZONES,
   TqlError,
@@ -28,6 +32,7 @@ import { requireAuth, type UserRow } from "../auth/sessions.js";
 import type { TicketAccess, ViewerContext } from "../access/service.js";
 import { createdAsTest, visibleSql } from "../directory/common.js";
 import { requireVisibleSpace } from "../spaces/routes.js";
+import { ABSENCE_REASON, ABSENCE_TYPE_ID, canReadAbsenceReason } from "./absence.js";
 import { placeholders } from "../ticket-types/common.js";
 import { ticketService, type TicketRow, type TicketService } from "./service.js";
 
@@ -58,6 +63,22 @@ const PRIORITY_ALIASES: Record<string, (typeof PRIORITIES)[number]> = {
   "самый низкий": "lowest",
 };
 const PRIORITY_RANK = `CASE t.priority WHEN 'lowest' THEN 1 WHEN 'low' THEN 2 WHEN 'normal' THEN 3 WHEN 'high' THEN 4 ELSE 5 END`;
+const BUG_DECISION = `COALESCE((SELECT rw.decision FROM ticket_rework rw WHERE rw.ticket_id = t.id),
+  CASE t.field_values ->> '$.bug_decision'
+    WHEN 'field-bug-decision-before' THEN 'before_acceptance'
+    WHEN 'field-bug-decision-later' THEN 'later'
+    WHEN 'field-bug-decision-wont-fix' THEN 'wont_fix' END)`;
+const REWORK_ROUNDS =
+  "(SELECT rw.rework_rounds FROM ticket_rework rw WHERE rw.ticket_id = t.id AND rw.feature_id IS NOT NULL)";
+const FEATURE_OWNER = `CASE WHEN (SELECT ty.key FROM ticket_types ty WHERE ty.id = t.type_id) = 'story' THEN COALESCE(
+  (SELECT rw.owner_id FROM ticket_rework rw JOIN users u ON u.id = rw.owner_id
+    WHERE rw.ticket_id = t.id AND u.deactivated_at IS NULL),
+  (SELECT p.user_id FROM ticket_people p JOIN users u ON u.id = p.user_id
+    WHERE p.ticket_id = t.id AND p.role = 'customer' AND u.deactivated_at IS NULL ORDER BY p.position LIMIT 1),
+  (SELECT g.lead_id FROM json_each(t.field_values, '$.stream') stream JOIN guilds g ON g.id = stream.value
+    JOIN users u ON u.id = g.lead_id WHERE u.deactivated_at IS NULL
+    AND (lower(g.key) = 'gd' OR g.name IN ('ГД', 'гд', 'Гд', 'гД')) ORDER BY g.id LIMIT 1)
+) END`;
 const CATEGORY_ALIASES: Record<string, string> = {
   queue: "queue",
   active: "in_progress",
@@ -84,6 +105,10 @@ interface CustomField {
 const registered = new WeakSet<Database>();
 
 export function tqlService(db: Database, tickets: TicketService) {
+  const recentPages = new Map<string, { ids: string[]; total: number }>();
+  const localChanges = db.prepare("SELECT total_changes()").pluck();
+  let pageRevision = "";
+
   const { access } = tickets;
   if (!registered.has(db)) {
     // Подстрока без учёта регистра для кириллицы («~» по legacyNumber и своим текстовым полям).
@@ -104,7 +129,7 @@ export function tqlService(db: Database, tickets: TicketService) {
     new TqlError({ code, start: 0, end: 0, found, ...extra });
 
   /** Компилятор одного запроса: зритель нужен для me(), myTeams(), myGuilds() и тестовых данных. */
-  function compiler(viewer: UserRow) {
+  function compiler(viewer: UserRow, ctx: ViewerContext) {
     const fields = new Map(customFields().map((field) => [field.key.toLowerCase(), field]));
     const usedCustom = new Set<string>();
 
@@ -217,6 +242,51 @@ export function tqlService(db: Database, tickets: TicketService) {
       sql(
         `NOT EXISTS (SELECT 1 FROM json_each(t.field_values, '${path}') j WHERE j.value IS NOT NULL AND j.value <> '')`,
       );
+    const teamless = "t.field_values ->> '$.team' IS NULL";
+    const coordinator = `CASE WHEN ${teamless} THEN t.field_values ->> '$.coordinator' END`;
+    const activeChild = `c.deleted_at IS NULL AND ${visibleSql(viewer, "c.is_test")}
+      AND NOT EXISTS (SELECT 1 FROM ticket_redirects redirect WHERE redirect.source_id = c.id)`;
+    const visibleParts = new Map<string, string[]>();
+    const maskedPartTeams = new Map<string, boolean>();
+    function parentsWithParts(teams?: readonly string[]): Sql {
+      const team = "c.field_values ->> '$.team'";
+      const allowedTeam = teams ? `${team} IN (SELECT value FROM json_each(?))` : `${team} IS NOT NULL`;
+      const params = teams ? [JSON.stringify(teams)] : [];
+      if (ctx.superadmin) {
+        return sql(
+          `EXISTS (SELECT 1 FROM ticket_parents p JOIN tickets c ON c.id = p.child_id
+          WHERE p.parent_id = t.id AND ${activeChild} AND ${allowedTeam})`,
+          ...params,
+        );
+      }
+      const cacheKey = teams ? [...teams].sort().join(",") : "*";
+      let ids = visibleParts.get(cacheKey);
+      if (!ids) {
+        const edges = db
+          .prepare(
+            `SELECT p.parent_id AS parent, c.id AS child
+          FROM ticket_parents p CROSS JOIN tickets c CROSS JOIN tickets parent
+          WHERE c.id = p.child_id AND parent.id = p.parent_id
+            AND parent.field_values ->> '$.team' IS NULL AND ${activeChild} AND ${allowedTeam}`,
+          )
+          .all(...params) as { parent: string; child: string }[];
+        const rights = access.evaluateMany(viewer, [...new Set(edges.map(({ child }) => child))], ctx);
+        const seen = edges.filter(({ child }) => {
+          const accessToChild = rights.get(child);
+          if (accessToChild?.level !== "full") return false;
+          const profile = [...accessToChild.profiles].sort().join(",");
+          let masked = maskedPartTeams.get(profile);
+          if (masked === undefined) {
+            masked = access.maskedFields(accessToChild.profiles).has("team");
+            maskedPartTeams.set(profile, masked);
+          }
+          return !masked;
+        });
+        ids = [...new Set(seen.map(({ parent }) => parent))];
+        visibleParts.set(cacheKey, ids);
+      }
+      return ids.length ? sql("t.id IN (SELECT value FROM json_each(?))", JSON.stringify(ids)) : NONE;
+    }
 
     const people = (role: string, list: readonly string[]): Sql =>
       role === "reporter"
@@ -265,9 +335,10 @@ export function tqlService(db: Database, tickets: TicketService) {
 
     const ACTUAL = (category: "in_progress" | "done", fn: "min" | "max") =>
       `(SELECT ${fn}(h.at) FROM ticket_history h JOIN scheme_statuses s ON s.id = json_extract(h.to_value, '$.raw')
-         WHERE h.ticket_id = t.id AND h.field = 'status' AND s.category = '${category}')`;
-    const DUE_SHIFTS = `(SELECT count(*) FROM ticket_history h WHERE h.ticket_id = t.id
-         AND h.field IN ('endDate', 'values.due_date') AND h.from_value IS NOT NULL AND h.to_value IS NOT NULL)`;
+         WHERE h.ticket_id = t.id AND h.field = 'status' AND s.category = '${category}'
+           AND t.type_id <> '${ABSENCE_TYPE_ID}' AND t.history_incomplete = 0)`;
+    const DUE_SHIFTS = `CASE WHEN t.history_incomplete = 0 THEN (SELECT count(*) FROM ticket_history h WHERE h.ticket_id = t.id
+         AND h.field IN ('endDate', 'values.due_date') AND h.from_value IS NOT NULL AND h.to_value IS NOT NULL) END`;
     const DUE = `coalesce(json_extract(t.field_values, '$.due_date'), t.end_date)`;
 
     /** Своё поле типа по системному имени: варианты списка, люди, шкалы — по подписи или id. */
@@ -376,7 +447,14 @@ export function tqlService(db: Database, tickets: TicketService) {
             const keys = values.map((item) => text(item).toUpperCase());
             return membership(
               op,
-              () => inList("t.key", keys),
+              () =>
+                sql(
+                  `t.key IN (${placeholders(keys)}) OR EXISTS (SELECT 1 FROM ticket_redirects r JOIN tickets original ON original.id = r.source_id WHERE r.target_id = t.id AND original.key IN (${placeholders(keys)}))
+                   OR EXISTS (SELECT 1 FROM import_ticket_aliases a WHERE (a.ticket_id = t.id OR a.ticket_id IN (SELECT source_id FROM ticket_redirects WHERE target_id = t.id)) AND upper(a.alias) IN (${placeholders(keys)}))`,
+                  ...keys,
+                  ...keys,
+                  ...keys,
+                ),
               () => NONE,
             );
           }
@@ -473,26 +551,36 @@ export function tqlService(db: Database, tickets: TicketService) {
             () => jsonEmpty("$.stream"),
           );
         case "involvedTeams": {
-          // Команды детей плюс добавленные вручную (R-2.29).
-          const has = () => {
-            const list = ids("teams", values);
-            if (!list.length) return NONE;
-            return sql(
-              `EXISTS (SELECT 1 FROM ticket_parents p JOIN tickets c ON c.id = p.child_id
-                 WHERE p.parent_id = t.id AND c.deleted_at IS NULL AND json_extract(c.field_values, '$.team') IN (${placeholders(list)}))
-               OR EXISTS (SELECT 1 FROM json_each(t.field_values, '$.involvedTeams') j WHERE j.value IN (${placeholders(list)}))`,
-              ...list,
-              ...list,
-            );
-          };
-          return membership(op, has, () =>
-            sql(
-              `NOT EXISTS (SELECT 1 FROM ticket_parents p JOIN tickets c ON c.id = p.child_id
-                 WHERE p.parent_id = t.id AND json_extract(c.field_values, '$.team') IS NOT NULL)
-               AND NOT EXISTS (SELECT 1 FROM json_each(t.field_values, '$.involvedTeams'))`,
-            ),
+          usedCustom.add("involvedTeams");
+          return membership(
+            op,
+            () => {
+              const list = ids("teams", values);
+              if (!list.length) return NONE;
+              return join(
+                [sql(teamless), join([parentsWithParts(list), jsonHas("$.involvedTeams", list)], " OR ")],
+                " AND ",
+              );
+            },
+            () => {
+              const derived = parentsWithParts();
+              return join(
+                [
+                  sql(`NOT (${teamless})`),
+                  join([sql(`NOT (${derived.sql})`, ...derived.params), jsonEmpty("$.involvedTeams")], " AND "),
+                ],
+                " OR ",
+              );
+            },
           );
         }
+        case "coordinator":
+          usedCustom.add("coordinator");
+          return membership(
+            op,
+            () => inList(coordinator, ids("people", values)),
+            () => sql(`${coordinator} IS NULL`),
+          );
         case "assignee":
         case "watcher":
         case "tester":
@@ -502,6 +590,61 @@ export function tqlService(db: Database, tickets: TicketService) {
             () => people(ROLE[info.name] as string, ids("people", values)),
             () => peopleEmpty(ROLE[info.name] as string),
           );
+        case "owner":
+          return membership(
+            op,
+            () => inList(FEATURE_OWNER, ids("people", values)),
+            () => sql(`${FEATURE_OWNER} IS NULL`),
+          );
+        case "rework": {
+          const raw = normalize(text(value as TqlValue));
+          if (!["true", "false", "yes", "no", "да", "нет"].includes(raw))
+            throw problem("unknown_value", raw, { detail: "true, false" });
+          const active = `(${BUG_DECISION} = 'before_acceptance' AND
+            (SELECT s.category FROM scheme_statuses s WHERE s.id = t.status_id) <> 'done')`;
+          const yes = ["true", "yes", "да"].includes(raw) !== (op === "!=");
+          return sql(yes ? active : `NOT COALESCE(${active}, 0)`);
+        }
+        case "foundIn":
+        case "bugDecision":
+        case "fixState": {
+          const { column, allowed } = {
+            foundIn: {
+              column: "(SELECT rw.found_in FROM ticket_rework rw WHERE rw.ticket_id = t.id)",
+              allowed: ["test", "after_done"],
+            },
+            bugDecision: { column: BUG_DECISION, allowed: BUG_DECISIONS },
+            fixState: {
+              column: "(SELECT rw.fix_state FROM ticket_rework rw WHERE rw.ticket_id = t.id)",
+              allowed: ["waiting_fix", "waiting_review"],
+            },
+          }[info.name];
+          return membership(
+            op,
+            () => {
+              const requested = values.map((item) => normalize(text(item)));
+              for (const item of requested) {
+                if (!(allowed as readonly string[]).includes(item))
+                  throw problem("unknown_value", item, { detail: allowed.join(", ") });
+              }
+              return inList(column, requested);
+            },
+            () => sql(`${column} IS NULL`),
+          );
+        }
+        case "reworkRounds":
+          if (["=", "!=", "in", "not in", "is empty", "is not empty"].includes(op)) {
+            return membership(
+              op,
+              () =>
+                inList(
+                  REWORK_ROUNDS,
+                  values.map((item) => Number(text(item))),
+                ),
+              () => sql(`${REWORK_ROUNDS} IS NULL`),
+            );
+          }
+          return compare(REWORK_ROUNDS, op, Number(text(value as TqlValue)));
         case "priority": {
           const rank = (item: TqlValue) => {
             const raw = normalize(text(item));
@@ -554,27 +697,52 @@ export function tqlService(db: Database, tickets: TicketService) {
           const yes = ["true", "yes", "да"].includes(raw) !== (op === "!=");
           return sql(yes ? "t.archived_at IS NOT NULL" : "t.archived_at IS NULL");
         }
-        case "legacyNumber":
-          if (op === "~") return sql("tql_contains(t.legacy_number, ?)", text(value as TqlValue));
-          if (op === "in" || op === "not in" || op === "=" || op === "!=")
+        case "legacyNumber": {
+          const candidates =
+            "SELECT original.legacy_number FROM tickets original WHERE original.id = t.id OR original.id IN (SELECT r.source_id FROM ticket_redirects r WHERE r.target_id = t.id) UNION SELECT a.alias AS legacy_number FROM import_ticket_aliases a WHERE a.ticket_id = t.id OR a.ticket_id IN (SELECT r.source_id FROM ticket_redirects r WHERE r.target_id = t.id)";
+          if (op === "~")
+            return sql(
+              `EXISTS (SELECT 1 FROM (${candidates}) legacy WHERE tql_contains(legacy.legacy_number, ?))`,
+              text(value as TqlValue),
+            );
+          if (["in", "not in", "=", "!=", "is empty", "is not empty"].includes(op))
             return membership(
               op,
-              () => inList("t.legacy_number", values.map(text)),
-              () => sql("t.legacy_number IS NULL"),
+              () =>
+                sql(
+                  `EXISTS (SELECT 1 FROM (${candidates}) legacy WHERE legacy.legacy_number IN (${placeholders(values)}))`,
+                  ...values.map(text),
+                ),
+              () => sql(`NOT EXISTS (SELECT 1 FROM (${candidates}) legacy WHERE legacy.legacy_number IS NOT NULL)`),
             );
-          return compare("t.legacy_number", op, text(value as TqlValue));
+          const condition = compare("legacy.legacy_number", op, text(value as TqlValue));
+          return sql(`EXISTS (SELECT 1 FROM (${candidates}) legacy WHERE ${condition.sql})`, ...condition.params);
+        }
         case "text": {
           // Полнотекст: ключ, название, описание, старый номер и комментарии (R-2.28). Триграммы — от трёх букв.
           const needle = normalize(text(value as TqlValue)).trim();
           if (!needle) return sql("1");
           if ([...needle].length < 3)
-            return sql("tql_contains(t.key || ' ' || t.title || ' ' || coalesce(t.legacy_number, ''), ?)", needle);
+            return sql(
+              "tql_contains(t.key || ' ' || t.title || ' ' || coalesce(t.legacy_number, ''), ?) OR EXISTS (SELECT 1 FROM import_ticket_aliases a WHERE (a.ticket_id = t.id OR a.ticket_id IN (SELECT source_id FROM ticket_redirects WHERE target_id = t.id)) AND tql_contains(a.alias, ?))",
+              needle,
+              needle,
+            );
           const phrase = `"${needle.replace(/"/g, '""')}"`;
           return sql(
-            `t.rowid IN (SELECT rowid FROM ticket_text WHERE ticket_text MATCH ?)
-             OR t.id IN (SELECT ticket_id FROM comment_text WHERE comment_text MATCH ?)`,
+            `t.id IN (
+               SELECT id FROM tickets WHERE rowid IN (SELECT rowid FROM ticket_text WHERE ticket_text MATCH ?)
+               UNION SELECT ticket_id FROM comment_text WHERE comment_text MATCH ?
+               UNION SELECT r.target_id FROM ticket_redirects r JOIN tickets original ON original.id = r.source_id
+                 WHERE tql_contains(original.key || ' ' || coalesce(original.legacy_number, ''), ?)
+               UNION SELECT a.ticket_id FROM import_ticket_aliases a WHERE tql_contains(a.alias, ?)
+               UNION SELECT r.target_id FROM import_ticket_aliases a JOIN ticket_redirects r ON r.source_id = a.ticket_id
+                 WHERE tql_contains(a.alias, ?))`,
             phrase,
             phrase,
+            needle,
+            needle,
+            needle,
           );
         }
         case "estimate":
@@ -597,6 +765,13 @@ export function tqlService(db: Database, tickets: TicketService) {
     function pred(expr: Extract<TqlExpr, { kind: "pred" }>): Sql {
       const [first, second] = expr.args;
       switch (expr.name) {
+        case "aged":
+          return sql(AGED_SQL, Date.now());
+        case "overloaded":
+          return sql(
+            "EXISTS (SELECT 1 FROM ticket_people wp JOIN json_each(?) w ON w.value=wp.user_id WHERE wp.ticket_id=t.id AND wp.role IN ('assignee','tester'))",
+            JSON.stringify(overloadedPersonIds(db, viewer.isTest, viewer)),
+          );
         case "childrenOf":
           return sql(
             "t.id IN (SELECT child_id FROM ticket_parents WHERE parent_id = ?)",
@@ -718,6 +893,8 @@ export function tqlService(db: Database, tickets: TicketService) {
             return "t.legacy_number";
           case "dueShifts":
             return DUE_SHIFTS;
+          case "reworkRounds":
+            return REWORK_ROUNDS;
           case "actualStart":
             return ACTUAL("in_progress", "min");
           case "actualEnd":
@@ -766,9 +943,11 @@ export function tqlService(db: Database, tickets: TicketService) {
       spaceId?: string | undefined;
       archived?: "exclude" | "include" | "only" | undefined;
       ctx?: ViewerContext;
+      page?: { offset: number; limit: number };
     },
-  ): { ids: string[]; accs: Map<string, TicketAccess> } {
-    const compile = compiler(viewer);
+  ): { ids: string[]; accs: Map<string, TicketAccess>; total: number } {
+    const ctx = options.ctx ?? access.context(viewer);
+    const compile = compiler(viewer, ctx);
     let condition: Sql;
     let orderSql: string;
     try {
@@ -787,13 +966,46 @@ export function tqlService(db: Database, tickets: TicketService) {
           ? "1 = 1"
           : "t.archived_at IS NULL";
     const space = options.spaceId ? requireVisibleSpace(db, viewer, options.spaceId).id : null;
-    const rows = db
-      .prepare(
-        `SELECT t.id FROM tickets t WHERE t.deleted_at IS NULL AND ${archived} AND ${visibleSql(viewer, "t.is_test")}
-           ${space ? "AND t.space_id = ?" : ""} AND (${condition.sql}) ORDER BY ${orderSql}`,
-      )
-      .all(...(space ? [space] : []), ...condition.params) as { id: string }[];
-    const ctx = options.ctx ?? access.context(viewer);
+    // The deletion index is almost unselective for live data. Unary + preserves IS NULL
+    // semantics while allowing SQLite to use candidate IDs or the requested ordering instead.
+    const from = `FROM tickets t WHERE +t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived} AND ${visibleSql(viewer, "t.is_test")}
+           ${space ? "AND t.space_id = ?" : ""} AND (${condition.sql})`;
+    const params = [...(space ? [space] : []), ...condition.params];
+    // Count/page before evaluating rights only with a proof from the access service. A reason of
+    // absence has an additional per-ticket privacy rule and always uses the ordinary path.
+    if (options.page && !compile.usedCustom.has(ABSENCE_REASON) && access.canReadAll(ctx, compile.usedCustom)) {
+      const { limit, offset } = options.page;
+      let cacheKey: string | undefined;
+      if (!db.inTransaction && limit > 0 && limit <= 200) {
+        // data_version detects other connections; total_changes detects writes via this connection.
+        // Never reuse results inside a transaction, where the reads may see uncommitted changes.
+        const revision = `${db.pragma("data_version", { simple: true })}:${localChanges.get()}`;
+        if (revision !== pageRevision) {
+          recentPages.clear();
+          pageRevision = revision;
+        }
+        cacheKey = JSON.stringify([from, params, orderSql, limit, offset]);
+      }
+      let result = cacheKey === undefined ? undefined : recentPages.get(cacheKey);
+      if (!result) {
+        const { total } = db.prepare(`SELECT count(*) AS total ${from}`).get(...params) as { total: number };
+        const page = db
+          .prepare(`SELECT t.id ${from} ORDER BY ${orderSql} LIMIT ? OFFSET ?`)
+          .all(...params, limit, offset) as { id: string }[];
+        result = { total, ids: page.map(({ id }) => id) };
+        if (cacheKey !== undefined) {
+          if (recentPages.size === 24) recentPages.delete(recentPages.keys().next().value!);
+          recentPages.set(cacheKey, result);
+        }
+      }
+      const { total } = result;
+      const ids = result.ids.slice();
+      return { ids, total, accs: access.evaluateMany(viewer, ids, ctx) };
+    }
+    const rows = db.prepare(`SELECT t.id, t.type_id ${from} ORDER BY ${orderSql}`).all(...params) as {
+      id: string;
+      type_id: string;
+    }[];
     const accs = access.evaluateMany(
       viewer,
       rows.map((row) => row.id),
@@ -812,15 +1024,22 @@ export function tqlService(db: Database, tickets: TicketService) {
       }
       return hit;
     };
+    const usesAbsenceReason = compile.usedCustom.has(ABSENCE_REASON);
     const ids = rows
-      .map((row) => row.id)
-      .filter((id) => {
+      .filter(({ id, type_id }) => {
         const acc = accs.get(id);
         if (!acc || acc.level === "none") return false;
         if (filtered && acc.level !== "full") return false;
+        if (usesAbsenceReason && type_id === ABSENCE_TYPE_ID && !canReadAbsenceReason(db, viewer, id, acc.profiles))
+          return false;
         return !masked(acc);
-      });
-    return { ids, accs };
+      })
+      .map(({ id }) => id);
+    return {
+      ids: options.page ? ids.slice(options.page.offset, options.page.offset + options.page.limit) : ids,
+      accs,
+      total: ids.length,
+    };
   }
 
   const service = {
@@ -921,9 +1140,15 @@ export function tqlService(db: Database, tickets: TicketService) {
     ): SearchResult<TicketSummary & { spaceId: string }> {
       const started = performance.now();
       const query = parse(input.q);
-      const { ids, accs } = match(viewer, query, { spaceId: input.spaceId });
       const offset = input.offset ?? 0;
-      const page = ids.slice(offset, offset + (input.limit ?? 100));
+      const {
+        ids: page,
+        accs,
+        total,
+      } = match(viewer, query, {
+        spaceId: input.spaceId,
+        page: { offset, limit: input.limit ?? 100 },
+      });
       const rows = page.length
         ? (db
             .prepare(`SELECT t.* FROM tickets t JOIN json_each(?) j ON j.value = t.id ORDER BY j.key`)
@@ -935,7 +1160,7 @@ export function tqlService(db: Database, tickets: TicketService) {
       }));
       return {
         items,
-        total: ids.length,
+        total,
         query: printTql(query),
         tree: query,
         tookMs: Math.round(performance.now() - started),
@@ -944,16 +1169,19 @@ export function tqlService(db: Database, tickets: TicketService) {
 
     // ---- Сохранённые фильтры ----
 
-    filters(viewer: UserRow, spaceId?: string): SavedFilter[] {
+    filters(viewer: UserRow, spaceId?: string, filterId?: string): SavedFilter[] {
       const ctx = access.context(viewer);
       const rows = db
         .prepare(
-          `SELECT f.*, u.name AS owner_name FROM saved_filters f LEFT JOIN users u ON u.id = f.owner_id
+          `SELECT f.*, u.name AS owner_name, s.id IS NOT NULL AS subscribed
+           FROM saved_filters f LEFT JOIN users u ON u.id = f.owner_id
+           LEFT JOIN filter_subscriptions s ON s.filter_id = f.id AND s.user_id = ?
            WHERE ${visibleSql(viewer, "f.is_test")} AND (f.owner_id = ? OR f.shared = 1)
              ${spaceId ? "AND (f.space_id = ? OR f.shared = 0)" : ""}
+             ${filterId ? "AND f.id = ?" : ""}
            ORDER BY f.shared DESC, f.name COLLATE NOCASE`,
         )
-        .all(viewer.id, ...(spaceId ? [spaceId] : [])) as FilterRow[];
+        .all(viewer.id, viewer.id, ...(spaceId ? [spaceId] : []), ...(filterId ? [filterId] : [])) as FilterRow[];
       return rows
         .filter((row) => {
           if (!row.shared || !row.space_id) return row.owner_id === viewer.id;
@@ -1006,7 +1234,7 @@ export function tqlService(db: Database, tickets: TicketService) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(id, name, query, viewer.id, spaceId, Number(shared), createdAsTest(viewer), now, now);
       }
-      return service.filters(viewer).find((item) => item.id === id) as SavedFilter;
+      return service.filters(viewer, undefined, id)[0] as SavedFilter;
     },
 
     deleteFilter(viewer: UserRow, id: string) {
@@ -1027,6 +1255,7 @@ export function tqlService(db: Database, tickets: TicketService) {
     space_id: string | null;
     shared: number;
     updated_at: number;
+    subscribed?: number;
   }
 
   /** Править общий фильтр может автор и тот, у кого право «Настраивать доски пространства» без ограничения. */
@@ -1043,6 +1272,7 @@ export function tqlService(db: Database, tickets: TicketService) {
       owner: row.owner_id ? { id: row.owner_id, name: row.owner_name ?? "" } : null,
       canEdit: own || admin || viewer.role === "superadmin",
       updatedAt: new Date(row.updated_at).toISOString(),
+      subscribed: Boolean(row.subscribed),
     };
   }
 
@@ -1067,6 +1297,7 @@ const filterSchema = {
     },
     canEdit: { type: "boolean" },
     updatedAt: { type: "string" },
+    subscribed: { type: "boolean" },
   },
 } as const;
 const filterBody = {
@@ -1083,6 +1314,17 @@ const filterBody = {
 
 export const tqlRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (app, { db, keyPrefix }) => {
   const service = tqlService(db, ticketService(db, keyPrefix));
+  const subscriptions = filterSubscriptions(db, service);
+  await app.register(filterSubscriptionRoutes, { subscriptions });
+  const subscriptionTimer = setInterval(() => {
+    try {
+      subscriptions.scan();
+    } catch (error) {
+      app.log.error({ err: error }, "Saved-filter subscription scan failed");
+    }
+  }, 60_000);
+  subscriptionTimer.unref();
+  app.addHook("onClose", async () => clearInterval(subscriptionTimer));
   const tags = ["search"];
 
   app.get(

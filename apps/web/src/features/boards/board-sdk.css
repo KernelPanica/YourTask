@@ -1,0 +1,102 @@
+/* SDK primitives inherit YourTask's existing density and theme on the real board route. */
+.board-page .yws-button {
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.board-card .board-tag:has(> .type-mark) {
+  padding-inline-start: 3px;
+  min-height: 20px;
+}
+
+.board-card .board-tag .type-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  line-height: 1;
+}
+
+.board-card .board-tag .type-mark > svg {
+  display: block;
+}
+
+.board-settings.yws-card {
+  min-width: 0;
+  color: var(--color-text);
+}
+
+.board-settings .yws-field {
+  min-width: 0;
+}
+
+.yws-dialog.board-create-dialog {
+  width: min(calc(100vw - 1.5rem), 36rem);
+  padding: 0;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+
+.board-create-dialog > .yws-card-header {
+  margin: 0;
+  padding: 0.875rem 1.25rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.board-create-dialog > .yws-card-header h2 {
+  font-size: 1.125rem;
+}
+
+.board-create-dialog > .yws-card-header button {
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+  font-size: 1.25rem;
+}
+
+.board-create .parent-suggestions {
+  border: 0;
+  border-inline-start: 2px solid var(--color-border);
+  border-radius: 0;
+  padding: 0.125rem 0.75rem;
+}
+
+.board-create .yws-create-record-actions {
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.75rem;
+}
+
+.board-create .board-create__details {
+  border: 0;
+  padding: 0;
+}
+
+.board-create-dialog .yws-dialog-body {
+  padding: 1rem 1.25rem 1.25rem;
+}
+
+.board-create .yws-field {
+  min-width: 0;
+  margin: 0;
+}
+
+.board-create__details > .yws-field {
+  margin-top: var(--space-3);
+}
+
+@media (pointer: coarse) {
+  .board-page .yws-button {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 40rem) {
+  .board-create-dialog .yws-dialog-body,
+  .board-create-dialog > .yws-card-header {
+    padding: 0.875rem 1rem;
+  }
+
+  .board-create-dialog .yws-create-record-actions button {
+    min-height: 2.75rem;
+  }
+}

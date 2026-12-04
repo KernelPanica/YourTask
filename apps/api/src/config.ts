@@ -1,8 +1,9 @@
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readDelegationPublicKey } from "./auth/delegation.js";
 
 /**
  * Профили конфигурации (docs/adr/0002):
@@ -19,6 +20,11 @@ export type YourSpaceConfig =
 
 export interface AppConfig {
   profile: Profile;
+  authProvider: "yourspace" | "external";
+  bootstrapAdminSubject: string;
+  /** Mounted off-host backup destination and separately managed encryption key. */
+  backup: { destination: string; keyFile: string; offHost: boolean };
+  notificationEmail: { sendmailPath: string; from: string; batchMinutes: number };
   databasePath: string;
   secretKey: string;
   publicUrl: string;
@@ -30,12 +36,18 @@ export interface AppConfig {
   /** Создавать тестовое пространство и тестовых пользователей. */
   seedTestData: boolean;
   sessionTtlHours: number;
+  /** Максимальное время без обращения к API, минуты. */
+  sessionIdleMinutes: number;
   /** Доверять X-Forwarded-* (за обратным прокси). */
   trustProxy: boolean;
   /** Как часто опрашивать ленту событий каталога YourSpace; 0 — только при запуске и вручную (docs/adr/0009). */
   catalogPollSeconds: number;
   /** Токен, с которым YourSpace читает колодцы и команды (GET /api/v1/catalog/org); пусто — выгрузка выключена. */
   catalogExportToken: string;
+  /** Ed25519 verification key for the server-side YourDash people integration. */
+  yourDashDelegationPublicKey: string;
+  /** Separate Ed25519 verification key for delegated YourSpace profile organization reads. */
+  yourSpaceDelegationPublicKey: string;
   /** Префикс ключей тикетов AOS-N; задаётся при установке (R-2.6). */
   ticketKeyPrefix: string;
   /** YourWiki: заглушка (разработка), API по контракту WK-02 или выключено (docs/adr/0018). */
@@ -88,7 +100,7 @@ function siteUrlsFrom(env: NodeJS.ProcessEnv): Record<string, string> {
   return result;
 }
 
-export type YourWikiConfig = { mode: "dev" } | { mode: "off" } | { mode: "api"; url: string };
+export type YourWikiConfig = { mode: "dev" } | { mode: "off" } | { mode: "api"; url: string; apiUrl?: string };
 
 function yourwikiFrom(env: NodeJS.ProcessEnv, profile: Profile): YourWikiConfig {
   const mode =
@@ -102,8 +114,15 @@ function yourwikiFrom(env: NodeJS.ProcessEnv, profile: Profile): YourWikiConfig 
   } catch {
     throw new ConfigError("YOURTASK_YOURWIKI_URL must be an absolute URL");
   }
-  // WK-02 узнаёт человека по его токену YourSpace: отдельного сервисного токена нет.
-  return { mode, url };
+  const apiUrl = (env.YOURTASK_YOURWIKI_API_URL ?? url).replace(/\/+$/, "");
+  for (const [name, value] of [
+    ["YOURTASK_YOURWIKI_URL", url],
+    ["YOURTASK_YOURWIKI_API_URL", apiUrl],
+  ] as const) {
+    const parsed = new URL(siteUrl(value, name));
+    if (parsed.search || parsed.hash) throw new ConfigError(`${name} must not contain a query or fragment`);
+  }
+  return { mode, url, apiUrl };
 }
 
 export const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -141,27 +160,31 @@ function developmentSecret(databasePath: string): string {
 }
 
 function yourspaceFrom(env: NodeJS.ProcessEnv, profile: Profile): YourSpaceConfig {
-  const mode = env.YOURTASK_YOURSPACE_MODE ?? (profile === "production" ? "oidc" : "dev");
+  const external = env.YOURTASK_AUTH_PROVIDER === "external";
+  const mode = external ? "oidc" : (env.YOURTASK_YOURSPACE_MODE ?? (profile === "production" ? "oidc" : "dev"));
   if (mode === "dev") return { mode: "dev" };
   if (mode !== "oidc") throw new ConfigError(`YOURTASK_YOURSPACE_MODE must be "dev" or "oidc", got "${mode}"`);
-  const issuer = env.YOURTASK_YOURSPACE_ISSUER ?? "";
-  const clientId = env.YOURTASK_YOURSPACE_CLIENT_ID ?? "";
-  const clientSecret = env.YOURTASK_YOURSPACE_CLIENT_SECRET ?? "";
+  const issuer = (external ? env.YOURTASK_OIDC_ISSUER : env.YOURTASK_YOURSPACE_ISSUER) ?? "";
+  const clientId = (external ? env.YOURTASK_OIDC_CLIENT_ID : env.YOURTASK_YOURSPACE_CLIENT_ID) ?? "";
+  const clientSecret = (external ? env.YOURTASK_OIDC_CLIENT_SECRET : env.YOURTASK_YOURSPACE_CLIENT_SECRET) ?? "";
   if (!issuer || !clientId || !clientSecret) {
     throw new ConfigError(
-      "YOURTASK_YOURSPACE_ISSUER, YOURTASK_YOURSPACE_CLIENT_ID and YOURTASK_YOURSPACE_CLIENT_SECRET are required in oidc mode",
+      external
+        ? "YOURTASK_OIDC_ISSUER, YOURTASK_OIDC_CLIENT_ID and YOURTASK_OIDC_CLIENT_SECRET are required for external OIDC"
+        : "YOURTASK_YOURSPACE_ISSUER, YOURTASK_YOURSPACE_CLIENT_ID and YOURTASK_YOURSPACE_CLIENT_SECRET are required in oidc mode",
     );
   }
   return {
     mode: "oidc",
-    issuer: issuer.replace(/\/+$/, ""),
+    issuer: external ? issuer : issuer.replace(/\/+$/, ""),
     clientId,
     clientSecret,
-    scopes: env.YOURTASK_YOURSPACE_SCOPES ?? "openid email profile",
+    scopes: (external ? env.YOURTASK_OIDC_SCOPES : env.YOURTASK_YOURSPACE_SCOPES) ?? "openid email profile",
   };
 }
 
 function yourspaceUrlFrom(env: NodeJS.ProcessEnv, profile: Profile, publicUrl: string) {
+  if (env.YOURTASK_AUTH_PROVIDER === "external") return "";
   const explicit = env.YOURTASK_YOURSPACE_URL?.trim();
   if (explicit) return siteUrl(explicit, "YOURTASK_YOURSPACE_URL");
   const mode = env.YOURTASK_YOURSPACE_MODE ?? (profile === "production" ? "oidc" : "dev");
@@ -171,23 +194,81 @@ function yourspaceUrlFrom(env: NodeJS.ProcessEnv, profile: Profile, publicUrl: s
 }
 
 export function validateConfig(config: AppConfig): AppConfig {
+  if (!["yourspace", "external"].includes(config.authProvider))
+    throw new ConfigError("YOURTASK_AUTH_PROVIDER must be yourspace or external");
+  if (config.yourspace.mode === "oidc") {
+    const name = config.authProvider === "external" ? "YOURTASK_OIDC_ISSUER" : "YOURTASK_YOURSPACE_ISSUER";
+    const issuer = new URL(siteUrl(config.yourspace.issuer, name));
+    if (issuer.search || issuer.hash) throw new ConfigError(`${name} must not contain a query or fragment`);
+    if (!config.yourspace.scopes.split(/\s+/).includes("openid"))
+      throw new ConfigError("OIDC scopes must include openid");
+  }
+  if (config.authProvider === "external" && config.yourwiki.mode === "api")
+    throw new ConfigError("YourWiki API delegation requires YOURTASK_AUTH_PROVIDER=yourspace");
   if (config.secretKey.length < 32) {
     throw new ConfigError("YOURTASK_SECRET_KEY must be a random value of at least 32 characters");
   }
   if (!config.databasePath) throw new ConfigError("YOURTASK_DATABASE_PATH must not be empty");
+  const { sendmailPath, from, batchMinutes } = config.notificationEmail;
+  if (Boolean(sendmailPath) !== Boolean(from) || (sendmailPath && !isAbsolute(sendmailPath))) {
+    throw new ConfigError("Configure YOURTASK_MAIL_SENDMAIL_PATH (absolute path) and YOURTASK_MAIL_FROM together");
+  }
+  if (!Number.isInteger(batchMinutes) || batchMinutes < 1 || batchMinutes > 1440) {
+    throw new ConfigError("YOURTASK_MAIL_BATCH_MINUTES must be an integer between 1 and 1440");
+  }
+  let publicUrl: URL;
   try {
-    new URL(config.publicUrl);
+    publicUrl = new URL(config.publicUrl);
   } catch {
     throw new ConfigError("YOURTASK_PUBLIC_URL must be an absolute URL");
   }
   if (config.catalogExportToken && config.catalogExportToken.length < 32) {
     throw new ConfigError("YOURTASK_CATALOG_EXPORT_TOKEN must be a random value of at least 32 characters");
   }
+  if (config.yourDashDelegationPublicKey) {
+    try {
+      readDelegationPublicKey(config.yourDashDelegationPublicKey);
+    } catch {
+      throw new ConfigError(
+        "YOURTASK_YOURDASH_DELEGATION_PUBLIC_KEY must be an Ed25519 public key in base64 DER SPKI format",
+      );
+    }
+  }
+  if (config.yourSpaceDelegationPublicKey) {
+    try {
+      readDelegationPublicKey(config.yourSpaceDelegationPublicKey);
+    } catch {
+      throw new ConfigError(
+        "YOURTASK_YOURSPACE_DELEGATION_PUBLIC_KEY must be an Ed25519 public key in base64 DER SPKI format",
+      );
+    }
+  }
   if (!Number.isFinite(config.catalogPollSeconds) || config.catalogPollSeconds < 0) {
     throw new ConfigError("YOURTASK_CATALOG_POLL_SECONDS must be 0 or a positive number of seconds");
   }
   if (!/^[A-Z][A-Z0-9]{0,9}$/.test(config.ticketKeyPrefix)) {
     throw new ConfigError("YOURTASK_KEY_PREFIX must be 1–10 Latin capitals or digits, starting with a letter");
+  }
+  if (!Number.isFinite(config.sessionTtlHours) || config.sessionTtlHours <= 0) {
+    throw new ConfigError("YOURTASK_SESSION_TTL_HOURS must be a positive finite number");
+  }
+  if (!Number.isFinite(config.sessionIdleMinutes) || config.sessionIdleMinutes <= 0) {
+    throw new ConfigError("YOURTASK_SESSION_IDLE_MINUTES must be a positive finite number");
+  }
+  if (config.yourwiki.mode === "api") {
+    if (config.yourspace.mode !== "oidc" || config.yourspace.clientId !== "yourtask") {
+      throw new ConfigError("YourWiki API requires YourSpace OIDC client yourtask");
+    }
+    const identity = new URL(siteUrl(config.yourspace.issuer, "YOURTASK_YOURSPACE_ISSUER"));
+    if (identity.search || identity.hash)
+      throw new ConfigError("YOURTASK_YOURSPACE_ISSUER must not contain a query or fragment");
+    for (const [name, address] of [
+      ["YOURTASK_YOURWIKI_URL", config.yourwiki.url],
+      ["YOURTASK_YOURWIKI_API_URL", config.yourwiki.apiUrl ?? config.yourwiki.url],
+    ] as const) {
+      const parsed = new URL(siteUrl(address, name));
+      if (parsed.search || parsed.hash) throw new ConfigError(`${name} must not contain a query or fragment`);
+    }
   }
   if (config.profile === "production") {
     if (config.yourspace.mode === "dev") {
@@ -198,6 +279,30 @@ export function validateConfig(config: AppConfig): AppConfig {
       throw new ConfigError("The development YourWiki stub cannot be used in production");
     if (config.linkPreviewPrivate)
       throw new ConfigError("Link previews from the internal network are for development only");
+    if (
+      publicUrl.protocol !== "https:" ||
+      publicUrl.username ||
+      publicUrl.password ||
+      publicUrl.pathname !== "/" ||
+      publicUrl.search ||
+      publicUrl.hash
+    ) {
+      throw new ConfigError("YOURTASK_PUBLIC_URL must be an HTTPS origin in production");
+    }
+    if (!config.secureCookies) throw new ConfigError("YOURTASK_SECURE_COOKIES must be enabled in production");
+    const services: [string, string][] = [
+      [
+        config.authProvider === "external" ? "YOURTASK_OIDC_ISSUER" : "YOURTASK_YOURSPACE_ISSUER",
+        config.yourspace.issuer,
+      ],
+      ...(config.yourspaceUrl ? [["YOURTASK_YOURSPACE_URL", config.yourspaceUrl] as [string, string]] : []),
+    ];
+    if (config.yourwiki.mode === "api") services.push(["YOURTASK_YOURWIKI_URL", config.yourwiki.url]);
+    for (const [name, address] of services) {
+      if (new URL(siteUrl(address, name)).protocol !== "https:") {
+        throw new ConfigError(`${name} must use HTTPS in production`);
+      }
+    }
   }
   return config;
 }
@@ -216,7 +321,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   return validateConfig({
     profile,
+    authProvider: (env.YOURTASK_AUTH_PROVIDER ?? "yourspace") as AppConfig["authProvider"],
+    bootstrapAdminSubject: env.YOURTASK_BOOTSTRAP_ADMIN_SUBJECT?.trim() ?? "",
     databasePath,
+    backup: {
+      destination: env.YOURTASK_BACKUP_DESTINATION ?? "",
+      keyFile: env.YOURTASK_BACKUP_KEY_FILE ?? "",
+      offHost: bool(env.YOURTASK_BACKUP_OFF_HOST, false),
+    },
+    notificationEmail: {
+      sendmailPath: env.YOURTASK_MAIL_SENDMAIL_PATH?.trim() ?? "",
+      from: env.YOURTASK_MAIL_FROM?.trim() ?? "",
+      batchMinutes: Number(env.YOURTASK_MAIL_BATCH_MINUTES ?? "15"),
+    },
     secretKey,
     publicUrl,
     secureCookies: bool(env.YOURTASK_SECURE_COOKIES, publicUrl.startsWith("https://")),
@@ -224,10 +341,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     yourspace: yourspaceFrom(env, profile),
     superadminEmails: list(env.YOURTASK_SUPERADMIN_EMAILS),
     seedTestData: bool(env.YOURTASK_SEED_TEST_DATA, profile !== "production"),
-    sessionTtlHours: Number.parseInt(env.YOURTASK_SESSION_TTL_HOURS ?? "168", 10) || 168,
+    sessionTtlHours: Number(env.YOURTASK_SESSION_TTL_HOURS ?? "168"),
+    sessionIdleMinutes: Number(env.YOURTASK_SESSION_IDLE_MINUTES ?? "30"),
     trustProxy: bool(env.YOURTASK_TRUST_PROXY, false),
     catalogPollSeconds: Number(env.YOURTASK_CATALOG_POLL_SECONDS ?? (profile === "test" ? "0" : "10")),
     catalogExportToken: env.YOURTASK_CATALOG_EXPORT_TOKEN ?? "",
+    yourDashDelegationPublicKey: env.YOURTASK_YOURDASH_DELEGATION_PUBLIC_KEY?.trim() ?? "",
+    yourSpaceDelegationPublicKey: env.YOURTASK_YOURSPACE_DELEGATION_PUBLIC_KEY?.trim() ?? "",
     ticketKeyPrefix: env.YOURTASK_KEY_PREFIX ?? "AOS",
     yourwiki: yourwikiFrom(env, profile),
     linkPreviewPrivate: bool(env.YOURTASK_LINK_PREVIEW_PRIVATE, profile !== "production"),
@@ -246,7 +366,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return validateConfig({
     profile: "test",
+    authProvider: "yourspace",
+    bootstrapAdminSubject: "",
     databasePath: ":memory:",
+    backup: { destination: "", keyFile: "", offHost: false },
+    notificationEmail: { sendmailPath: "", from: "", batchMinutes: 15 },
     secretKey: "test-secret-key-that-is-at-least-32-characters",
     publicUrl: "http://localhost:3000",
     secureCookies: false,
@@ -255,9 +379,12 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     superadminEmails: [],
     seedTestData: true,
     sessionTtlHours: 168,
+    sessionIdleMinutes: 30,
     trustProxy: false,
     catalogPollSeconds: 0,
     catalogExportToken: "",
+    yourDashDelegationPublicKey: "",
+    yourSpaceDelegationPublicKey: "",
     ticketKeyPrefix: "AOS",
     yourwiki: { mode: "dev" },
     linkPreviewPrivate: true,

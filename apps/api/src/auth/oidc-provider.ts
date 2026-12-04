@@ -32,6 +32,23 @@ type Jwk = JsonWebKeyInput["key"] & { kid?: string; alg?: string; use?: string; 
 
 const MFA_AMR = new Set(["mfa", "otp", "hwk", "swk", "totp"]);
 const FEDERATED_AMR = new Set(["google", "fed"]);
+const oidcRequest = () => ({ redirect: "error" as const, signal: AbortSignal.timeout(10_000) });
+
+function safeEndpoint(address: string, issuer: string): boolean {
+  try {
+    const url = new URL(address);
+    const identity = new URL(issuer);
+    if (url.username || url.password || url.hash) return false;
+    return (
+      url.protocol === "https:" ||
+      (url.protocol === "http:" &&
+        url.origin === identity.origin &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    );
+  } catch {
+    return false;
+  }
+}
 
 function decodePart(part: string | undefined): Record<string, unknown> {
   if (!part) throw new IdentityProviderError("id_token is malformed", true);
@@ -50,18 +67,25 @@ export class OidcYourSpace implements IdentityProvider {
   constructor(
     private readonly config: OidcConfig,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly external = false,
   ) {}
 
   private async metadata(): Promise<Discovery> {
     this.discovery ??= (async () => {
-      const response = await this.fetchImpl(`${this.config.issuer}/.well-known/openid-configuration`);
+      const response = await this.fetchImpl(
+        `${this.config.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
+        oidcRequest(),
+      );
       if (!response.ok) throw new IdentityProviderError(`Discovery failed with ${response.status}`, false);
       const body = (await response.json()) as Partial<Discovery>;
       if (
         !body.authorization_endpoint ||
         !body.token_endpoint ||
         !body.jwks_uri ||
-        body.issuer !== this.config.issuer
+        body.issuer !== this.config.issuer ||
+        ![body.authorization_endpoint, body.token_endpoint, body.jwks_uri].every(
+          (address) => typeof address === "string" && safeEndpoint(address, this.config.issuer),
+        )
       ) {
         throw new IdentityProviderError("Discovery document is invalid", false);
       }
@@ -79,7 +103,7 @@ export class OidcYourSpace implements IdentityProvider {
     const { jwks_uri } = await this.metadata();
     let response: Response;
     try {
-      response = await this.fetchImpl(jwks_uri);
+      response = await this.fetchImpl(jwks_uri, oidcRequest());
     } catch (error) {
       throw new IdentityProviderError(`JWKS request failed: ${String(error)}`, false);
     }
@@ -94,7 +118,13 @@ export class OidcYourSpace implements IdentityProvider {
     const header = decodePart(encodedHeader);
     if (header.alg !== "RS256" || !encodedSignature) throw new IdentityProviderError("id_token must be RS256", true);
     const pick = (keys: Jwk[]) =>
-      keys.find((key) => key.kty === "RSA" && (header.kid === undefined || key.kid === header.kid));
+      keys.find(
+        (key) =>
+          key.kty === "RSA" &&
+          (!key.use || key.use === "sig") &&
+          (!key.alg || key.alg === "RS256") &&
+          (header.kid === undefined || key.kid === header.kid),
+      );
     const jwk = pick(await this.signingKeys(false)) ?? pick(await this.signingKeys(true));
     if (!jwk) throw new IdentityProviderError("No YourSpace key for this id_token", true);
     const valid = verify(
@@ -104,6 +134,56 @@ export class OidcYourSpace implements IdentityProvider {
       Buffer.from(encodedSignature, "base64url"),
     );
     if (!valid) throw new IdentityProviderError("id_token signature is invalid", true);
+  }
+
+  /** Short-lived Wiki delegation; never store or share the exchanged token. */
+  async wikiAccessToken(subjectToken: string): Promise<string> {
+    if (!subjectToken || this.config.clientId !== "yourtask") {
+      throw new IdentityProviderError("Wiki delegation requires the yourtask client and a session token", true);
+    }
+    const { token_endpoint } = await this.metadata();
+    if (new URL(token_endpoint).origin !== new URL(this.config.issuer).origin) {
+      throw new IdentityProviderError("Wiki token endpoint must belong to the trusted issuer", false);
+    }
+    try {
+      const response = await this.fetchImpl(token_endpoint, {
+        ...oidcRequest(),
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+          Authorization: `Basic ${Buffer.from(
+            `${encodeURIComponent(this.config.clientId)}:${encodeURIComponent(this.config.clientSecret)}`,
+          ).toString("base64")}`,
+        },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+          subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          subject_token: subjectToken,
+          audience: "yourwiki",
+          scope: "wiki:documents",
+        }),
+      });
+      if (!response.ok) throw new IdentityProviderError("Wiki token exchange was rejected", response.status < 500);
+      const token = (await response.json()) as Record<string, unknown>;
+      if (
+        typeof token.access_token !== "string" ||
+        !token.access_token.trim() ||
+        /\s/.test(token.access_token) ||
+        token.issued_token_type !== "urn:ietf:params:oauth:token-type:access_token" ||
+        token.token_type !== "Bearer" ||
+        token.scope !== "wiki:documents" ||
+        !Number.isInteger(token.expires_in) ||
+        (token.expires_in as number) <= 0 ||
+        (token.expires_in as number) > 60
+      )
+        throw new IdentityProviderError("Wiki token exchange response is invalid", true);
+      return token.access_token;
+    } catch (error) {
+      if (error instanceof IdentityProviderError) throw error;
+      throw new IdentityProviderError("Wiki token exchange failed", false);
+    }
   }
 
   async authorizationUrl(request: AuthorizationRequest): Promise<string> {
@@ -119,7 +199,7 @@ export class OidcYourSpace implements IdentityProvider {
       code_challenge: request.codeChallenge,
       code_challenge_method: "S256",
     }).toString();
-    if (request.method === "google") url.searchParams.set("yourspace_method", "google");
+    if (!this.external && request.method === "google") url.searchParams.set("yourspace_method", "google");
     if (request.requireMfa) {
       url.searchParams.set("acr_values", "mfa");
       url.searchParams.set("prompt", "login");
@@ -132,6 +212,7 @@ export class OidcYourSpace implements IdentityProvider {
     let response: Response;
     try {
       response = await this.fetchImpl(token_endpoint, {
+        ...oidcRequest(),
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -159,12 +240,24 @@ export class OidcYourSpace implements IdentityProvider {
 
     const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
     if (claims.iss !== this.config.issuer) throw new IdentityProviderError("id_token issuer mismatch", true);
-    if (!audience.includes(this.config.clientId)) throw new IdentityProviderError("id_token audience mismatch", true);
-    if (typeof claims.exp !== "number" || claims.exp * 1000 < Date.now()) {
+    if (
+      !audience.includes(this.config.clientId) ||
+      ((audience.length > 1 || claims.azp !== undefined) && claims.azp !== this.config.clientId)
+    ) {
+      throw new IdentityProviderError("id_token audience mismatch", true);
+    }
+    const now = Date.now() / 1000;
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) {
       throw new IdentityProviderError("id_token expired", true);
     }
+    if (
+      claims.nbf !== undefined &&
+      (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > now)
+    ) {
+      throw new IdentityProviderError("id_token is not yet valid", true);
+    }
     if (claims.nonce !== nonce) throw new IdentityProviderError("id_token nonce mismatch", true);
-    if (typeof claims.sub !== "string" || typeof claims.email !== "string") {
+    if (typeof claims.sub !== "string" || !claims.sub || (!this.external && typeof claims.email !== "string")) {
       throw new IdentityProviderError("id_token lacks sub or email", true);
     }
 
@@ -173,15 +266,20 @@ export class OidcYourSpace implements IdentityProvider {
     const role = claims.yourspace_role;
     return {
       subject: claims.sub,
-      email: claims.email.toLowerCase(),
-      name: typeof claims.name === "string" && claims.name ? claims.name : claims.email,
+      email: typeof claims.email === "string" ? claims.email.toLowerCase() : "",
+      name:
+        typeof claims.name === "string" && claims.name
+          ? claims.name
+          : typeof claims.email === "string"
+            ? claims.email
+            : claims.sub,
       locale: isLocale(locale) ? locale : undefined,
       method: amr.some((item) => FEDERATED_AMR.has(item)) ? "google" : "password",
       mfa: claims.acr === "mfa" || amr.some((item) => MFA_AMR.has(item)),
       accessToken: typeof tokens.access_token === "string" ? tokens.access_token : undefined,
       accessTokenExpiresAt:
         typeof tokens.expires_in === "number" ? Date.now() + tokens.expires_in * 1000 : Date.now() + 3_600_000,
-      role: role === "superadmin" || role === "admin" || role === "member" ? role : undefined,
+      role: !this.external && (role === "superadmin" || role === "admin" || role === "member") ? role : undefined,
     };
   }
 }

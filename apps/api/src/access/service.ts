@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   accessLevel,
   RIGHTS,
@@ -15,6 +14,8 @@ import {
 import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
 import { AppError } from "../errors.js";
+import { recordSecurityEvent } from "../security/audit.js";
+import { ABSENCE_TYPE_ID, canManageAbsence } from "../tickets/absence.js";
 import { json, placeholders } from "../ticket-types/common.js";
 
 /**
@@ -54,6 +55,8 @@ export interface ViewerContext {
   grants: AppliedGrant[];
   /** Чем человек допускается к содержимому ограниченного тикета: person:id, team:id, guild:id. */
   allowKeys: Set<string>;
+  coordinated: Set<string>;
+  coordinatorRights: Set<Right>;
 }
 
 /** Факты о тикете, нужные правилам. */
@@ -61,6 +64,7 @@ export interface TicketFacts {
   id: string;
   spaceId: string;
   values: Record<string, unknown>;
+  absentPerson: string | null | undefined;
   scope: ScopeTicket;
   /** Сам тикет и все предки. */
   lineage: Set<string>;
@@ -182,7 +186,18 @@ export function accessService(db: Database) {
           ...[...teams].map((id) => `team:${id}`),
           ...[...guilds].map((id) => `guild:${id}`),
         ]);
-    return { userId: viewer.id, isTest: viewer.isTest, superadmin, grants, allowKeys };
+    const coordinated = lens
+      ? new Set<string>()
+      : ids(
+          "SELECT id FROM tickets WHERE deleted_at IS NULL AND field_values ->> '$.team' IS NULL AND field_values ->> '$.coordinator' = ?",
+          viewer.id,
+        );
+    const pmProfile = db.prepare("SELECT rights FROM access_profiles WHERE id = 'profile-team-pm'").get() as
+      | { rights: string }
+      | undefined;
+    const pmRights = json<ProfileRights>(pmProfile?.rights ?? "{}", {});
+    const coordinatorRights = new Set<Right>(RIGHTS.filter((right) => (pmRights[right]?.length ?? 0) > 0));
+    return { userId: viewer.id, isTest: viewer.isTest, superadmin, grants, allowKeys, coordinated, coordinatorRights };
   }
 
   function facts(ticketIds: readonly string[]): Map<string, TicketFacts> {
@@ -192,8 +207,13 @@ export function accessService(db: Database) {
       const chunk = unique.slice(index, index + 500);
       const rows = db
         .prepare(
-          `SELECT t.id, t.space_id, t.field_values, t.created_by, t.deleted_by, s.category
-           FROM tickets t JOIN scheme_statuses s ON s.id = t.status_id WHERE t.id IN (${placeholders(chunk)})`,
+          `SELECT t.id, t.space_id, t.field_values, t.created_by, t.deleted_by, s.category,
+                  CASE WHEN t.type_id = '${ABSENCE_TYPE_ID}' THEN
+                    coalesce((SELECT user_id FROM ticket_people tp WHERE tp.ticket_id = t.id
+                      AND tp.role = 'assignee' ORDER BY tp.position LIMIT 1), '')
+                  END AS absent_person
+           FROM tickets t JOIN scheme_statuses s ON s.id = t.status_id
+           WHERE t.id IN (${placeholders(chunk)})`,
         )
         .all(...chunk) as {
         id: string;
@@ -202,6 +222,7 @@ export function accessService(db: Database) {
         created_by: string | null;
         deleted_by: string | null;
         category: StatusCategory;
+        absent_person: string | null;
       }[];
       for (const row of rows) {
         const values = json<Record<string, unknown>>(row.field_values, {});
@@ -215,6 +236,7 @@ export function accessService(db: Database) {
           id: row.id,
           spaceId: row.space_id,
           values,
+          absentPerson: row.absent_person === null ? undefined : row.absent_person || null,
           scope: { team, streams, createdBy: row.created_by, category: row.category, deletedBy: row.deleted_by },
           lineage: new Set([row.id]),
           restrictions: [],
@@ -229,10 +251,17 @@ export function accessService(db: Database) {
       }
       for (const item of db
         .prepare(
-          `SELECT r.ticket_id AS t, r.source_id AS s, src.visibility AS v FROM ticket_restrictions r
-           JOIN tickets src ON src.id = r.source_id WHERE r.ticket_id IN (${placeholders(chunk)})`,
+          `WITH requested AS (SELECT value AS id FROM json_each(?))
+           SELECT r.ticket_id AS t, r.source_id AS s, src.visibility AS v FROM requested
+           JOIN ticket_restrictions r ON r.ticket_id = requested.id
+           JOIN tickets src ON src.id = r.source_id
+           UNION
+           SELECT rw.ticket_id, r.source_id, src.visibility FROM requested
+           JOIN ticket_rework rw ON rw.ticket_id = requested.id
+           JOIN ticket_restrictions r ON r.ticket_id = rw.feature_id
+           JOIN tickets src ON src.id = r.source_id`,
         )
-        .all(...chunk) as { t: string; s: string; v: Exclude<Visibility, "open"> }[]) {
+        .all(JSON.stringify(chunk)) as { t: string; s: string; v: Exclude<Visibility, "open"> }[]) {
         result.get(item.t)?.restrictions.push({ sourceId: item.s, visibility: item.v });
       }
     }
@@ -260,6 +289,10 @@ export function accessService(db: Database) {
       for (const right of RIGHTS) {
         if (!rights.has(right) && rightAllows(grant.rights, right, grant.scope, ticket.scope)) rights.add(right);
       }
+    }
+    if (!ticket.scope.team && [...ctx.coordinated].some((id) => ticket.lineage.has(id))) {
+      ctx.coordinatorRights.forEach((right) => rights.add(right));
+      profiles.add("profile-team-pm");
     }
     return { rights, profiles };
   }
@@ -309,6 +342,18 @@ export function accessService(db: Database) {
         id,
         item.restrictions.map((restriction) => ({ ...restriction, exempt: exempt(restriction.sourceId) })),
       );
+      if (level === "full" && item.absentPerson !== undefined) {
+        const managed = item.absentPerson && canManageAbsence(db, viewer, item.absentPerson);
+        rights.delete("assign");
+        for (const right of ["edit", "dates", "status"] as const) {
+          if (managed) rights.add(right);
+          else rights.delete(right);
+        }
+        if (!managed) {
+          rights.delete("move");
+          rights.delete("trash");
+        }
+      }
       result.set(id, level === "full" ? { level, rights, profiles } : { level, rights: new Set(), profiles });
     }
     return result;
@@ -318,6 +363,50 @@ export function accessService(db: Database) {
     context,
     facts,
     evaluateMany,
+    /** Milestone changes require the PM profile in the source ticket's effective scope. */
+    canManageMilestone(viewer: UserRow, ticketId: string, ctx = context(viewer)): boolean {
+      if (ctx.superadmin) return true;
+      const ticket = facts([ticketId]).get(ticketId);
+      if (!ticket || evaluateMany(viewer, [ticketId], ctx).get(ticketId)?.level !== "full") return false;
+      return ctx.grants.some(
+        (grant) =>
+          grant.profileId === "profile-team-pm" &&
+          placeMatches(grant, ticket) &&
+          rightAllows(grant.rights, "edit", grant.scope, ticket.scope),
+      );
+    },
+    /** A conservative proof for SQL pagination; page items still use evaluateMany for their rights. */
+    canReadAll(ctx: ViewerContext, queriedFields: ReadonlySet<string>): boolean {
+      if (ctx.superadmin) return true;
+      const universal = ctx.grants.filter(
+        (grant) => !grant.branchId && !grant.fieldKey && grant.rights.view?.includes("all"),
+      );
+      if (!universal.some((grant) => !grant.spaceId)) {
+        const spaces = universal.map((grant) => grant.spaceId);
+        if (
+          db
+            .prepare(
+              `SELECT 1 FROM spaces s WHERE s.id NOT IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM tickets t WHERE t.space_id = s.id) LIMIT 1`,
+            )
+            .get(JSON.stringify(spaces))
+        )
+          return false;
+      }
+      // Rework restrictions refer to these same sources. Any restriction disables the shortcut.
+      if (db.prepare("SELECT 1 FROM ticket_restrictions LIMIT 1").get()) return false;
+      if (queriedFields.size) {
+        const profiles = [...new Set(ctx.grants.map((grant) => grant.profileId))];
+        const masks = db
+          .prepare(
+            `SELECT f.key FROM field_masks m JOIN ticket_fields f ON f.id = m.field_id
+           WHERE m.profile_id IN (SELECT value FROM json_each(?))`,
+          )
+          .all(JSON.stringify(profiles)) as { key: string }[];
+        if (masks.some(({ key }) => queriedFields.has(key))) return false;
+      }
+      return true;
+    },
     evaluate(viewer: UserRow, ticketId: string, ctx?: ViewerContext): TicketAccess {
       return evaluateMany(viewer, [ticketId], ctx).get(ticketId) ?? NONE;
     },
@@ -429,9 +518,7 @@ export function accessService(db: Database) {
 
     /** Журнал безопасности (R-3.2): только дописывается. */
     log(actor: UserRow, action: string, detail: Record<string, unknown>) {
-      db.prepare(
-        "INSERT INTO security_events (id, at, actor_id, actor_name, action, detail) VALUES (?, ?, ?, ?, ?, ?)",
-      ).run(randomUUID(), Date.now(), actor.id, actor.name, action, JSON.stringify(detail));
+      recordSecurityEvent(db, actor, action, detail);
     },
   };
   return service;

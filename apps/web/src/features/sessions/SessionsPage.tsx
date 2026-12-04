@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useRevokeOtherSessions, useRevokeSession, useSessions } from "../../api/hooks";
+import { useRevokeAllSessions, useRevokeOtherSessions, useRevokeSession, useSessions } from "../../api/hooks";
 import { Badge, Button, Card, Toast } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { ErrorState, Loading } from "../../app/states";
@@ -8,6 +8,7 @@ export function SessionsPage() {
   const { t, locale } = useI18n();
   const sessions = useSessions();
   const revoke = useRevokeSession();
+  const revokeAll = useRevokeAllSessions();
   const revokeOthers = useRevokeOtherSessions();
   const [notice, setNotice] = useState<string | null>(null);
   const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
@@ -24,6 +25,9 @@ export function SessionsPage() {
       ) : null}
       {sessions.isPending ? <Loading /> : null}
       {sessions.isError ? <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} /> : null}
+      {revokeAll.isError ? <ErrorState error={revokeAll.error} /> : null}
+      {revoke.isError ? <ErrorState error={revoke.error} /> : null}
+      {revokeOthers.isError ? <ErrorState error={revokeOthers.error} /> : null}
       {sessions.data ? (
         <>
           <ul className="session-list">
@@ -42,32 +46,35 @@ export function SessionsPage() {
                       {session.mfa ? <Badge variant="info">{t("sessions.mfa")}</Badge> : null}
                     </span>
                   </div>
-                  {session.current ? null : (
-                    <Button
-                      loading={revoke.isPending && revoke.variables === session.id}
-                      onClick={() => revoke.mutate(session.id, { onSuccess: () => setNotice(t("sessions.revoked")) })}
-                      variant="danger"
-                    >
-                      {t("sessions.revoke")}
-                    </Button>
-                  )}
+                  <Button
+                    loading={revoke.isPending && revoke.variables === session.id}
+                    onClick={() => revoke.mutate(session.id, { onSuccess: () => setNotice(t("sessions.revoked")) })}
+                    variant="danger"
+                  >
+                    {t("sessions.revoke")}
+                  </Button>
                 </Card>
               </li>
             ))}
           </ul>
-          {others > 0 ? (
-            <Button
-              loading={revokeOthers.isPending}
-              onClick={() =>
-                revokeOthers.mutate(undefined, {
-                  onSuccess: (result) => setNotice(t("sessions.revokedOthers", { count: result.revoked })),
-                })
-              }
-              variant="secondary"
-            >
-              {t("sessions.revokeOthers")}
+          <div className="page-actions">
+            <Button loading={revokeAll.isPending} onClick={() => revokeAll.mutate()} variant="danger">
+              {t("sessions.revokeAll")}
             </Button>
-          ) : null}
+            {others > 0 ? (
+              <Button
+                loading={revokeOthers.isPending}
+                onClick={() =>
+                  revokeOthers.mutate(undefined, {
+                    onSuccess: (result) => setNotice(t("sessions.revokedOthers", { count: result.revoked })),
+                  })
+                }
+                variant="secondary"
+              >
+                {t("sessions.revokeOthers")}
+              </Button>
+            ) : null}
+          </div>
         </>
       ) : null}
     </section>

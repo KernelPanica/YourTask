@@ -20,6 +20,7 @@ export const users = sqliteTable(
     name: text("name").notNull(),
     role: text("role").$type<UserRole>().notNull().default("member"),
     locale: text("locale").$type<Locale>().notNull().default("ru"),
+    animationsEnabled: integer("animations_enabled", { mode: "boolean" }).notNull().default(true),
     /** Личная норма WIP; логика нормы — YT-19. */
     wipLimit: integer("wip_limit"),
     /** Тестовые пользователи видны только тестовым пользователям (docs/adr/0006). */
@@ -37,6 +38,19 @@ export const users = sqliteTable(
     uniqueIndex("users_yourspace_subject_unique").on(table.yourspaceSubject),
     index("users_email_idx").on(table.email),
   ],
+);
+
+/** Stable OIDC identity; email is never an account-linking key. */
+export const identityBindings = sqliteTable(
+  "identity_bindings",
+  {
+    issuer: text("issuer").notNull(),
+    subject: text("subject").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+  },
+  (table) => [primaryKey({ columns: [table.issuer, table.subject] })],
 );
 
 /** Кэш профиля каталога: нечувствительные поля и маски чувствительных (R-2.2). */
@@ -119,6 +133,8 @@ export const spaces = sqliteTable(
     slug: text("slug").notNull(),
     name: text("name").notNull(),
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
+    agingDays: integer("aging_days"),
+    waitingAgingDays: integer("waiting_aging_days"),
     /** Ограничители подчинения типов включены (R-2.7, docs/adr/0010). Остальные таблицы YT-04 — в SQL. */
     enforceSubordination: integer("enforce_subordination", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
@@ -215,4 +231,22 @@ export const dimensionOptions = sqliteTable(
     position: integer("position").notNull(),
   },
   (table) => [uniqueIndex("dimension_options_label_unique").on(table.dimensionId, table.label)],
+);
+
+/** YT-28: process notes maintained by administrators, independent of mechanic onboarding. */
+export const processHints = sqliteTable(
+  "process_hints",
+  {
+    kind: text("kind").$type<"type" | "status" | "field">().notNull(),
+    targetId: text("target_id").notNull(),
+    textRu: text("text_ru").notNull(),
+    textEn: text("text_en").notNull(),
+    regulationUrl: text("regulation_url"),
+    isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
+    updatedBy: text("updated_by")
+      .notNull()
+      .references(() => users.id),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.kind, table.targetId, table.isTest] })],
 );

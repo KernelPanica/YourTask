@@ -140,7 +140,7 @@ export interface VisibilityInput {
 export type TicketPermissions = Record<
   "comment" | "edit" | "status" | "assign" | "dates" | "move" | "trash" | "visibility" | "create" | "export",
   boolean
->;
+> & { frozen?: boolean };
 
 /** «Смотреть как» и «Режим показа»: чьими глазами отвечает API в этой сессии. */
 export interface Lens {

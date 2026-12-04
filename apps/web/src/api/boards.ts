@@ -177,7 +177,11 @@ export function useLiveTickets() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onChange = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => void client.invalidateQueries({ queryKey: boardKeys.all, refetchType: "active" }), 250);
+      timer = setTimeout(() => {
+        void client.invalidateQueries({ queryKey: boardKeys.all, refetchType: "active" });
+        void client.invalidateQueries({ queryKey: ["rework"], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: ["shared-work"], refetchType: "active" });
+      }, 250);
     };
     source.addEventListener("tickets", onChange);
     // Колокольчик (YT-18): сигнал только своему получателю; список перечитывается через API с правами.

@@ -267,6 +267,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
   /** Документ глазами зрителя — WK-02 от его имени. Ошибки не роняют карточку: ссылка помечается. */
   async function documentFor(row: WebRow, who: WikiCredential) {
     if (!wiki) return { error: "wiki_down" as const };
+    if (!who.token) return { error: "sign_in_again" as const };
     try {
       return { doc: row.document_id ? await wiki.document(row.document_id, who) : await wiki.resolve(row.url, who) };
     } catch (error) {
@@ -305,7 +306,9 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
             state: doc.state,
             access: doc.access,
             source: doc.source,
-            wikiUrl: doc.access !== "none" && doc.url ? doc.url : null,
+            wikiUrl: doc.access !== "none" && doc.id && /^[A-Za-z0-9_-]{1,128}$/.test(doc.id) && wiki
+              ? `${wiki.baseUrl.replace(/\/+$/, "")}/documents/${encodeURIComponent(doc.id)}`
+              : null,
             originalUrl: doc.original.available && doc.original.url ? doc.original.url : null,
             canRequestAccess: doc.canRequestAccess,
             requested: Boolean(requested.get(viewer.id, row.url)),
@@ -392,6 +395,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
       if (!row || row.kind !== "yourwiki") throw new AppError(404, "not_found", "Document link not found");
       const { row: ticket } = tickets.load(viewer, row.ticket_id);
       if (!wiki) throw new AppError(502, "integration_unavailable", "YourWiki is not connected");
+      if (!who.token) throw new AppError(409, "conflict", "Sign in again without a viewing lens to request Wiki access");
       try {
         await wiki.requestAccess(row.url, `Из YourTask, тикет ${ticket.key}`, who);
       } catch (error) {
@@ -445,10 +449,10 @@ export const linkRoutes: FastifyPluginAsync<{
   linkPreviewPrivate: boolean;
   sessions: SessionStore;
 }> = async (app, { db, keyPrefix, wiki, linkPreviewPrivate, sessions }) => {
-  /** Кто спрашивает YourWiki: человек сессии (не линза «смотреть как»), его токен YourSpace и sub. */
+  /** A lens cannot borrow the real user's Wiki identity or impersonate its target. */
   const who = (auth: Auth): WikiCredential => ({
-    token: sessions.yourspaceToken(auth.session),
-    subject: auth.realUser.yourspaceSubject ?? null,
+    token: auth.session.lensKind ? null : sessions.yourspaceToken(auth.session),
+    subject: auth.session.lensKind ? null : auth.realUser.yourspaceSubject ?? null,
   });
   const tickets = ticketService(db, keyPrefix);
   const links = linkService(db, tickets);

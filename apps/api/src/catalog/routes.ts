@@ -1,3 +1,4 @@
+import { recordSecurityEvent } from "../security/audit.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { CATALOG_MATCHES, type CatalogResolution } from "@yourtask/contracts";
@@ -252,7 +253,12 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
     },
     async (request) => {
       requireExportToken(request);
-      return { items: org() };
+      const items = org();
+      recordSecurityEvent(db, { id: null, name: "YourSpace catalog export" }, "export.catalog_org", {
+        scope: "all",
+        count: items.length,
+      });
+      return { items };
     },
   );
 
@@ -275,6 +281,10 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
       requireExportToken(request);
       const [person] = org((request.params as { catalogId: string }).catalogId);
       if (!person) throw new AppError(404, "not_found", "Person not found");
+      recordSecurityEvent(db, { id: null, name: "YourSpace catalog export" }, "export.catalog_org", {
+        scope: "person",
+        catalogId: person.catalogId,
+      });
       return person;
     },
   );

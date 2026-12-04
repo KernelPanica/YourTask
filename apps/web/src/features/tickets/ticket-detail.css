@@ -1,0 +1,4 @@
+.progress__head > strong {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

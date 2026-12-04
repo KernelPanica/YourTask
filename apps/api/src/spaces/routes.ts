@@ -9,7 +9,17 @@ import { createdAsTest, idParams, isUniqueViolation, nameSchema, slugify, visibl
 
 const spaceSchema = {
   type: "object",
-  required: ["id", "slug", "name", "role", "rights", "enforceSubordination", "createdAt"],
+  required: [
+    "id",
+    "slug",
+    "name",
+    "role",
+    "rights",
+    "enforceSubordination",
+    "agingDays",
+    "waitingAgingDays",
+    "createdAt",
+  ],
   properties: {
     id: { type: "string" },
     slug: { type: "string" },
@@ -17,6 +27,8 @@ const spaceSchema = {
     role: { anyOf: [{ type: "string", enum: ["owner", "member"] }, { type: "null" }] },
     rights: { type: "array", items: { type: "string", enum: RIGHTS } },
     enforceSubordination: { type: "boolean" },
+    agingDays: { type: ["integer", "null"], minimum: 1, maximum: 104249991 },
+    waitingAgingDays: { type: ["integer", "null"], minimum: 1, maximum: 104249991 },
     createdAt: { type: "string", format: "date-time" },
   },
 } as const;
@@ -26,6 +38,8 @@ interface SpaceRow {
   slug: string;
   name: string;
   enforce_subordination: number;
+  aging_days: number | null;
+  waiting_aging_days: number | null;
   created_at: number;
 }
 
@@ -55,7 +69,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     return (
       db
         .prepare(
-          `SELECT s.id, s.slug, s.name, s.enforce_subordination, s.created_at FROM spaces s
+          `SELECT s.id, s.slug, s.name, s.enforce_subordination, s.aging_days, s.waiting_aging_days, s.created_at FROM spaces s
            WHERE ${visibleSql(viewer, "s.is_test")} AND ${where}
            ORDER BY s.name COLLATE NOCASE`,
         )
@@ -79,6 +93,8 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
           role,
           rights,
           enforceSubordination: row.enforce_subordination === 1,
+          agingDays: row.aging_days,
+          waitingAgingDays: row.waiting_aging_days,
           createdAt: new Date(row.created_at).toISOString(),
         };
       });
@@ -158,13 +174,19 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags: ["spaces"],
-        summary: "Rename a space or switch type subordination rules (superadmin). The address (slug) stays the same.",
+        summary:
+          "Rename a space, configure aging thresholds or switch type subordination rules (superadmin). The address (slug) stays the same.",
         params: idParams,
         body: {
           type: "object",
           additionalProperties: false,
           minProperties: 1,
-          properties: { name: nameSchema, enforceSubordination: { type: "boolean" } },
+          properties: {
+            name: nameSchema,
+            enforceSubordination: { type: "boolean" },
+            agingDays: { type: ["integer", "null"], minimum: 1, maximum: 104249991 },
+            waitingAgingDays: { type: ["integer", "null"], minimum: 1, maximum: 104249991 },
+          },
         },
         response: { 200: spaceSchema, ...problemResponses },
       },
@@ -173,12 +195,21 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       const { user } = requireSuperadmin(request);
       const { id } = request.params as { id: string };
       one(user, "s.id = ?", id);
-      const body = request.body as { name?: string; enforceSubordination?: boolean };
+      const body = request.body as {
+        name?: string;
+        enforceSubordination?: boolean;
+        agingDays?: number | null;
+        waitingAgingDays?: number | null;
+      };
       db.prepare(
-        "UPDATE spaces SET name = coalesce(?, name), enforce_subordination = coalesce(?, enforce_subordination), updated_at = ? WHERE id = ?",
+        "UPDATE spaces SET name = coalesce(?, name), enforce_subordination = coalesce(?, enforce_subordination), aging_days = CASE WHEN ? THEN ? ELSE aging_days END, waiting_aging_days = CASE WHEN ? THEN ? ELSE waiting_aging_days END, updated_at = ? WHERE id = ?",
       ).run(
         body.name?.trim() ?? null,
         body.enforceSubordination === undefined ? null : Number(body.enforceSubordination),
+        Number(body.agingDays !== undefined),
+        body.agingDays ?? null,
+        Number(body.waitingAgingDays !== undefined),
+        body.waitingAgingDays ?? null,
         Date.now(),
         id,
       );

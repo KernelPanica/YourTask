@@ -1,3 +1,4 @@
+import type { BoardWip } from "./wip.js";
 import type { PersonRef, Priority, Progress } from "./index.js";
 import { STARTER_ZONES } from "./tql.js";
 
@@ -5,16 +6,25 @@ import { STARTER_ZONES } from "./tql.js";
  * Доски (R-2.18) и зоны (R-2.19), docs/adr/0022.
  * Доска = базовый фильтр TQL + раскладка + чипы; тикеты не хранит. Отдельных «видов» нет.
  */
-export const BOARD_LANES = ["none", "parent", "team", "stream", "assignee", "tags"] as const;
+export const BOARD_LANES = [
+  "none",
+  "parent",
+  "team",
+  "involvedTeams",
+  "coordinator",
+  "stream",
+  "assignee",
+  "tags",
+] as const;
 /** Дорожки по родителю, исполнителю, тегам или любому измерению (R-2.14): «field:<системное имя поля>». */
 export type BoardLanes = (typeof BOARD_LANES)[number] | `field:${string}`;
 export const isBoardLanes = (value: string): value is BoardLanes =>
   (BOARD_LANES as readonly string[]).includes(value) || /^field:[a-z][a-z0-9_]{1,39}$/.test(value);
-export const BOARD_SORTS = ["due", "priority", "manual"] as const;
+export const BOARD_SORTS = ["due", "priority", "coverage", "manual"] as const;
 export type BoardSort = (typeof BOARD_SORTS)[number];
 export const CARD_DENSITIES = ["compact", "normal", "detailed"] as const;
 export type CardDensity = (typeof CARD_DENSITIES)[number];
-export const BOARD_CHIPS = ["type", "stream", "team", "assignee", "tags"] as const;
+export const BOARD_CHIPS = ["type", "stream", "team", "involvedTeams", "coordinator", "assignee", "tags"] as const;
 /** Чипы по типу, стриму, команде, исполнителю, тегам или любому измерению: «field:<ключ>». */
 export type BoardChip = (typeof BOARD_CHIPS)[number] | `field:${string}`;
 export const isBoardChip = (value: string): value is BoardChip =>
@@ -69,6 +79,32 @@ export interface Board extends BoardSummary {
   zones: BoardZone[];
 }
 
+export type BoardTemplateParameterKind = "team" | "guild";
+
+/** Immutable board layout snapshot; ticket data and personal preferences are deliberately excluded. */
+export interface BoardTemplateConfig {
+  schemaVersion: 1;
+  query: string;
+  lanes: BoardLanes;
+  sort: BoardSort;
+  doneDays: number;
+  chips: BoardChip[];
+  tqlLanes: BoardFilter[];
+  tqlChips: BoardFilter[];
+  zones: BoardZone[];
+}
+
+export interface BoardTemplateSummary {
+  id: string;
+  name: string;
+  spaceId: string;
+  parameterKind: BoardTemplateParameterKind | null;
+  version: number;
+  config: BoardTemplateConfig;
+  canEdit: boolean;
+  createdAt: string;
+}
+
 export interface BoardInput {
   name: string;
   query: string;
@@ -97,6 +133,8 @@ export interface BoardPrefs {
   detail: DetailLevel;
   /** Свёрнутые зоны. */
   collapsed: string[];
+  /** Зоны, раскрытые вручную глубже выбранной детализации. */
+  expanded?: string[];
   /** Скрытые уровни шапки. */
   hiddenLevels: number[];
   density: CardDensity;
@@ -108,17 +146,21 @@ export interface BoardPrefs {
   lanesCollapsed: string[];
   /** Включённые чипы-фильтры TQL (id из tqlChips). */
   tqlOn: string[];
+  /** Показывать баги до приёмки отдельными карточками. */
+  bugsSeparate?: boolean;
 }
 
 export const DEFAULT_BOARD_PREFS: BoardPrefs = {
   detail: 2,
   collapsed: [],
+  expanded: [],
   hiddenLevels: [],
   density: "normal",
   chipsOff: [],
   lanes: null,
   lanesCollapsed: [],
   tqlOn: [],
+  bugsSeparate: false,
 };
 
 export interface BoardStatusOption {
@@ -135,11 +177,15 @@ export interface BoardCard {
   key: string;
   title: string;
   typeId: string;
+  /** Stable type key used when system types need special counting rules. */
+  typeKey?: string;
   spaceId: string;
   statusId: string;
   statusName: string;
   category: BoardStatusOption["category"];
   waiting: boolean;
+  /** Current status duration meets the ticket space threshold. */
+  aged?: boolean;
   outcome: string | null;
   /** Ключ схемы в `schemes`: тип + пространство. */
   scheme: string;
@@ -150,9 +196,27 @@ export interface BoardCard {
   due: string | null;
   overdue: boolean;
   team: { id: string; name: string } | null;
+  /** Команды доступных прямых детей плюс ручное участие. */
+  involvedTeams?: { id: string; name: string }[];
+  coordinator?: PersonRef | null;
+  /** Части общей задачи, доступные зрителю независимо от текущего фильтра доски. */
+  sharedWork?: {
+    parts: {
+      id: string;
+      key: string;
+      title: string;
+      team: { id: string; name: string } | null;
+      statusName: string;
+      done: boolean;
+    }[];
+    done: number;
+    total: number;
+  };
   streams: { id: string; name: string }[];
   /** Родители для дорожек; недоступный родитель — без ключа и названия (R-2.17). */
   parents: { id: string; key: string | null; title: string | null }[];
+  /** Число охваченных целей; большее значение выше при сортировке по охвату. */
+  coverage?: number;
   progress: Progress | null;
   blocked: boolean;
   tags: string[];
@@ -162,9 +226,33 @@ export interface BoardCard {
   rank: number | null;
   /** Может ли зритель менять статус. */
   canMove: boolean;
+  /** Только доступные зрителю баги из теста, в пределах фильтра доски. */
+  rework?: {
+    awaiting: number;
+    active: number;
+    known: number;
+    bugs: BoardReworkBug[];
+  };
+  /** Идентификаторы стори на этой доске, внутрь которых помещается данный баг. */
+  reworkStoryIds?: string[];
+}
+
+export interface BoardReworkBug {
+  id: string;
+  key: string;
+  title: string;
+  statusName: string;
+  version: number;
+  decision: "before_acceptance" | "later" | "wont_fix" | null;
+  fixState: "waiting_fix" | "waiting_review" | null;
+  rounds: number;
+  assignees: PersonRef[];
+  canFix: boolean;
+  story?: { key: string; title: string };
 }
 
 export interface BoardView {
+  wip?: BoardWip;
   board: Board;
   prefs: BoardPrefs;
   cards: BoardCard[];
@@ -182,6 +270,7 @@ export interface BoardView {
 }
 
 export interface BoardMoveInput {
+  wipOverride?: { reason: string };
   key: string;
   version: number;
   zoneId: string;
@@ -195,7 +284,13 @@ export interface BoardMoveInput {
 export interface BoardCreateTicketInput {
   typeId: string;
   title: string;
+  templateId?: string;
+  parentKey?: string;
   spaceId?: string;
+  /** Target board zone and exact scheme status for column creation. */
+  zoneId?: string;
+  statusId?: string;
+  outcome?: string;
 }
 
 /** Стартовое дерево зон R-5.1. */
@@ -275,10 +370,11 @@ export interface BoardLayout {
  */
 export function boardLayout(
   zones: readonly BoardZone[],
-  view: Pick<BoardPrefs, "detail" | "collapsed" | "hiddenLevels">,
+  view: Pick<BoardPrefs, "detail" | "collapsed" | "expanded" | "hiddenLevels">,
   presentStatuses: readonly string[] = [],
 ): BoardLayout {
   const collapsed = new Set(view.collapsed);
+  const expanded = new Set(view.expanded ?? []);
   const columns: BoardColumn[] = [];
   type Raw = Omit<BoardHeaderCell, "row" | "rowSpan"> & { leaf: boolean };
   const raw: Raw[] = [];
@@ -288,7 +384,7 @@ export function boardLayout(
     const kids = childrenOf(zones, zone.id);
     const all = zoneStatusNames(zones, zone.id);
     const canExpand = kids.length > 0 || zone.statuses.length > 1;
-    const open = canExpand && !collapsed.has(zone.id) && level < view.detail;
+    const open = canExpand && !collapsed.has(zone.id) && (level < view.detail || expanded.has(zone.id));
     if (open && kids.length) {
       if (zone.statuses.length) {
         columns.push({ id: `${zone.id}:own`, zoneId: zone.id, status: null, name: zone.name, statuses: zone.statuses });
@@ -377,7 +473,7 @@ export function dropOptions(column: Pick<BoardColumn, "statuses">, scheme: reado
   return scheme.filter((status) => names.has(status.name));
 }
 
-/** Порядок карточек в колонке: вручную (ранг, затем срок), по сроку (ранний выше) или по приоритету. */
+/** Порядок карточек: вручную, по сроку, приоритету или охвату целей (больший выше). */
 const PRIORITY_RANK: Record<Priority, number> = { highest: 0, high: 1, normal: 2, low: 3, lowest: 4 };
 export function compareCards(sort: BoardSort) {
   const byDue = (a: BoardCard, b: BoardCard) =>
@@ -394,6 +490,10 @@ export function compareCards(sort: BoardSort) {
       const diff = (PRIORITY_RANK[a.priority] ?? 2) - (PRIORITY_RANK[b.priority] ?? 2);
       if (diff) return diff;
     }
+    if (sort === "coverage") {
+      const diff = (b.coverage ?? 0) - (a.coverage ?? 0);
+      if (diff) return diff;
+    }
     return byDue(a, b) || byNumber(a, b);
   };
 }
@@ -403,7 +503,14 @@ export function wipCount(cards: readonly BoardCard[], statuses: readonly string[
   const names = new Set(statuses);
   return new Set(
     cards
-      .filter((card) => names.has(card.statusName) && card.category === "in_progress" && !card.waiting)
+      .filter(
+        (card) =>
+          card.typeKey?.toLowerCase() !== "absence" &&
+          card.typeId !== "type-absence" &&
+          names.has(card.statusName) &&
+          card.category === "in_progress" &&
+          !card.waiting,
+      )
       .map((card) => card.id),
   ).size;
 }

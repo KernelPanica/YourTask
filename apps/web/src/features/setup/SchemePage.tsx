@@ -20,18 +20,37 @@ import { TypeMark } from "./shared";
 
 type Draft = Omit<WorkflowStatusInput, "category"> & { draftId: string; category: StatusCategory | "" };
 
+function missingStatusField(status: Draft): "category" | "outcomes" | undefined {
+  if (!status.category) return "category";
+  if (status.category === "done" && !status.outcomes.length) return "outcomes";
+  return undefined;
+}
+
 const requirementId = (requirement: EntryRequirement) =>
   requirement.kind === "field"
     ? `field:${requirement.fieldKey}`
     : requirement.kind === "people"
       ? `people:${requirement.role}`
-      : requirement.kind;
+      : requirement.kind === "comment"
+        ? ["comment", requirement.role, requirement.outcome].filter(Boolean).join(":")
+        : requirement.kind;
 
 function fromId(id: string): EntryRequirement {
-  const [kind, value] = id.split(":");
+  const [kind, value, outcome] = id.split(":");
   if (kind === "field") return { kind: "field", fieldKey: value ?? "" };
   if (kind === "people") return { kind: "people", role: value as "assignees" | "customer" | "tester" };
-  return { kind: kind as "description" | "checklist_done" };
+  if (kind === "comment")
+    return { kind: "comment", role: value as "assignees" | "tester", ...(outcome ? { outcome } : {}) };
+  return {
+    kind: kind as
+      | "description"
+      | "checklist_done"
+      | "checklist_present"
+      | "goal_or_milestone"
+      | "tester_if_required"
+      | "no_blocking_bugs"
+      | "bug_report",
+  };
 }
 
 /** Схема статусов типа (R-2.10, R-5.1; YT-05). `?space=<id>` — своя схема пространства. */
@@ -52,7 +71,7 @@ export function SchemePage() {
       />
       <ReadOnlyNote />
       <div className="scheme-toolbar">
-        {type.data ? <TypeMark color={type.data.color} icon={type.data.icon} /> : null}
+        {type.data ? <TypeMark color={type.data.color} icon={type.data.icon} iconColor={type.data.iconColor} /> : null}
         <Select
           label={t("scheme.space")}
           onChange={(e) => setParams(e.target.value ? { space: e.target.value } : {})}
@@ -69,7 +88,14 @@ export function SchemePage() {
       {scheme.isPending || type.isPending ? <Loading /> : null}
       {scheme.isError ? <ErrorState error={scheme.error} /> : null}
       {scheme.data && type.data ? (
-        <SchemeEditor key={`${scheme.data.spaceId}-${scheme.data.inherited}`} scheme={scheme.data} type={type.data} />
+        <SchemeEditor
+          key={`${scheme.data.spaceId}-${scheme.data.inherited}`}
+          canConfigureSpace={Boolean(
+            spaces.data?.items.find((space) => space.id === spaceId)?.rights.includes("configure"),
+          )}
+          scheme={scheme.data}
+          type={type.data}
+        />
       ) : null}
     </section>
   );
@@ -79,7 +105,15 @@ function toDrafts(scheme: StatusScheme): Draft[] {
   return scheme.statuses.map((status) => ({ ...status, draftId: status.id }));
 }
 
-function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType }) {
+function SchemeEditor({
+  canConfigureSpace,
+  scheme,
+  type,
+}: {
+  canConfigureSpace: boolean;
+  scheme: StatusScheme;
+  type: TicketType;
+}) {
   const { t } = useI18n();
   const isSuperadmin = useIsSuperadmin();
   const fields = useFields();
@@ -87,10 +121,13 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
   const reset = useResetScheme();
   const errorText = useErrorText();
   const [strictOrder, setStrictOrder] = useState(scheme.strictOrder);
+  const [wipLimit, setWipLimit] = useState(scheme.wipLimit?.toString() ?? "");
   const [statuses, setStatuses] = useState(() => toDrafts(scheme));
   const [saved, setSaved] = useState(false);
+  const [validationAttempted, setValidationAttempted] = useState(false);
   useEffect(() => {
     setStrictOrder(scheme.strictOrder);
+    setWipLimit(scheme.wipLimit?.toString() ?? "");
     setStatuses(toDrafts(scheme));
   }, [scheme]);
 
@@ -107,10 +144,24 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
       id: `people:${role}`,
       label: t(`scheme.req.people.${role}`),
     })),
-    { id: "description", label: t("scheme.req.description") },
-    { id: "checklist_done", label: t("scheme.req.checklist_done") },
+    ...(
+      [
+        "description",
+        "checklist_present",
+        "checklist_done",
+        "goal_or_milestone",
+        "no_blocking_bugs",
+        "bug_report",
+      ] as const
+    ).map((id) => ({ id, label: t(`scheme.req.${id}`) })),
+    ...(typeFields.some(({ key }) => key === "test_required")
+      ? [{ id: "tester_if_required", label: t("scheme.req.tester_if_required") }]
+      : []),
+    { id: "comment:assignees", label: t("scheme.req.commentAssignees") },
+    { id: "comment:tester", label: t("scheme.req.commentTester") },
   ];
-  const editable = isSuperadmin && (!scheme.inherited || scheme.spaceId === null);
+  const canConfigure = isSuperadmin || canConfigureSpace;
+  const editable = canConfigure && !scheme.inherited;
   const patch = (index: number, change: Partial<Draft>) =>
     setStatuses(statuses.map((status, position) => (position === index ? { ...status, ...change } : status)));
   const move = (index: number, delta: number) => {
@@ -124,9 +175,9 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
     return {
       spaceId: scheme.spaceId,
       strictOrder,
+      wipLimit: wipLimit === "" ? null : Number(wipLimit),
       statuses: statuses.map(({ draftId, ...status }) => ({
         ...status,
-        // Пустую категорию отправляем как есть: сервер ответит понятной ошибкой.
         category: (status.category || undefined) as StatusCategory,
         outcomes: status.category === "done" ? status.outcomes : [],
         ...(scheme.inherited ? { id: undefined } : {}),
@@ -134,26 +185,50 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
     };
   }
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    save.mutate({ typeId: type.id, body: body() }, { onSuccess: () => setSaved(true) });
+    if (!editable || save.isPending) return;
+    setSaved(false);
+    const invalidIndex = statuses.findIndex(missingStatusField);
+    const invalid = statuses[invalidIndex];
+    if (invalid) {
+      save.reset();
+      setValidationAttempted(true);
+      event.currentTarget
+        .querySelector<HTMLElement>(
+          `[data-scheme-status="${invalidIndex}"] [data-scheme-field="${missingStatusField(invalid)}"]`,
+        )
+        ?.focus();
+      return;
+    }
+    save.mutate(
+      { typeId: type.id, body: body() },
+      {
+        onSuccess: () => {
+          setValidationAttempted(false);
+          setSaved(true);
+        },
+      },
+    );
   }
 
+  const notice = (
+    <Notice
+      error={save.isError ? errorText(save.error) : reset.isError ? errorText(reset.error) : null}
+      message={saved ? t("common.saved") : null}
+      onDismiss={() => {
+        save.reset();
+        reset.reset();
+        setSaved(false);
+      }}
+    />
+  );
   return (
     <Card className="scheme-editor">
-      <Notice
-        error={save.isError ? errorText(save.error) : reset.isError ? errorText(reset.error) : null}
-        message={saved ? t("common.saved") : null}
-        onDismiss={() => {
-          save.reset();
-          reset.reset();
-          setSaved(false);
-        }}
-      />
       {scheme.inherited ? (
         <div className="converter__inherited">
           <p>{t("scheme.inherited")}</p>
-          {isSuperadmin ? (
+          {canConfigure ? (
             <Button
               loading={save.isPending}
               onClick={() => save.mutate({ typeId: type.id, body: body() })}
@@ -162,6 +237,7 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
               {t("scheme.makeOwn")}
             </Button>
           ) : null}
+          {notice}
         </div>
       ) : null}
       <form className="form-stack" onSubmit={submit}>
@@ -171,9 +247,23 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
             {t("scheme.strictOrder")}
           </label>
           <p className="ui-field__hint">{t("scheme.strictOrderHint")}</p>
+          <Input
+            label={t("scheme.wipLimit")}
+            hint={t("scheme.wipLimitHint")}
+            type="number"
+            min={1}
+            max={1000}
+            step={1}
+            value={wipLimit}
+            onChange={(event) => setWipLimit(event.target.value)}
+          />
           <ol className="scheme-list">
             {statuses.map((status, index) => (
-              <li className={`scheme-status scheme-status--${status.category || "none"}`} key={status.draftId}>
+              <li
+                className={`scheme-status scheme-status--${status.category || "none"}`}
+                data-scheme-status={index}
+                key={status.draftId}
+              >
                 <div className="scheme-status__head">
                   <span className="scheme-status__index">{index + 1}</span>
                   <Input
@@ -184,6 +274,8 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
                     value={status.name}
                   />
                   <Select
+                    data-scheme-field="category"
+                    error={validationAttempted && !status.category ? t("scheme.categoryRequired") : undefined}
                     label={t("scheme.category")}
                     onChange={(e) => patch(index, { category: e.target.value as StatusCategory })}
                     value={status.category}
@@ -242,29 +334,66 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
                     {t("scheme.freeze")}
                   </label>
                   {status.category === "done" ? (
-                    <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.outcomes")}`}>
+                    <fieldset
+                      aria-describedby={
+                        validationAttempted && !status.outcomes.length
+                          ? `scheme-outcomes-error-${status.draftId}`
+                          : undefined
+                      }
+                      aria-invalid={validationAttempted && !status.outcomes.length ? true : undefined}
+                      aria-label={`${status.name}: ${t("scheme.outcomes")}`}
+                      className="chips"
+                      data-scheme-field="outcomes"
+                      tabIndex={-1}
+                    >
                       <legend className="ui-field__label">{t("scheme.outcomes")}</legend>
                       {type.outcomes.map((outcome) => (
                         <label className="checkbox-inline" key={outcome.key}>
                           <input
                             checked={status.outcomes.includes(outcome.key)}
-                            onChange={(e) =>
-                              patch(index, {
-                                outcomes: e.target.checked
-                                  ? [...status.outcomes, outcome.key]
-                                  : status.outcomes.filter((key) => key !== outcome.key),
-                              })
-                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                patch(index, { outcomes: [...status.outcomes, outcome.key] });
+                              } else {
+                                patch(index, {
+                                  outcomes: status.outcomes.filter((key) => key !== outcome.key),
+                                  requirements: status.requirements.filter(
+                                    (requirement) =>
+                                      requirement.kind !== "comment" || requirement.outcome !== outcome.key,
+                                  ),
+                                });
+                              }
+                            }}
                             type="checkbox"
                           />
                           {outcome.label}
                         </label>
                       ))}
+                      {validationAttempted && !status.outcomes.length ? (
+                        <p className="ui-field__error" id={`scheme-outcomes-error-${status.draftId}`} role="alert">
+                          {t("scheme.outcomeRequired")}
+                        </p>
+                      ) : null}
                     </fieldset>
                   ) : null}
                   <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.requirements")}`}>
                     <legend className="ui-field__label">{t("scheme.requirements")}</legend>
-                    {requirementOptions.map((option) => {
+                    {[
+                      ...requirementOptions,
+                      ...type.outcomes
+                        .filter((outcome) => status.outcomes.includes(outcome.key) && outcome.key !== "cancelled")
+                        .flatMap((outcome) =>
+                          (["assignees", "tester"] as const).map((role) => ({
+                            id: `comment:${role}:${outcome.key}`,
+                            label: t("scheme.req.commentForOutcome", {
+                              comment: t(
+                                role === "assignees" ? "scheme.req.commentAssignees" : "scheme.req.commentTester",
+                              ),
+                              outcome: outcome.label,
+                            }),
+                          })),
+                        ),
+                    ].map((option) => {
                       const ids = status.requirements.map(requirementId);
                       return (
                         <label className="checkbox-inline" key={option.id}>
@@ -348,6 +477,7 @@ function SchemeEditor({ scheme, type }: { scheme: StatusScheme; type: TicketType
             ) : null}
           </div>
         ) : null}
+        {editable ? notice : null}
       </form>
     </Card>
   );

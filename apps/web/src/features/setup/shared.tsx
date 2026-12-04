@@ -1,30 +1,46 @@
 import {
+  ArrowsClockwise,
   BookOpen,
   Bug,
   CalendarBlank,
+  ChatCircleText,
   CheckSquare,
+  ClipboardText,
+  Clock,
   Code,
+  ChartLineUp,
   Cube,
   Diamond,
+  Files,
   FilmStrip,
   Flag,
   FlagBanner,
   GameController,
+  GearSix,
+  GitBranch,
   Lightning,
+  MagnifyingGlass,
   Megaphone,
   MusicNote,
   Palette,
   Question,
   Rocket,
+  ShieldCheck,
   Star,
   Target,
+  TestTube,
   Wrench,
+  WarningCircle,
   type Icon,
 } from "@phosphor-icons/react";
-import { forwardRef, useId, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { createContext, forwardRef, useContext, useId, type TextareaHTMLAttributes } from "react";
 import { Link } from "react-router-dom";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { remarkFormatting } from "./markdown-formatting";
+import "./markdown.css";
 import { toDays, type Converter, type DayRange, type EstimateScale, type TypeIcon } from "@yourtask/contracts";
-import { useI18n, type MessageKey } from "../../i18n";
+import { useI18n } from "../../i18n";
 
 export const ICONS: Record<TypeIcon, Icon> = {
   target: Target,
@@ -47,13 +63,51 @@ export const ICONS: Record<TypeIcon, Icon> = {
   calendar: CalendarBlank,
   question: Question,
   cube: Cube,
+  "arrows-clockwise": ArrowsClockwise,
+  files: Files,
+  "clipboard-text": ClipboardText,
+  "magnifying-glass": MagnifyingGlass,
+  "shield-check": ShieldCheck,
+  "chat-circle-text": ChatCircleText,
+  "git-branch": GitBranch,
+  "test-tube": TestTube,
+  "chart-line-up": ChartLineUp,
+  "gear-six": GearSix,
+  clock: Clock,
+  "warning-circle": WarningCircle,
 };
 
+export function iconForeground(color: string) {
+  const match = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color);
+  if (!match) return "#FFFFFF";
+  const linear = (channel: string) => {
+    const srgb = Number.parseInt(channel, 16) / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(match[1]!) + 0.7152 * linear(match[2]!) + 0.0722 * linear(match[3]!);
+  // At this threshold black and white have the same WCAG contrast ratio.
+  return luminance > 0.179 ? "#000000" : "#FFFFFF";
+}
+
 /** Иконка и цвет типа — как в карточке и на доске. */
-export function TypeMark({ icon, color, size = 18 }: { icon: TypeIcon; color: string; size?: number }) {
+export function TypeMark({
+  icon,
+  color,
+  iconColor,
+  size = 18,
+}: {
+  icon: TypeIcon;
+  color: string;
+  iconColor?: string | null;
+  size?: number;
+}) {
   const IconComponent = ICONS[icon] ?? Cube;
   return (
-    <span aria-hidden="true" className="type-mark" style={{ backgroundColor: color }}>
+    <span
+      aria-hidden="true"
+      className="type-mark"
+      style={{ backgroundColor: color, color: iconColor ?? iconForeground(color) }}
+    >
       <IconComponent size={size} weight="bold" />
     </span>
   );
@@ -112,9 +166,6 @@ export function estimateLabel(scale: EstimateScale | undefined, value: string | 
   return scale.values.find((item) => item.id === value)?.label ?? String(value);
 }
 
-const INLINE =
-  /(\*\*[^*]+\*\*|!\[[^\]]*\]\(\/api\/v1\/attachments\/[\w-]+\)|\[[^\]]+\]\([^)\s]+\)|(?<![\w@.])@[A-Za-z0-9][A-Za-z0-9._-]{1,63}|\b[A-Z][A-Z0-9]{0,9}-\d+\b)/g;
-
 /** Упоминания, которые сервер распознал для этого зрителя: только они становятся ссылками. */
 export interface MarkdownMentions {
   people: { login: string; id: string; name: string }[];
@@ -125,149 +176,130 @@ export interface MarkdownMentions {
   attachments?: { url: string; name: string; group: "image" | "video" | "document" }[];
 }
 
-/**
- * Строчная разметка: **жирный**, ссылки (http(s) и внутренние «/…»), упоминания `@логин` и ключей тикетов.
- * Никакого HTML из текста (R-3.2): javascript:, data: и прочее остаются текстом.
- */
-function inline(text: string, mentions: MarkdownMentions | undefined, t: (key: MessageKey) => string): ReactNode[] {
-  return text.split(INLINE).map((part, index) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4)
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
-    // Вложение тикета в тексте: только наши адреса /api/v1/attachments/… (внешние картинки не грузим).
-    const media = /^!\[([^\]]*)\]\((\/api\/v1\/attachments\/[\w-]+)\)$/.exec(part);
-    if (media) {
-      const [, alt = "", src = ""] = media;
-      const attachment = mentions?.attachments?.find((item) => item.url === src);
-      if (attachment?.group === "video") {
-        return <video aria-label={alt} className="md-media" controls key={index} preload="metadata" src={src} />;
-      }
-      if (attachment?.group === "image")
-        return <img alt={alt} className="md-media" key={index} loading="lazy" src={src} />;
-      return (
-        <a href={src} key={index}>
-          {alt || src}
-        </a>
-      );
-    }
-    const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
-    if (link) {
-      const [, written, href = ""] = link;
-      const document = mentions?.documents?.find((item) => item.url === href);
-      // Документ без доступа — без названия и без ссылки: YourWiki его этому человеку не показал.
-      if (document && !document.title) return <span key={index}>{t("weblinks.wikiDocument")}</span>;
-      const label = document?.title ?? written;
-      if (href.startsWith("/") && !href.startsWith("//")) {
-        return (
-          <Link key={index} to={href}>
-            {label}
-          </Link>
-        );
-      }
-      return /^https?:\/\//i.test(href) ? (
-        <a href={href} key={index} rel="noopener noreferrer nofollow" target="_blank">
-          {label}
-        </a>
-      ) : (
-        <span key={index}>{label}</span>
-      );
-    }
-    if (part.startsWith("@") && mentions) {
-      const person = mentions.people.find(
-        (item) =>
-          item.login.toLowerCase() ===
-          part
-            .slice(1)
-            .replace(/[._-]+$/, "")
-            .toLowerCase(),
-      );
-      if (person) {
-        return (
-          <Link className="mention" key={index} title={person.name} to={`/people/${person.id}`}>
-            @{person.name}
-          </Link>
-        );
-      }
-    }
-    const ticket = mentions?.tickets.find((item) => item.key === part);
-    if (ticket) {
-      return (
-        <Link className="mention" key={index} title={ticket.title} to={`/tickets/${ticket.key}`}>
-          {ticket.key}
-        </Link>
-      );
-    }
-    return part;
-  });
+/** Markdown AST nodes used by the permission-aware mention transform. */
+interface MentionNode {
+  type: string;
+  value?: string;
+  depth?: number;
+  children?: MentionNode[];
+  url?: string;
+  data?: { hProperties: { className: string; title: string } };
 }
 
+// Reject browser-normalized protocol-relative paths as well as executable schemes.
+function safeMarkdownUrl(url: string) {
+  if (/[\\\u0000-\u0020\u007f]/.test(url) || /%5c|%0[0-9a-f]|%1[0-9a-f]|%7f/i.test(url)) return "";
+  return /^(?:https?:\/\/|\/(?!\/)|#)/i.test(url) ? url : "";
+}
+
+const MarkdownContext = createContext<{ mentions: MarkdownMentions | undefined; documentLabel: string }>({
+  mentions: undefined,
+  documentLabel: "YourWiki",
+});
+
+const markdownComponents: Components = {
+  a({ href, children, className, title }) {
+    const { mentions, documentLabel } = useContext(MarkdownContext);
+    const document = mentions?.documents?.find((item) => item.url === href);
+    if (document && !document.title) return <span>{documentLabel}</span>;
+    const label = document?.title ?? children;
+    if (!href) return <span>{label}</span>;
+    if (href.startsWith("/") || href.startsWith("#"))
+      return (
+        <Link className={className} title={title} to={href}>
+          {label}
+        </Link>
+      );
+    return (
+      <a href={href} title={title} rel="noopener noreferrer nofollow" target="_blank">
+        {label}
+      </a>
+    );
+  },
+  img({ src, alt }) {
+    const { mentions } = useContext(MarkdownContext);
+    const attachment =
+      typeof src === "string" && /^\/api\/v1\/attachments\/[\w-]+$/.test(src)
+        ? mentions?.attachments?.find((item) => item.url === src)
+        : undefined;
+    if (attachment?.group === "image")
+      return <img alt={alt ?? ""} className="md-media" loading="lazy" src={attachment.url} />;
+    if (attachment?.group === "video")
+      return <video aria-label={alt} className="md-media" controls preload="metadata" src={attachment.url} />;
+    if (attachment) return <a href={attachment.url}>{alt || attachment.name}</a>;
+    return <span>{alt}</span>;
+  },
+  table: ({ children }) => (
+    <div className="md-table-scroll">
+      <table>{children}</table>
+    </div>
+  ),
+};
+
 /**
- * Предпросмотр Markdown шаблона: заголовки, маркированные и нумерованные списки, абзацы.
- * Рисуется элементами React, без вставки HTML, поэтому опасной разметки быть не может.
+ * CommonMark + GFM with inert underline and spoiler blocks rendered as React elements.
+ * Mentions are expanded only in prose and only from the viewer's resolved records.
  */
 export function MarkdownPreview({ source, mentions }: { source: string; mentions?: MarkdownMentions }) {
   const { t } = useI18n();
-  const blocks: ReactNode[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
-  let paragraph: string[] = [];
-  let quote: string[] = [];
-  const flushQuote = () => {
-    if (quote.length) blocks.push(<blockquote key={blocks.length}>{inline(quote.join(" "), mentions, t)}</blockquote>);
-    quote = [];
-  };
-  const flushList = () => {
-    if (!list) return;
-    const Tag = list.ordered ? "ol" : "ul";
-    blocks.push(
-      <Tag key={blocks.length}>
-        {list.items.map((item, index) => (
-          <li key={index}>
-            {item ? inline(item, mentions, t) : <span className="md-placeholder">{t("template.notSet")}</span>}
-          </li>
-        ))}
-      </Tag>,
-    );
-    list = null;
-  };
-  const flushParagraph = () => {
-    if (paragraph.length) blocks.push(<p key={blocks.length}>{inline(paragraph.join(" "), mentions, t)}</p>);
-    paragraph = [];
-  };
-  for (const raw of source.split("\n")) {
-    const line = raw.trimEnd();
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-    // Маркер списка — «- » или «* » с пробелом (или пустой пункт), чтобы «**жирный**» не стал пунктом.
-    const bullet = /^\s*[-*](?:\s+|$)(?:\[[ xX]\]\s?)?(.*)$/.exec(line);
-    const numbered = /^\s*\d+[.)](?:\s+|$)(.*)$/.exec(line);
-    const quoted = /^\s*>\s?(.*)$/.exec(line);
-    if (quoted) {
-      flushList();
-      flushParagraph();
-      quote.push(quoted[1] ?? "");
-      continue;
-    }
-    flushQuote();
-    if (heading) {
-      flushList();
-      flushParagraph();
-      const level = Math.min((heading[1]?.length ?? 2) + 1, 5);
-      const Tag = `h${level}` as "h3";
-      blocks.push(<Tag key={blocks.length}>{inline(heading[2] ?? "", mentions, t)}</Tag>);
-    } else if (bullet || numbered) {
-      flushParagraph();
-      const ordered = Boolean(numbered && !bullet);
-      if (list && list.ordered !== ordered) flushList();
-      list ??= { ordered, items: [] };
-      list.items.push(((numbered && !bullet ? numbered[1] : bullet?.[1]) ?? "").trim());
-    } else if (!line.trim()) {
-      flushList();
-      flushParagraph();
-    } else {
-      flushList();
-      paragraph.push(line.trim());
-    }
+  function remarkMentions() {
+    return (tree: unknown) => {
+      function visit(node: MentionNode) {
+        if (["link", "linkReference", "image", "imageReference", "code", "inlineCode", "html"].includes(node.type))
+          return;
+        if (node.type === "heading" && node.depth) node.depth = Math.min(node.depth + 1, 6);
+        if (!node.children) return;
+        node.children = node.children.flatMap((child): MentionNode[] => {
+          if (child.type !== "text" || !child.value) {
+            visit(child);
+            return [child];
+          }
+          const parts: MentionNode[] = [];
+          const pattern = /(?<![\w@.])@[A-Za-z0-9][A-Za-z0-9._-]{1,63}|\b[A-Z][A-Z0-9]{0,9}-\d+\b/g;
+          let start = 0;
+          for (const match of child.value.matchAll(pattern)) {
+            const token = match[0];
+            const person = token.startsWith("@")
+              ? mentions?.people.find(
+                  (item) =>
+                    item.login.toLowerCase() ===
+                    token
+                      .slice(1)
+                      .replace(/[._-]+$/, "")
+                      .toLowerCase(),
+                )
+              : undefined;
+            const ticket = mentions?.tickets.find((item) => item.key === token);
+            if (!person && !ticket) continue;
+            parts.push({ type: "text", value: child.value.slice(start, match.index) });
+            const suffix = person ? (/[._-]+$/.exec(token)?.[0] ?? "") : "";
+            parts.push({
+              type: "link",
+              url: person ? `/people/${person.id}` : `/tickets/${ticket!.key}`,
+              data: { hProperties: { className: "mention", title: person?.name ?? ticket!.title } },
+              children: [{ type: "text", value: person ? `@${person.name}` : token }],
+            });
+            if (suffix) parts.push({ type: "text", value: suffix });
+            start = match.index + token.length;
+          }
+          parts.push({ type: "text", value: child.value.slice(start) });
+          return parts;
+        });
+      }
+      visit(tree as MentionNode);
+    };
   }
-  flushQuote();
-  flushList();
-  flushParagraph();
-  return <div className="md-preview">{blocks}</div>;
+  return (
+    <MarkdownContext.Provider value={{ mentions, documentLabel: t("weblinks.wikiDocument") }}>
+      <div className="md-preview markdown-preview">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkFormatting, remarkMentions]}
+          urlTransform={safeMarkdownUrl}
+          components={markdownComponents}
+        >
+          {source}
+        </ReactMarkdown>
+      </div>
+    </MarkdownContext.Provider>
+  );
 }

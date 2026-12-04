@@ -13,6 +13,8 @@ import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
 import { AppError } from "../errors.js";
 import { visibleSql } from "../directory/common.js";
+import { ticketsChanged } from "../events.js";
+import { historyService } from "../tickets/history.js";
 import {
   CatalogError,
   maskValue,
@@ -87,6 +89,7 @@ async function inBatches<T>(items: readonly T[], size: number, run: (item: T) =>
 export class CatalogSync {
   private running: Promise<void> = Promise.resolve();
   private timer: NodeJS.Timeout | undefined;
+  private assignmentsReconciled = false;
 
   constructor(private readonly options: SyncOptions) {}
 
@@ -135,7 +138,20 @@ export class CatalogSync {
 
   /** Полная синхронизация при первом запуске, дальше — по ленте событий. */
   sync(): Promise<void> {
-    return this.exclusive(() => this.guarded(() => (this.state(CURSOR_KEY) ? this.pollEvents() : this.fullSync())));
+    return this.exclusive(() =>
+      this.guarded(async () => {
+        if (!this.assignmentsReconciled) {
+          this.db.transaction(() => {
+            const rows = this.db.prepare("SELECT id FROM users WHERE deactivated_at IS NOT NULL").all() as {
+              id: string;
+            }[];
+            for (const { id } of rows) this.releaseOpenAssignments(id);
+          })();
+          this.assignmentsReconciled = true;
+        }
+        await (this.state(CURSOR_KEY) ? this.pollEvents() : this.fullSync());
+      }),
+    );
   }
 
   /** Полная пересборка: весь каталог и сопоставление (можно запускать повторно). */
@@ -228,8 +244,51 @@ export class CatalogSync {
       this.db.prepare("UPDATE users SET deactivated_at = ?, updated_at = ? WHERE id = ?").run(at, Date.now(), local.id);
       local.deactivated_at = at;
     }
+    this.releaseOpenAssignments(local.id);
     const revoked = this.options.revokeSessions(local.id);
     if (revoked) this.options.logger.info({ userId: local.id, revoked }, "Sessions revoked: deactivated in catalog");
+  }
+
+  private releaseOpenAssignments(userId: string) {
+    const affected = this.db
+      .prepare(
+        `SELECT t.id FROM ticket_people p JOIN tickets t ON t.id = p.ticket_id
+       JOIN scheme_statuses s ON s.id = t.status_id
+       WHERE p.user_id = ? AND p.role = 'assignee' AND t.archived_at IS NULL
+         AND t.deleted_at IS NULL AND t.purged_at IS NULL AND s.category <> 'done'`,
+      )
+      .all(userId) as { id: string }[];
+    if (!affected.length) return;
+    const people = this.db.prepare(
+      `SELECT u.id, u.name FROM ticket_people p JOIN users u ON u.id = p.user_id
+       WHERE p.ticket_id = ? AND p.role = 'assignee' ORDER BY p.position, u.id`,
+    );
+    const remove = this.db.prepare(
+      "DELETE FROM ticket_people WHERE ticket_id = ? AND role = 'assignee' AND user_id = ?",
+    );
+    const update = this.db.prepare("UPDATE tickets SET updated_at = ?, version = version + 1 WHERE id = ?");
+    const history = historyService(this.db);
+    const at = Date.now();
+    const snapshot = (rows: { id: string; name: string }[]) =>
+      rows.length ? { raw: rows.map(({ id }) => id), text: rows.map(({ name }) => name).join(", ") } : null;
+    for (const { id } of affected) {
+      const before = people.all(id) as { id: string; name: string }[];
+      remove.run(id, userId);
+      update.run(at, id);
+      history.record(
+        id,
+        { id: null, name: null, source: "system", detail: "catalog_deactivated" },
+        [
+          {
+            field: "people.assignees",
+            from: snapshot(before),
+            to: snapshot(before.filter((person) => person.id !== userId)),
+          },
+        ],
+        at,
+      );
+    }
+    queueMicrotask(() => ticketsChanged(this.db, null));
   }
 
   /** Создаёт или обновляет человека YourTask по записи каталога. */

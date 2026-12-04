@@ -1,3 +1,5 @@
+import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
+import { TicketTypeSelect } from "./TicketTypeSelect";
 import { LinkBreak, LockSimple, Plus, Target, Trash, Warning } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
@@ -27,11 +29,12 @@ import {
   useTicketTypes,
 } from "../../api/hooks";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
-import { Badge, Button, Card, Input, Select } from "../../components/ui";
+import { Badge, Button, Card, Dialog, Input, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
 import { ParentTraces } from "../trash/Trash";
+import "./ticket-detail.css";
 
 /** Полоса прогресса: дети и пункты чеклиста, общие считаются один раз (R-2.12). Число рядом — не только цвет. */
 export function ProgressBar({ progress, label }: { progress: Progress; label?: string }) {
@@ -68,7 +71,7 @@ export function TitleOnlyView({ ticket }: { ticket: TitleOnlyTicket }) {
     <>
       <header className="ticket-header">
         <p className="ticket-header__meta">
-          {type ? <TypeMark color={type.color} icon={type.icon} /> : null}
+          {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} /> : null}
           <span>{type?.name}</span>
           <span className="ticket-key">{ticket.key}</span>
           <Badge>
@@ -145,11 +148,13 @@ export function QuickLinkCreate({
   ticket,
   relation,
   onDone,
+  onClose,
   siblings = [],
 }: {
   ticket: Pick<Ticket, "key" | "spaceId" | "typeId">;
   relation: "child" | "parent";
   onDone?: () => void;
+  onClose: () => void;
   /** Дети тикета: новый ребёнок может встать перед любым из них — вставка в середину потока (R-2.9). */
   siblings?: { key: string; title: string; number?: string | undefined }[];
 }) {
@@ -166,75 +171,70 @@ export function QuickLinkCreate({
   const [spaceId, setSpaceId] = useState(ticket.spaceId);
   const [beforeKey, setBeforeKey] = useState("");
   const label = relation === "child" ? t("relations.newChild") : t("relations.newParent");
+  const close = () => {
+    if (!create.isPending) onClose();
+  };
   return (
-    <form
-      aria-label={label}
-      className="quick-link"
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        if (!title.trim()) return;
-        create.mutate(
-          {
-            title: title.trim(),
-            typeId: typeId || defaultType,
-            spaceId,
-            ...(relation === "child" ? { parentKey: ticket.key } : { childKey: ticket.key }),
-            ...(relation === "child" && beforeKey ? { beforeKey } : {}),
-          },
-          {
-            onSuccess: () => {
-              setTitle("");
-              onDone?.();
-            },
-          },
-        );
-      }}
-    >
-      <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-      <Input
-        className="quick-link__title"
-        hint={t("relations.quickHint")}
+    <Dialog className="quick-link-dialog" onClose={close} open title={label}>
+      <CreateRecordForm
         label={label}
-        maxLength={500}
-        onChange={(e) => setTitle(e.target.value)}
-        placeholder={t("relations.quickTitle")}
-        value={title}
-      />
-      <Select label={t("tickets.type")} onChange={(e) => setTypeId(e.target.value)} value={typeId || defaultType}>
-        {(types.data?.items ?? []).map((type) => (
-          <option key={type.id} value={type.id}>
-            {type.name}
-          </option>
-        ))}
-      </Select>
-      {relation === "child" && siblings.length ? (
-        <Select label={t("flow.place")} onChange={(e) => setBeforeKey(e.target.value)} value={beforeKey}>
-          <option value="">{t("flow.atEnd")}</option>
-          {siblings.map((sibling) => (
-            <option key={sibling.key} value={sibling.key}>
-              {t("flow.before", {
-                what: `${sibling.number ? `${sibling.number} · ` : ""}${sibling.key} ${sibling.title}`,
-              })}
-            </option>
-          ))}
-        </Select>
-      ) : null}
-      <Select label={t("relations.space")} onChange={(e) => setSpaceId(e.target.value)} value={spaceId}>
-        {allowed.some((space) => space.id === ticket.spaceId) ? null : (
-          <option disabled value={ticket.spaceId}>
-            {t("relations.noCreateHere")}
-          </option>
-        )}
-        {allowed.map((space) => (
-          <option key={space.id} value={space.id}>
-            {space.name}
-          </option>
-        ))}
-      </Select>
-      <Button aria-label={t("relations.create")} loading={create.isPending} type="submit" variant="secondary">
-        <Plus aria-hidden="true" size={16} /> {t("relations.create")}
-      </Button>
-    </form>
+        pending={create.isPending}
+        titleField={{ label, hint: t("relations.quickHint"), value: title, onChange: setTitle, maxLength: 500, required: true, autoFocus: true }}
+        actions={        <div className="dialog-actions">
+          <Button disabled={create.isPending} onClick={close} type="button" variant="secondary">
+            {t("common.cancel")}
+          </Button>
+          <Button
+            aria-label={t("relations.create")}
+            disabled={!title.trim()}
+            loading={create.isPending}
+            type="submit"
+            variant="secondary"
+          >
+            <Plus aria-hidden="true" size={16} /> {t("relations.create")}
+          </Button>
+        </div>
+}
+        className="form-stack"
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          if (!title.trim() || create.isPending || !allowed.some(space => space.id === spaceId)) return;
+          create.mutate(
+            {
+              title: title.trim(),
+              typeId: typeId || defaultType,
+              spaceId,
+              ...(relation === "child" ? { parentKey: ticket.key } : { childKey: ticket.key }),
+              ...(relation === "child" && beforeKey ? { beforeKey } : {}),
+            },
+            {
+              onSuccess: () => {
+                setTitle("");
+                onDone?.();
+                onClose();
+              },
+            },
+          );
+        }}
+      >
+        <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
+        <div className="yws-create-record-selectors">
+          <TicketTypeSelect
+            label={t("tickets.type")}
+            types={types.data?.items ?? []}
+            value={typeId || defaultType}
+            onChange={setTypeId}
+          />
+          {relation === "child" && siblings.length ? (
+            <OptionPicker label={t("flow.place")} value={beforeKey} onChange={setBeforeKey} options={[{value:"",label:t("flow.atEnd")}, ...siblings.map(sibling => ({value:sibling.key,label:t("flow.before",{what:`${sibling.number ? `${sibling.number} · ` : ""}${sibling.key} ${sibling.title}`})}))]} />
+          ) : null}
+          <OptionPicker label={t("relations.space")} value={spaceId} onChange={setSpaceId} options={[
+            ...(allowed.some(space => space.id === ticket.spaceId) ? [] : [{ value: ticket.spaceId, label: t("relations.noCreateHere"), disabled: true }]),
+            ...allowed.map(space => ({value: space.id, label:space.name})),
+          ]} />
+        </div>
+      </CreateRecordForm>
+    </Dialog>
   );
 }
 
@@ -380,6 +380,7 @@ export function RelationsCard({ ticket, spaceSlug }: { ticket: Ticket; spaceSlug
       </div>
       {adding ? (
         <QuickLinkCreate
+          onClose={() => setAdding(null)}
           relation={adding}
           siblings={children.flatMap((item) =>
             item.available ? [{ key: item.key, title: item.title, number: item.number }] : [],
@@ -460,7 +461,7 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
               <li className="relation weblink" key={link.id}>
                 <span className="relation__main">
                   {href ? (
-                    <a href={href} rel="noopener noreferrer nofollow" target="_blank">
+                    <a className="link-row" href={href} rel="noopener noreferrer nofollow" target="_blank">
                       {title}
                     </a>
                   ) : (

@@ -1,0 +1,10 @@
+/* Product-specific mark density; interaction and control styling come from the SDK. */
+.ticket-type-select {
+  min-width: 0;
+  align-self: start;
+}
+.ticket-type-select .type-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}

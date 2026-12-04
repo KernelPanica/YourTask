@@ -57,6 +57,12 @@ describe("directory", () => {
       "PATCH /api/v1/people/p1": (init) => ({ status: 200, body: { ...person, ...JSON.parse(String(init?.body)) } }),
     });
     renderApp("/people/p1");
+    const edit = await screen.findByRole("button", { name: "Редактировать" });
+    expect(screen.getByText("Совы")).toBeVisible();
+    expect(screen.queryByText("Жабы")).not.toBeInTheDocument();
+    expect(screen.queryByText("ГД")).not.toBeInTheDocument();
+    expect(calls.some(({ path }) => path === "/api/v1/feature-teams" || path === "/api/v1/guilds")).toBe(false);
+    await userEvent.click(edit);
     const teamsField = await screen.findByRole("group", { name: /Фичекоманды/ });
     await waitFor(() => expect(within(teamsField).getByLabelText("Жабы")).toBeInTheDocument());
     await userEvent.click(within(teamsField).getByLabelText("Жабы"));
@@ -93,7 +99,7 @@ describe("directory", () => {
     expect(screen.queryByLabelText("Имя")).not.toBeInTheDocument();
   });
 
-  test("own profile has logout and sidebar has no duplicate account block", async () => {
+  test("own profile uses the account menu for logout and has no duplicate sidebar account", async () => {
     const self = { ...person, id: "u1", name: "Анна Тестова", email: "anna@yourspace.test" };
     const calls = mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru") }),
@@ -103,6 +109,12 @@ describe("directory", () => {
       "POST /api/v1/auth/logout": () => ({ status: 204 }),
     });
     renderApp("/people/u1");
+    const settings = (await screen.findByRole("heading", { name: "Личные настройки" })).closest(".profile-settings")!;
+    expect(within(settings as HTMLElement).getByRole("link", { name: "Сессии" })).toHaveAttribute(
+      "href",
+      "/settings/sessions",
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /Аккаунт:/ }));
     const logout = await screen.findByRole("button", { name: "Выйти" });
     const nav = screen.getByRole("navigation", { name: "Навигация" });
     const sidebar = nav.closest("aside");
@@ -138,6 +150,7 @@ describe("directory", () => {
       }),
     });
     renderApp("/people/u1", "en");
+    await userEvent.click(await screen.findByRole("button", { name: /Account:/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Server error. It has been logged.");
     expect(screen.getByRole("heading", { name: "Пётр" })).toBeInTheDocument();

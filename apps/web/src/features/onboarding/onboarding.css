@@ -1,0 +1,12 @@
+.mechanic-hint {
+  margin-block: var(--space-3);
+}
+.mechanic-hint p {
+  margin: var(--space-2) 0 0;
+}
+.onboarding-settings {
+  margin-block: var(--space-4);
+}
+.onboarding-settings h2 {
+  margin-block-end: var(--space-3);
+}

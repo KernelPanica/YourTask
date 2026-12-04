@@ -1,0 +1,72 @@
+import { Breadcrumbs } from "@yourworkspace/ui";
+import { PushPin, Kanban, LinkSimple, ListBullets, SquaresFour, TreeStructure, Wrench } from "@phosphor-icons/react";
+import { useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
+import type { Space } from "@yourtask/contracts";
+import { Badge } from "./ui";
+import { useI18n } from "../i18n";
+
+export type SpaceTab = "overview" | "boards" | "tickets" | "tree" | "milestones" | "links" | "settings";
+
+const TABS = [
+  { id: "overview", key: "spaceNav.overview", icon: SquaresFour },
+  { id: "boards", key: "spaceNav.boards", icon: Kanban },
+  { id: "tickets", key: "spaceNav.tickets", icon: ListBullets },
+  { id: "tree", key: "spaceNav.tree", icon: TreeStructure },
+  { id: "milestones", key: "spaceNav.milestones", icon: PushPin },
+  { id: "links", key: "spaceNav.links", icon: LinkSimple },
+  { id: "settings", key: "spaceNav.settings", icon: Wrench },
+] as const;
+
+export function SpaceWorkspaceNav({ space, activeTab }: { space: Space; activeTab: SpaceTab }) {
+  const { t } = useI18n();
+  const tabs = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const navigation = tabs.current;
+    const active = navigation?.querySelector('[aria-current="page"]');
+    if (!navigation || !active) return;
+    const revealActiveTab = () => {
+      const bounds = navigation.getBoundingClientRect();
+      const target = active.getBoundingClientRect();
+      if (target.left < bounds.left) navigation.scrollLeft += target.left - bounds.left;
+      if (target.right > bounds.right) navigation.scrollLeft += target.right - bounds.right;
+    };
+    revealActiveTab();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(revealActiveTab);
+    observer.observe(navigation);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [activeTab, space.id]);
+  const base = `/spaces/${encodeURIComponent(space.slug)}`;
+  const href = (tab: SpaceTab) => (tab === "overview" ? base : tab === "tree" ? `${base}/tree` : `${base}?tab=${tab}`);
+
+  return (
+    <section aria-label={t("spaceNav.label")} className="space-workspace">
+      <div className="space-workspace__heading">
+        <Breadcrumbs
+          className="space-workspace__crumbs" label={t("spaces.title")} trailingSeparator
+          items={[{id:"spaces",label:t("spaces.title"),href:"/"}]}
+          renderLink={item => <Link to={item.href}>{item.label}</Link>}
+        />
+        <div className="space-workspace__title">
+          <h1>{space.name}</h1>
+          {space.role ? <Badge>{t(`spaces.role.${space.role}`)}</Badge> : null}
+        </div>
+      </div>
+      <nav aria-label={t("spaceNav.label")} className="space-workspace__tabs" ref={tabs}>
+        {TABS.map(({ id, key, icon: Icon }) => (
+          <Link
+            aria-current={activeTab === id ? "page" : undefined}
+            className={`space-workspace__tab ${activeTab === id ? "is-active" : ""}`}
+            key={id}
+            to={href(id)}
+          >
+            <Icon aria-hidden="true" size={17} />
+            <span>{t(key)}</span>
+          </Link>
+        ))}
+      </nav>
+    </section>
+  );
+}

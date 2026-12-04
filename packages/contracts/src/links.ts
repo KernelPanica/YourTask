@@ -102,3 +102,17 @@ export interface WebLinkInput {
   /** Своя подпись вместо заголовка страницы (только для обычных ссылок). */
   title?: string;
 }
+
+/** Link pinned into a visible space or board's navigation. */
+export interface PinnedLink {
+  id: string;
+  title: string;
+  url: string;
+  position: number;
+  createdAt: string;
+}
+
+export interface PinnedLinkInput {
+  title: string;
+  url: string;
+}

@@ -1,14 +1,17 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { LOCALES, type CatalogProfile, type Locale, type Person } from "@yourtask/contracts";
-import { Eye, SignOut } from "@phosphor-icons/react";
-import { useGroups, useLens, useLogout, useMe, usePerson, useUpdatePerson } from "../../api/hooks";
+import { OnboardingSettings } from "../onboarding/MechanicHint";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useParams } from "react-router-dom";
+import { LOCALES, type CatalogProfile, type Locale, type Me, type Person } from "@yourtask/contracts";
+import { Eye } from "@phosphor-icons/react";
+import { useGroups, useLens, useMe, usePerson, useUpdateAnimations, useUpdatePerson } from "../../api/hooks";
+import { ThemeSwitcher } from "../../components/ThemeSwitcher";
 import { LanguageSwitcher } from "../../components/LanguageSwitcher";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "./shared";
+import { Notice, PageHeader, useErrorText, useIsSuperadmin } from "./shared";
+import "./person-profile.css";
 
 /**
  * Карточка человека (R-2.15, YT-03): профиль из каталога YourSpace только для показа
@@ -18,36 +21,89 @@ export function PersonPage() {
   const { t } = useI18n();
   const { id = "" } = useParams();
   const me = useMe();
-  const logout = useLogout();
-  const navigate = useNavigate();
-  const errorText = useErrorText();
   const person = usePerson(id);
+  const ownProfile = me.data?.user.id === id ? me.data : null;
+  const catalog = person.data ? <CatalogCard person={person.data} /> : null;
+  const workspace = person.data ? <PersonWorkspace key={person.data.id} person={person.data} /> : null;
+
   return (
-    <section className="page">
+    <section className="page person-profile">
       <PageHeader back="/people" title={person.data?.name ?? t("people.title")} />
-      {me.data?.user.id === id ? (
-        <div className="page-actions">
-          <LanguageSwitcher />
-          <Notice error={logout.isError ? errorText(logout.error) : null} onDismiss={() => logout.reset()} />
-          <Button
-            loading={logout.isPending}
-            onClick={() => logout.mutate(undefined, { onSuccess: () => navigate("/login", { replace: true }) })}
-            variant="ghost"
-          >
-            <SignOut aria-hidden="true" size={20} />
-            {t("shell.signOut")}
-          </Button>
-        </div>
-      ) : null}
       {person.isPending ? <Loading /> : null}
       {person.isError ? <ErrorState error={person.error} /> : null}
-      {person.data ? (
-        <div className="person-layout">
-          <CatalogCard person={person.data} />
-          <PersonForm key={person.data.id} person={person.data} />
+      {ownProfile || person.data ? (
+        <div className="profile-columns" data-own={Boolean(ownProfile)}>
+          {ownProfile ? (
+            <>
+              <div className="profile-column">
+                <Card className="profile-card profile-settings">
+                  <h2>{t("people.personalSettings")}</h2>
+                  <div className="profile-settings__row profile-settings__language">
+                    <span>{t("language.label")}</span>
+                    <LanguageSwitcher />
+                  </div>
+                  <div className="profile-settings__row">
+                    <ThemeSwitcher />
+                  </div>
+                  <AnimationSettings me={ownProfile} />
+                  <div className="profile-settings__row">
+                    <Link className="link-action" to="/settings/sessions">
+                      {t("shell.sessions")}
+                    </Link>
+                  </div>
+                  <div className="profile-settings__row">
+                    <OnboardingSettings />
+                  </div>
+                  <div className="profile-settings__row">
+                    <Link className="link-action" to="/integrations/ys-ai">
+                      {t("botTickets.title")}
+                    </Link>
+                  </div>
+                </Card>
+                {workspace}
+              </div>
+              {catalog}
+            </>
+          ) : (
+            <>
+              {catalog}
+              {workspace}
+            </>
+          )}
         </div>
       ) : null}
     </section>
+  );
+}
+
+function AnimationSettings({ me }: { me: Me }) {
+  const { t } = useI18n();
+  const id = useId();
+  const update = useUpdateAnimations();
+  const errorText = useErrorText();
+  const enabled = update.isPending ? update.variables : me.user.animationsEnabled !== false;
+
+  return (
+    <div className="profile-settings__row">
+      <label className="checkbox-inline profile-motion">
+        <input
+          aria-describedby={id}
+          checked={enabled}
+          disabled={update.isPending || Boolean(me.lens)}
+          onChange={(event) => update.mutate(event.currentTarget.checked)}
+          type="checkbox"
+        />
+        {t("people.animations")}
+      </label>
+      <p className="ui-field__hint" id={id}>
+        {t("people.animationsHint")}
+      </p>
+      {update.isError ? (
+        <p className="inline-error" role="alert">
+          {errorText(update.error)}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -71,7 +127,7 @@ function CatalogCard({ person }: { person: Person }) {
   const lens = useLens();
   const profile: CatalogProfile | null = person.catalog;
   return (
-    <Card className="person-card">
+    <Card className="person-card profile-card">
       <div className="person-card__head">
         <h2>{t("people.profile")}</h2>
         {person.deactivated ? <Badge variant="warning">{t("people.deactivated")}</Badge> : null}
@@ -88,7 +144,12 @@ function CatalogCard({ person }: { person: Person }) {
       {person.deactivated ? <p className="person-card__note">{t("people.deactivatedNote")}</p> : null}
       {!profile ? (
         <p className="ui-field__hint">
-          {t("people.noCatalog")} {isSuperadmin ? <Link to="/people/catalog-report">{t("catalog.report")}</Link> : null}
+          {t("people.noCatalog")}{" "}
+          {isSuperadmin ? (
+            <Link className="link-action" to="/people/catalog-report">
+              {t("catalog.report")}
+            </Link>
+          ) : null}
         </p>
       ) : (
         <>
@@ -99,7 +160,12 @@ function CatalogCard({ person }: { person: Person }) {
             <Field label={t("people.email")}>{person.email}</Field>
             <Field label={t("people.telegram")}>
               {profile.telegram ? (
-                <a href={`https://t.me/${profile.telegram.replace(/^@/, "")}`} rel="noreferrer" target="_blank">
+                <a
+                  className="link-row"
+                  href={`https://t.me/${profile.telegram.replace(/^@/, "")}`}
+                  rel="noreferrer"
+                  target="_blank"
+                >
                   {profile.telegram}
                 </a>
               ) : null}
@@ -135,7 +201,7 @@ function CatalogCard({ person }: { person: Person }) {
           </dl>
           <p className="ui-field__hint">{t("people.profileNote")}</p>
           <p className="person-card__links">
-            <a href={profile.profileUrl} rel="noreferrer" target="_blank">
+            <a className="link-action" href={profile.profileUrl} rel="noreferrer" target="_blank">
               {t("people.openProfile")}
             </a>
             <span className="ui-field__hint">
@@ -148,16 +214,58 @@ function CatalogCard({ person }: { person: Person }) {
   );
 }
 
-function PersonForm({ person }: { person: Person }) {
+function PersonWorkspace({ person }: { person: Person }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const me = useMe();
+  const canEdit = me.data?.user.role === "superadmin" && !me.data.lens;
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  return (
+    <Card className="profile-card profile-workspace">
+      <div className="person-card__head">
+        <h2>{t("people.inYourTask")}</h2>
+        {canEdit && !editing ? (
+          <Button
+            onClick={() => {
+              setSaved(false);
+              setEditing(true);
+            }}
+            variant="secondary"
+          >
+            {t("people.editWorkspace")}
+          </Button>
+        ) : null}
+      </div>
+      <Notice error={null} message={saved ? t("common.saved") : null} onDismiss={() => setSaved(false)} />
+      {canEdit && editing ? (
+        <PersonForm
+          onCancel={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            setSaved(true);
+          }}
+          person={person}
+        />
+      ) : (
+        <dl className="fields">
+          <Field label={t("people.locale")}>{t(`language.${person.locale}`)}</Field>
+          <Field label={t("people.wip")}>{person.wipLimit}</Field>
+          <Field label={t("people.teams")}>{person.teams.map((team) => team.name).join(", ") || null}</Field>
+          <Field label={t("people.guilds")}>{person.guilds.map((guild) => guild.name).join(", ") || null}</Field>
+        </dl>
+      )}
+    </Card>
+  );
+}
+
+function PersonForm({ person, onCancel, onSaved }: { person: Person; onCancel(): void; onSaved(): void }) {
+  const { t } = useI18n();
   const update = useUpdatePerson();
   const errorText = useErrorText();
   const guilds = useGroups("guilds");
   const teams = useGroups("feature-teams");
   const [form, setForm] = useState(() => toForm(person));
-  const [saved, setSaved] = useState(false);
-  useEffect(() => setForm(toForm(person)), [person]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -172,24 +280,15 @@ function PersonForm({ person }: { person: Person }) {
           teamIds: form.teamIds,
         },
       },
-      { onSuccess: () => setSaved(true) },
+      { onSuccess: onSaved },
     );
   }
 
   return (
-    <Card>
-      <h2>{t("people.inYourTask")}</h2>
-      <ReadOnlyNote />
-      <Notice
-        error={update.isError ? errorText(update.error) : null}
-        message={saved ? t("common.saved") : null}
-        onDismiss={() => {
-          update.reset();
-          setSaved(false);
-        }}
-      />
+    <>
+      <Notice error={update.isError ? errorText(update.error) : null} message={null} onDismiss={update.reset} />
       <form className="form-stack" onSubmit={submit}>
-        <fieldset className="form-stack" disabled={!isSuperadmin}>
+        <fieldset className="form-stack" disabled={update.isPending}>
           <Select
             label={t("people.locale")}
             onChange={(e) => setForm({ ...form, locale: e.target.value as Locale })}
@@ -224,15 +323,16 @@ function PersonForm({ person }: { person: Person }) {
             value={form.guildIds}
           />
         </fieldset>
-        {isSuperadmin ? (
-          <div className="page-actions">
-            <Button loading={update.isPending} type="submit">
-              {t("common.save")}
-            </Button>
-          </div>
-        ) : null}
+        <div className="page-actions">
+          <Button loading={update.isPending} type="submit">
+            {t("common.save")}
+          </Button>
+          <Button disabled={update.isPending} onClick={onCancel} variant="secondary">
+            {t("common.cancel")}
+          </Button>
+        </div>
       </form>
-    </Card>
+    </>
   );
 }
 

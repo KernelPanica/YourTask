@@ -1,0 +1,15 @@
+# Подключение отдельного хранилища и ключа к production.
+# docker compose -f compose.prod.yaml -f compose.backup.yaml up -d --build
+services:
+  yourtask:
+    environment:
+      YOURTASK_BACKUP_DESTINATION: /backup
+      YOURTASK_BACKUP_KEY_FILE: /run/yourtask-backup/key
+    volumes:
+      - type: bind
+        source: ${YOURTASK_BACKUP_HOST_DESTINATION:?Укажите путь к внешнему хранилищу}
+        target: /backup
+      - type: bind
+        source: ${YOURTASK_BACKUP_HOST_KEY_FILE:?Укажите путь к файлу ключа}
+        target: /run/yourtask-backup/key
+        read_only: true

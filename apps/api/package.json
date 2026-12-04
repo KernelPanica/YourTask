@@ -10,7 +10,8 @@
     "db:migrate": "tsx --conditions development scripts/migrate.ts",
     "db:seed": "tsx --conditions development scripts/migrate.ts --seed",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "import:taiga": "node --conditions development --import tsx src/import/cli.ts"
   },
   "dependencies": {
     "@fastify/static": "10.1.10",

@@ -1,0 +1,27 @@
+.space-create-card {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.space-create-card--trigger {
+  cursor: pointer;
+}
+
+.space-create-card--trigger:hover {
+  border-color: var(--color-primary-soft);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.space-create-card--choices {
+  flex-flow: row wrap;
+}
+
+.space-create-card--choices .ui-button {
+  min-height: 44px;
+}

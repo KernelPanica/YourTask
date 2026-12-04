@@ -36,6 +36,28 @@ const get = async <T>(user: Client, url: string) => {
 const bell = async (user: Client) =>
   (await get<{ items: AppNotification[]; unread: number }>(user, "/api/v1/notifications")).body;
 
+test("email preferences default to opt-out and changes apply only to the signed-in account", async () => {
+  const url = "/api/v1/me/notification-settings";
+  const initial = await get(anna, url);
+  expect(initial.body).toMatchObject({
+    email: { enabled: false, mode: "batched", timeZone: "UTC", available: false },
+  });
+  expect(
+    await send(anna, "PUT", url, { items: [], email: { enabled: true, mode: "morning", timeZone: "Europe/Moscow" } }),
+  ).toMatchObject({
+    status: 200,
+    body: { email: { enabled: true, mode: "morning", timeZone: "Europe/Moscow", available: false } },
+  });
+  expect((await send(anna, "PUT", url, { items: [] })).body).toMatchObject({
+    email: { enabled: true, mode: "morning", timeZone: "Europe/Moscow" },
+  });
+  expect((await get(admin, url)).body).toMatchObject({ email: { enabled: false } });
+  expect(
+    (await send(anna, "PUT", url, { items: [], email: { enabled: true, mode: "morning", timeZone: "No/SuchZone" } }))
+      .status,
+  ).toBe(400);
+});
+
 async function world() {
   const people = (await get<{ items: Person[] }>(admin, "/api/v1/people")).body.items;
   const person = (login: string) => people.find((item) => item.catalog?.username === login) as Person;
@@ -145,35 +167,156 @@ describe("events of R-2.27 reach the bell", () => {
 });
 
 describe("grouping, settings, queue", () => {
-  test("a bulk edit of 30 tickets gives one notification per recipient and kind", async () => {
+  test("clone copies fields and checklist, creates provenance, and replay never creates another copy", async () => {
+    const { create } = await world();
+    const source = await create("Clone source", {
+      description: "Original description",
+      checklist: [{ id: "line", text: "Review", done: false }],
+      priority: "high",
+    });
+    const input = { version: source.version, requestId: "clone-once" };
+    const result = await send<Ticket>(admin, "POST", `/api/v1/tickets/${source.key}/clone`, input);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ title: source.title, description: source.description, priority: "high" });
+    expect(result.body.key).not.toBe(source.key);
+    expect(result.body.checklist[0]).toMatchObject({ text: "Review", done: false });
+    expect(result.body.relations.links.some((link) => link.typeKey === "clones")).toBe(true);
+    const replay = await send<Ticket>(admin, "POST", `/api/v1/tickets/${source.key}/clone`, input);
+    expect(replay.status).toBe(200);
+    expect(replay.body.key).toBe(result.body.key);
+    const conflict = await send(admin, "POST", `/api/v1/tickets/${source.key}/clone`, { ...input, links: true });
+    expect(conflict.status).toBe(409);
+  });
+
+  test("clone with children copies the hierarchy once and rolls back on stale source", async () => {
+    const { create } = await world();
+    const source = await create("Clone family");
+    const child = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+      spaceId: source.spaceId,
+      typeId: source.typeId,
+      title: "Child",
+      parentKey: source.key,
+    });
+    expect(child.status).toBe(201);
+    const fresh = (await get<Ticket>(admin, `/api/v1/tickets/${source.key}`)).body;
+    const result = await send<Ticket>(admin, "POST", `/api/v1/tickets/${source.key}/clone`, {
+      version: fresh.version,
+      requestId: "clone-family",
+      children: true,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.relations.children).toHaveLength(1);
+    const clonedChild = result.body.relations.children[0];
+    expect(clonedChild?.available).toBe(true);
+    if (clonedChild?.available) expect(clonedChild.key).not.toBe(child.body.key);
+    const refused = await send(admin, "POST", `/api/v1/tickets/${source.key}/clone`, {
+      version: -1,
+      requestId: "stale-family",
+      children: true,
+    });
+    expect(refused.status).toBe(400);
+  });
+
+  test("bulk requires the bulk right even for one ticket", async () => {
+    const { create } = await world();
+    const ticket = await create("Only individual edits");
+    const denied = await send(anna, "POST", "/api/v1/tickets/bulk", {
+      keys: [ticket.key],
+      priority: "high",
+    });
+    expect(denied.status).toBe(403);
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).body.priority).toBe(ticket.priority);
+  });
+
+  test("stale versions reject the complete bulk selection before any ticket changes", async () => {
+    const { create } = await world();
+    const first = await create("First optimistic edit");
+    const second = await create("Second optimistic edit");
+    await send(admin, "PATCH", `/api/v1/tickets/${second.key}`, { version: second.version, title: "Changed" });
+    const refused = await send(admin, "POST", "/api/v1/tickets/bulk", {
+      keys: [first.key, second.key],
+      versions: { [first.key]: first.version, [second.key]: second.version },
+      priority: "high",
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("version_conflict");
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${first.key}`)).body.priority).toBe(first.priority);
+    const missing = await send(admin, "POST", "/api/v1/tickets/bulk", {
+      keys: [first.key, second.key],
+      versions: { [first.key]: first.version },
+      priority: "high",
+    });
+    expect(missing.status).toBe(400);
+  });
+
+  test("bulk custom fields use individual validation and roll back earlier edits", async () => {
+    const { create, frogs } = await world();
+    const first = await create("First team");
+    const second = await create("Second team");
+    const edited = await send<{ items: Ticket[] }>(admin, "POST", "/api/v1/tickets/bulk", {
+      keys: [first.key, second.key],
+      values: { team: frogs.id },
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body.items.every((ticket) => ticket.values.team === frogs.id)).toBe(true);
+    const denied = await send(admin, "POST", "/api/v1/tickets/bulk", {
+      keys: [first.key, second.key],
+      values: { team: "does-not-exist" },
+      priority: "high",
+    });
+    expect(denied.status).toBe(400);
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${first.key}`)).body.priority).toBe(first.priority);
+  });
+
+  test("a bulk edit of 30 tickets gives one notification per recipient with both kinds", async () => {
     const { person, frogs, create } = await world();
+    const ben = (await signIn(app, { login: "ben" })).user;
+    expect(
+      (
+        await send(ben, "PUT", "/api/v1/me/notification-settings", {
+          items: [{ kind: "status_changed", enabled: false }],
+        })
+      ).status,
+    ).toBe(200);
     const keys: string[] = [];
     for (let index = 1; index <= 30; index += 1) {
       keys.push(
-        (await create(`Задача ${index}`, { values: { team: frogs.id }, people: { watcherIds: [person("anna").id] } }))
-          .key,
+        (
+          await create(`Задача ${index}`, {
+            values: { team: frogs.id },
+            people: { watcherIds: [person("anna").id, person("ben").id] },
+          })
+        ).key,
       );
     }
     const bulk = await send<{ items: Ticket[] }>(admin, "POST", "/api/v1/tickets/bulk", {
       keys,
       status: "To Do",
-      assigneeIds: [person("anna").id],
+      assigneeIds: [person("anna").id, person("ben").id],
     });
     expect(bulk.status, JSON.stringify(bulk.body)).toBe(200);
     expect(bulk.body.items).toHaveLength(30);
     const items = (await bell(anna)).items;
-    expect(items.map((item) => item.kind).sort()).toEqual(["assigned", "status_changed"]);
-    for (const item of items) {
-      expect(item.batch).toBe(true);
-      expect(item.tickets).toHaveLength(30);
-    }
-    // Тестовый адаптер очереди получил ровно те же сообщения, что колокольчик.
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ batch: true, batchId: expect.any(String) });
+    expect(items[0]?.tickets).toHaveLength(30);
+    expect(items[0]?.entries.filter((entry) => entry.kind === "assigned")).toHaveLength(30);
+    expect(items[0]?.entries.filter((entry) => entry.kind === "status_changed")).toHaveLength(30);
     const queued = (app.notificationsTest?.received ?? []).filter((message) => message.userId === person("anna").id);
-    expect(queued.map((message) => message.kind).sort()).toEqual(["assigned", "status_changed"]);
-    expect(queued.every((message) => message.entries.length === 30 && message.batch)).toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.entries).toHaveLength(60);
+    expect(queued[0]?.batchId).toBe(items[0]?.batchId);
+    const secondary = (await bell(ben)).items;
+    expect(secondary).toHaveLength(1);
+    expect(secondary[0]?.batchId).toBe(items[0]?.batchId);
+    expect(secondary[0]?.entries.map((entry) => entry.kind)).toEqual(Array(30).fill("assigned"));
     // Повтор того же запроса ничего не меняет и никому не пишет.
-    await send(admin, "POST", "/api/v1/tickets/bulk", { keys, status: "To Do", assigneeIds: [person("anna").id] });
-    expect((await bell(anna)).items).toHaveLength(2);
+    await send(admin, "POST", "/api/v1/tickets/bulk", {
+      keys,
+      status: "To Do",
+      assigneeIds: [person("anna").id, person("ben").id],
+    });
+    expect((await bell(anna)).items).toHaveLength(1);
   });
 
   test("a bulk edit is all or nothing: one blocked ticket rolls back the rest and nobody is notified", async () => {

@@ -1,10 +1,11 @@
 import type { ServerResponse } from "node:http";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { BOARD_SORTS, CARD_DENSITIES, DETAIL_LEVELS } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { problemResponses } from "../errors.js";
 import { requireAuth } from "../auth/sessions.js";
 import { changeBus } from "../events.js";
+import { wipRoutes } from "../wip/routes.js";
 import { boardService } from "./service.js";
 
 const loose = { type: "object", additionalProperties: true } as const;
@@ -40,7 +41,12 @@ const options = {
 } as const;
 
 /** Доски (R-2.18, R-2.19; docs/adr/0022) и поток живых изменений. */
-export const boardRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (app, { db, keyPrefix }) => {
+export const boardRoutes: FastifyPluginAsync<{
+  db: Database;
+  keyPrefix: string;
+  streamSessionActive: (request: FastifyRequest) => boolean;
+}> = async (app, { db, keyPrefix, streamSessionActive }) => {
+  await app.register(wipRoutes, { db });
   const service = boardService(db, keyPrefix);
   const tags = ["boards"];
   // Открытые потоки закрываем сами, иначе остановка сервера ждёт их вечно.
@@ -198,12 +204,14 @@ export const boardRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }
           properties: {
             detail: { type: "integer", enum: DETAIL_LEVELS },
             collapsed: { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
+            expanded: { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
             hiddenLevels: { type: "array", maxItems: 10, items: { type: "integer", minimum: 1, maximum: 10 } },
             density: { type: "string", enum: CARD_DENSITIES },
             chipsOff: { type: "array", maxItems: 500, items: { type: "string", maxLength: 200 } },
             lanes: { anyOf: [{ type: "null" }, { type: "string", pattern: LANE_PATTERN }] },
             lanesCollapsed: { type: "array", maxItems: 500, items: { type: "string", maxLength: 200 } },
             tqlOn: { type: "array", maxItems: 50, items: { type: "string", maxLength: 64 } },
+            bugsSeparate: { type: "boolean" },
           },
         },
         response: { 200: loose, ...problemResponses },
@@ -230,6 +238,7 @@ export const boardRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }
             key: { type: "string", maxLength: 64 },
             version: { type: "integer" },
             zoneId: { type: "string", maxLength: 64 },
+            wipOverride: {type:"object",additionalProperties:false,required:["reason"],properties:{reason:{type:"string",minLength:1,maxLength:2000,pattern:"\\S"}}},
             statusId: { type: "string", maxLength: 64 },
             outcome: { type: "string", maxLength: 64 },
             order: { type: "array", maxItems: 1000, items: { type: "string", maxLength: 64 } },
@@ -272,7 +281,7 @@ export const boardRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }
     {
       schema: {
         tags,
-        summary: "Create a ticket from the board: team, stream and «assignee = me()» are taken from the filter",
+        summary: "Create a ticket atomically on this board, applying filter defaults and rejecting incompatible values",
         params: idParams,
         body: {
           type: "object",
@@ -281,6 +290,11 @@ export const boardRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }
           properties: {
             typeId: { type: "string", maxLength: 64 },
             title: { type: "string", minLength: 1, maxLength: 500 },
+            templateId: { type: "string", maxLength: 64 },
+            parentKey: { type: "string", minLength: 1, maxLength: 64 },
+            zoneId: { type: "string", maxLength: 64 },
+            statusId: { type: "string", maxLength: 64 },
+            outcome: { type: "string", maxLength: 64 },
             spaceId: { type: "string", maxLength: 64 },
           },
         },
@@ -311,16 +325,25 @@ export const boardRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }
         "cache-control": "no-cache, no-transform",
         connection: "keep-alive",
         "x-accel-buffering": "no",
+        "x-content-type-options": "nosniff",
       });
       raw.write("retry: 3000\n\n");
       const bus = changeBus(db);
-      const onChange = () => raw.write("event: tickets\ndata: {}\n\n");
+      const send = (chunk: string) => {
+        if (raw.writableEnded) return;
+        if (!streamSessionActive(request)) {
+          raw.end();
+          return;
+        }
+        raw.write(chunk);
+      };
+      const onChange = () => send("event: tickets\ndata: {}\n\n");
       // Колокольчик: сигнал только своему получателю, тоже без содержимого (R-2.27).
       const onNotify = (event: { userId: string }) => {
-        if (event.userId === auth.realUser.id) raw.write("event: notifications\ndata: {}\n\n");
+        if (event.userId === auth.realUser.id) send("event: notifications\ndata: {}\n\n");
       };
       bus.on("notifications", onNotify);
-      const ping = setInterval(() => raw.write(": ping\n\n"), 25_000);
+      const ping = setInterval(() => send(": ping\n\n"), 25_000);
       bus.on("tickets", onChange);
       streams.add(raw);
       const stop = () => {

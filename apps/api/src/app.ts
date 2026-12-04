@@ -1,3 +1,5 @@
+import { sourceLinkRoutes } from "./tickets/source-links.js";
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,23 +23,49 @@ import {
   type YourWiki,
 } from "./integrations/yourwiki.js";
 import { linkRoutes } from "./tickets/links.js";
+import { yourDashRoutes } from "./integrations/yourdash-routes.js";
+import { yourSpaceProfileOrgRoutes } from "./integrations/yourspace-profile-org.js";
+import {
+  BOT_TICKET_BROWSER_PLANS,
+  BOT_TICKET_CONTEXT,
+  BOT_TICKET_CREDENTIALS,
+  BOT_TICKET_OPERATIONS,
+  BOT_TICKET_PLANS,
+  botTicketEditRoutes,
+} from "./integrations/bot-ticket-edits.js";
+import {
+  BOT_NOTIFICATION_CREDENTIALS,
+  BOT_NOTIFICATION_FEED,
+  botNotificationRoutes,
+} from "./integrations/bot-notifications.js";
 import { attachmentRoutes } from "./attachments/routes.js";
 import { createTrash, trashRoutes } from "./tickets/trash.js";
+import { sharedWorkRoutes } from "./tickets/shared-work.js";
+import { tagRoutes } from "./tags/routes.js";
 import { tqlRoutes } from "./tickets/tql.js";
 import { notificationRoutes } from "./notifications/routes.js";
+import { createEmailWorker, type EmailTransport } from "./notifications/email.js";
+import { createSendmailTransport } from "./notifications/email-transport.js";
 import { notifier, TestChannel, type NotifyEvent } from "./notifications/service.js";
 import { boardRoutes } from "./boards/routes.js";
+import { boardTemplateRoutes } from "./boards/templates.js";
+import { processHintRoutes } from "./process-hints.js";
+import { milestoneRoutes } from "./milestones.js";
+import { pinnedLinkRoutes } from "./pinned-links.js";
+import { spaceTemplateRoutes } from "./spaces/templates.js";
 import { ticketsChanged } from "./events.js";
 import { productRoutes } from "./products.js";
 import { historyService } from "./tickets/history.js";
 import { numberingService } from "./tickets/numbering.js";
 import { treeStore } from "./tickets/tree.js";
-import { readCookie, SESSION_COOKIE, SessionStore } from "./auth/sessions.js";
+import { readCookie, sessionCookieName, SessionStore } from "./auth/sessions.js";
 import { spaceRoutes } from "./spaces/routes.js";
+import { dataVolumes, monitorRoutes, monitorWebhook } from "./ops/monitor.js";
+import { spaceExportRoutes } from "./ops/space-export.js";
 import { dimensionRoutes } from "./directory/dimensions.js";
 import { FEATURE_TEAMS, groupRoutes, GUILDS } from "./directory/groups.js";
 import { peopleRoutes } from "./directory/people.js";
-import { YourSpaceCatalog, type Catalog } from "./catalog/catalog.js";
+import { DisabledCatalog, YourSpaceCatalog, type Catalog } from "./catalog/catalog.js";
 import { DevCatalog } from "./catalog/dev-catalog.js";
 import { catalogRoutes } from "./catalog/routes.js";
 import { CatalogSync } from "./catalog/sync.js";
@@ -46,7 +74,10 @@ import { scaleRoutes } from "./ticket-types/scales.js";
 import { typeRoutes } from "./ticket-types/types.js";
 import { schemeRoutes } from "./ticket-types/schemes.js";
 import { ticketRoutes } from "./tickets/routes.js";
+import { reworkRoutes } from "./tickets/rework.js";
 import { historyRoutes } from "./tickets/comments.js";
+import { backupService } from "./backup/service.js";
+import { backupRoutes } from "./backup/routes.js";
 import { seedTestData } from "./testing/seed.js";
 
 export const VERSION = "0.1.0";
@@ -61,6 +92,8 @@ export interface CreateAppOptions {
   catalog?: Catalog;
   /** Подмена запроса списка сайтов к YourSpace (для тестов переключателя). */
   productsFetch?: (url: string) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
+  /** Подмена доставки почты в тестах. Требует настроенного отправителя. */
+  notificationEmailTransport?: EmailTransport;
 }
 
 declare module "fastify" {
@@ -77,6 +110,19 @@ declare module "fastify" {
     notificationsTest: TestChannel | null;
   }
 }
+
+const APP_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "frame-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join("; ");
 
 export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
@@ -123,7 +169,18 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   registerErrorHandling(app);
   app.addHook("onSend", async (request, reply) => {
     reply.header("x-request-id", request.id);
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Referrer-Policy", "no-referrer");
+    reply.header("X-Frame-Options", "DENY");
     if (request.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
+    if (
+      !request.url.startsWith("/dev/") &&
+      !request.url.startsWith("/api/") &&
+      String(reply.getHeader("Content-Type") ?? "").startsWith("text/html") &&
+      !reply.getHeader("Content-Security-Policy")
+    ) {
+      reply.header("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY);
+    }
   });
 
   await app.register(fastifySwagger, {
@@ -151,16 +208,44 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
         { name: "fields", description: "Ticket fields" },
         { name: "estimates", description: "Estimate scales, converter and rollup in a chosen scale" },
         { name: "catalog", description: "YourSpace people catalog: matching report and export for profiles" },
+        { name: "integrations", description: "Server-to-server routes with delegated user access" },
         { name: "admin", description: "Administration" },
         { name: "system", description: "Service endpoints" },
       ],
       components: {
         securitySchemes: {
-          session: { type: "apiKey", in: "cookie", name: SESSION_COOKIE },
+          session: { type: "apiKey", in: "cookie", name: sessionCookieName(config.secureCookies) },
           catalogExport: {
             type: "http",
             scheme: "bearer",
             description: "YOURTASK_CATALOG_EXPORT_TOKEN, for YourSpace reading guilds and teams",
+          },
+          yourDashDelegation: {
+            type: "http",
+            scheme: "bearer",
+            bearerFormat: "Ed25519 JWT",
+            description: "Short-lived YourDash assertion for the real viewer, scoped to people:read",
+          },
+          yourSpaceProfileDelegation: {
+            type: "http",
+            scheme: "bearer",
+            bearerFormat: "Ed25519 JWT",
+            description: "Short-lived YourSpace assertion bound to the real viewer and target profile",
+          },
+          botNotificationCredential: {
+            type: "http",
+            scheme: "bearer",
+            description: "Personal YourTask credential bound to a YourSpace account, scoped to notifications:read",
+          },
+          botTicketPreview: {
+            type: "http",
+            scheme: "bearer",
+            description: "Personal YS-AI Telegram ticket preview credential",
+          },
+          botTicketExecution: {
+            type: "http",
+            scheme: "bearer",
+            description: "Single-plan execution grant activated by browser confirmation",
           },
         },
       },
@@ -168,16 +253,29 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     },
     refResolver: { buildLocalReference: (json, _baseUri, _fragment, index) => (json.$id as string) ?? `def-${index}` },
   });
-  await app.register(fastifySwaggerUi, { routePrefix: "/api/docs" });
+  await app.register(fastifySwaggerUi, { routePrefix: "/api/docs", staticCSP: true });
   app.get("/api/openapi.json", { schema: { hide: true } }, async () => app.swagger());
 
-  const sessions = new SessionStore(orm, config.secretKey, config.sessionTtlHours);
+  const sessions = new SessionStore(orm, config.secretKey, config.sessionTtlHours, config.sessionIdleMinutes);
   app.decorateRequest("auth", null);
+  const configuredSessionCookie = sessionCookieName(config.secureCookies);
   app.addHook("onRequest", async (request) => {
-    if (request.url.startsWith("/api/")) request.auth = sessions.resolve(readCookie(request, SESSION_COOKIE));
+    if (!request.url.startsWith("/api/")) return;
+    const path = request.url.split("?")[0];
+    if (
+      path === BOT_NOTIFICATION_FEED ||
+      path === BOT_TICKET_PLANS ||
+      path?.startsWith(`${BOT_TICKET_PLANS}/`) ||
+      path?.startsWith(`${BOT_TICKET_OPERATIONS}/`) ||
+      path?.startsWith(`${BOT_TICKET_CONTEXT}/`)
+    )
+      return;
+    const isBackgroundRead =
+      request.method === "GET" && (path === "/api/v1/events" || path === "/api/v1/notifications");
+    request.auth = sessions.resolve(readCookie(request, configuredSessionCookie), !isBackgroundRead);
   });
   // Пакет уведомлений на запрос (R-2.27, docs/adr/0024): события копятся до ответа; удачный ответ — одно
-  // сообщение на получателя и вид, ошибка — ничего (транзакция откатилась, и рассказывать не о чем).
+  // сообщение на получателя в массовой операции, ошибка — ничего (транзакция откатилась, и рассказывать не о чем).
   const notifications = notifier(db);
   app.addHook("onRequest", (request, _reply, done) => {
     if (!request.url.startsWith("/api/") || request.method === "GET") return done();
@@ -194,8 +292,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   // Любое удачное изменение через API — сигнал «тикеты поменялись» для живых досок (docs/adr/0022).
   app.addHook("onResponse", async (request, reply) => {
     if (request.method === "GET" || request.method === "HEAD" || reply.statusCode >= 400) return;
+    if (request.routeOptions.url === "/api/v1/tickets/parent-suggestions") return;
     const path = request.url.split("?")[0] ?? "";
-    if (!path.startsWith("/api/v1/") || path.startsWith("/api/v1/auth") || path.endsWith("/prefs")) return;
+    if (
+      !path.startsWith("/api/v1/") ||
+      path.startsWith("/api/v1/auth") ||
+      path.endsWith("/prefs") ||
+      path === BOT_NOTIFICATION_CREDENTIALS ||
+      path === BOT_TICKET_CREDENTIALS ||
+      path.startsWith(`${BOT_TICKET_BROWSER_PLANS}/`) ||
+      path === BOT_TICKET_PLANS ||
+      path.startsWith(`${BOT_TICKET_PLANS}/`) ||
+      path.startsWith(`${BOT_TICKET_OPERATIONS}/`)
+    )
+      return;
     ticketsChanged(db, request.auth?.user.id ?? null);
   });
 
@@ -206,17 +316,38 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       devCatalog = new DevCatalog(db);
       provider = new DevYourSpace(devCatalog);
     } else {
-      provider = new OidcYourSpace(config.yourspace);
+      provider = new OidcYourSpace(config.yourspace, fetch, config.authProvider === "external");
     }
   }
   if (provider instanceof DevYourSpace) {
     devCatalog = provider.catalog;
     await app.register(devYourSpaceRoutes, { provider });
   }
+  // Pin the issuer for legacy YourSpace subjects before any directory writes.
+  // Changing providers must not silently transfer existing accounts or rights.
+  if (config.authProvider === "yourspace" && config.yourspace.mode === "oidc") {
+    const issuer = config.yourspace.issuer;
+    db.transaction(() => {
+      const previous = db.prepare("SELECT value FROM catalog_state WHERE key = 'identity_issuer'").get() as
+        | { value: string }
+        | undefined;
+      if (previous && previous.value !== issuer)
+        throw new Error("YourSpace issuer changed; explicit identity migration required");
+      db.prepare("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('identity_issuer', ?)").run(issuer);
+      db.prepare(
+        `INSERT OR IGNORE INTO identity_bindings (issuer, subject, user_id)
+        SELECT ?, yourspace_subject, id FROM users WHERE yourspace_subject IS NOT NULL`,
+      ).run(issuer);
+    })();
+  }
   const catalog =
     options.catalog ??
     devCatalog ??
-    (config.yourspace.mode === "oidc" ? new YourSpaceCatalog(config.yourspace) : new DevCatalog(db));
+    (config.authProvider === "external"
+      ? new DisabledCatalog()
+      : config.yourspace.mode === "oidc"
+        ? new YourSpaceCatalog(config.yourspace)
+        : new DevCatalog(db));
 
   const catalogSync = new CatalogSync({
     db,
@@ -228,9 +359,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.decorate("catalogSync", catalogSync);
   app.decorate("db", db);
   // Первая синхронизация до приёма запросов; недоступный YourSpace не мешает запуску (ошибка — в лог и в отчёт).
-  await catalogSync.sync().catch(() => undefined);
+  if (config.authProvider === "yourspace") await catalogSync.sync().catch(() => undefined);
   if (catalog instanceof DevCatalog) catalog.onChange(() => void catalogSync.sync().catch(() => undefined));
-  app.addHook("onReady", async () => catalogSync.start(config.catalogPollSeconds));
+  app.addHook("onReady", async () => {
+    if (config.authProvider === "yourspace") catalogSync.start(config.catalogPollSeconds);
+  });
   beforeClose.push(() => catalogSync.stop());
 
   app.get(
@@ -285,10 +418,49 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   );
 
   await app.register(authRoutes, { db, config, orm, provider, sessions, catalog: catalogSync });
+  const backups = backupService(db, config.backup, config.databasePath, config.attachmentsPath);
+  await app.register(backupRoutes, { service: backups });
+  app.addHook("onReady", async () => backups.start());
+  beforeClose.push(() => backups.stop());
   await app.register(accessRoutes, { db, sessions });
+  // Root hooks also observe API handlers registered as sibling plugins.
+  const webhook = monitorWebhook(process.env.YOURTASK_OPS_WEBHOOK);
+  await monitorRoutes(app, {
+    db,
+    paths: {
+      ...dataVolumes(config.databasePath, config.attachmentsPath),
+      ...(config.backup.destination ? { backup: config.backup.destination, staging: tmpdir() } : {}),
+    },
+    enabled: config.profile === "production",
+    ...(webhook ? { webhook } : {}),
+    backupStale: () => {
+      const settings = backups.state();
+      return (
+        settings.enabled &&
+        (!settings.configured ||
+          Boolean(settings.lastError) ||
+          (settings.lastSuccessAt ? Date.now() - Date.parse(settings.lastSuccessAt) : process.uptime() * 1000) >
+            26 * 3_600_000)
+      );
+    },
+  });
   await app.register(spaceRoutes, { db });
+  await app.register(spaceExportRoutes, {
+    db,
+    keyPrefix: config.ticketKeyPrefix,
+    attachmentsPath: config.attachmentsPath,
+  });
+  await app.register(spaceTemplateRoutes, { db });
   await app.register(peopleRoutes, { db, catalog: catalogSync });
   await app.register(catalogRoutes, { db, sync: catalogSync, exportToken: config.catalogExportToken });
+  await app.register(yourDashRoutes, {
+    db,
+    publicKey: config.yourDashDelegationPublicKey,
+    keyPrefix: config.ticketKeyPrefix,
+  });
+  await app.register(yourSpaceProfileOrgRoutes, { db, publicKey: config.yourSpaceDelegationPublicKey });
+  await app.register(botNotificationRoutes, { db, orm, secretKey: config.secretKey });
+  await app.register(botTicketEditRoutes, { db, orm, secretKey: config.secretKey, keyPrefix: config.ticketKeyPrefix });
   await app.register(groupRoutes(GUILDS), { db });
   await app.register(groupRoutes(FEATURE_TEAMS), { db });
   await app.register(dimensionRoutes, { db });
@@ -297,13 +469,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(typeRoutes, { db });
   await app.register(schemeRoutes, { db });
   await app.register(ticketRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(sourceLinkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(reworkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(sharedWorkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(tagRoutes, { db });
   await app.register(historyRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   // YourWiki (YT-12, docs/adr/0018): заглушка в разработке, API по контракту WK-02 в бою.
   const wiki: YourWiki | null =
     config.yourwiki.mode === "dev"
       ? new DevYourWiki(db, `${config.publicUrl}${DEV_YOURWIKI_PATH}`)
       : config.yourwiki.mode === "api"
-        ? new YourWikiApi(config.yourwiki.url)
+        ? new YourWikiApi(config.yourwiki.url, 3000, {
+            apiUrl: config.yourwiki.apiUrl ?? config.yourwiki.url,
+            accessToken: (token) => {
+              if (!(provider instanceof OidcYourSpace)) throw new Error("Wiki delegation requires OIDC");
+              return provider.wikiAccessToken(token);
+            },
+          })
         : null;
   if (wiki instanceof DevYourWiki) {
     const dev = provider instanceof DevYourSpace ? provider : null;
@@ -321,9 +503,36 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const testChannel = config.profile === "production" ? null : new TestChannel();
   if (testChannel) notifier(db).register(testChannel);
   app.decorate("notificationsTest", testChannel);
-  await app.register(notificationRoutes, { db, testChannel, retryMs: 60_000 });
+  const { sendmailPath, from, batchMinutes } = config.notificationEmail;
+  if (sendmailPath) {
+    const worker = createEmailWorker(db, {
+      transport: options.notificationEmailTransport ?? createSendmailTransport(sendmailPath),
+      publicUrl: config.publicUrl,
+      from,
+      batchMs: batchMinutes * 60_000,
+    });
+    notifier(db).enableEmailQueue();
+    const timer = setInterval(() => {
+      void worker.run().catch(() => app.log.error("Notification email worker failed"));
+    }, 60_000);
+    timer.unref();
+    beforeClose.push(async () => {
+      clearInterval(timer);
+      await worker.close().catch(() => app.log.error("Notification email worker failed while stopping"));
+    });
+  }
+  await app.register(notificationRoutes, { db, testChannel, retryMs: 60_000, emailAvailable: Boolean(sendmailPath) });
   // Доски и зоны, живые изменения (YT-16, docs/adr/0022).
-  await app.register(boardRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(boardRoutes, {
+    db,
+    keyPrefix: config.ticketKeyPrefix,
+    streamSessionActive: (request) =>
+      sessions.resolve(readCookie(request, configuredSessionCookie), false)?.session.id === request.auth?.session.id,
+  });
+  await app.register(boardTemplateRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(processHintRoutes, { db });
+  await app.register(milestoneRoutes, { db });
+  await app.register(pinnedLinkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   // Переключатель сайтов YourSpace (docs/site-switcher.md в YourSpace).
   await app.register(productRoutes, {
     yourspaceUrl: config.yourspaceUrl,

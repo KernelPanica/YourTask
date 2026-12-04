@@ -69,6 +69,18 @@ export const TYPE_ICONS = [
   "calendar",
   "question",
   "cube",
+  "arrows-clockwise",
+  "files",
+  "clipboard-text",
+  "magnifying-glass",
+  "shield-check",
+  "chat-circle-text",
+  "git-branch",
+  "test-tube",
+  "chart-line-up",
+  "gear-six",
+  "clock",
+  "warning-circle",
 ] as const;
 export type TypeIcon = (typeof TYPE_ICONS)[number];
 
@@ -136,6 +148,8 @@ export interface TicketType {
   name: string;
   color: string;
   icon: TypeIcon;
+  /** null selects automatic foreground contrast against the background. */
+  iconColor: string | null;
   /** Поля в порядке показа в карточке. */
   fieldIds: string[];
   rollups: RollupSettings;
@@ -155,6 +169,8 @@ export interface TicketTypeInput {
   key?: string;
   color: string;
   icon: TypeIcon;
+  /** Omit on create or pass null to restore automatic foreground contrast. */
+  iconColor?: string | null;
   fieldIds?: string[];
   rollups?: Partial<RollupSettings>;
   allowedParentTypeIds?: string[];

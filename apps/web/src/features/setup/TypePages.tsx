@@ -1,14 +1,7 @@
-import { ArrowDown, ArrowUp } from "@phosphor-icons/react";
+import { ArrowDown, ArrowUp, CaretDown, Plus } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import {
-  PROGRESS_SOURCES,
-  TYPE_ICONS,
-  type ProgressSource,
-  type RollupSettings,
-  type TicketType,
-  type TypeIcon,
-} from "@yourtask/contracts";
+import { PROGRESS_SOURCES, type ProgressSource, type RollupSettings, type TicketType } from "@yourtask/contracts";
 import {
   useCreateTemplate,
   useCreateTicketType,
@@ -19,11 +12,13 @@ import {
   useUpdateTicketType,
 } from "../../api/hooks";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
-import { Badge, Button, Card, Input, Select } from "../../components/ui";
+import { Badge, Button, Card, Dialog, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, PageHeader, QuickCreate, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
 import { lines, Textarea, TypeMark } from "./shared";
+import { TypeIconEditor } from "./TypeIconEditor";
+import "./type-list.css";
 
 const NEW_TYPE_COLOR = "#0C5CAB";
 
@@ -31,51 +26,116 @@ const NEW_TYPE_COLOR = "#0C5CAB";
 export function TypesPage() {
   const { t } = useI18n();
   const types = useTicketTypes();
-  const create = useCreateTicketType();
-  const navigate = useNavigate();
-  const errorText = useErrorText();
+  const isSuperadmin = useIsSuperadmin();
+  const [creating, setCreating] = useState(false);
   return (
     <section className="page">
       <PageHeader description={t("types.description")} title={t("types.title")} />
       <ReadOnlyNote />
-      <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-      <QuickCreate
-        label={t("common.name")}
-        onCreate={(name, reset) =>
-          create.mutate(
-            { name, color: NEW_TYPE_COLOR, icon: "flag" },
-            {
-              onSuccess: (type) => {
-                reset();
-                navigate(`/types/${type.id}`);
-              },
-            },
-          )
-        }
-        pending={create.isPending}
-        submitLabel={t("types.add")}
-      />
+      {isSuperadmin ? (
+        <div className="page-actions">
+          <Button aria-haspopup="dialog" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" size={18} />
+            {t("types.add")}
+          </Button>
+        </div>
+      ) : null}
+      {isSuperadmin && creating ? <CreateTypeDialog onClose={() => setCreating(false)} /> : null}
       {types.isPending ? <Loading /> : null}
       {types.isError ? <ErrorState error={types.error} onRetry={() => void types.refetch()} /> : null}
       {types.data ? (
-        <ul className="space-grid">
+        <ul className="ticket-types-list">
           {types.data.items.map((type) => (
             <li key={type.id}>
-              <Link className="ui-card space-card type-card" to={`/types/${type.id}`}>
-                <span className="type-card__title">
-                  <TypeMark color={type.color} icon={type.icon} />
-                  <strong>{type.name}</strong>
-                </span>
-                <span className="data-table__sub">
-                  {type.key} · {t("types.templates")}: {type.templates.map((item) => item.name).join(", ") || "—"}
-                </span>
-                {type.system ? <Badge>{t("types.system")}</Badge> : null}
-              </Link>
+              <TypeDisclosure type={type} />
             </li>
           ))}
         </ul>
       ) : null}
     </section>
+  );
+}
+
+function TypeDisclosure({ type }: { type: TicketType }) {
+  const { t } = useI18n();
+  const [opened, setOpened] = useState(false);
+  return (
+    <details
+      className="ticket-type-disclosure"
+      onToggle={(event) => {
+        if (event.currentTarget.open) setOpened(true);
+      }}
+    >
+      <summary>
+        <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} />
+        <span className="ticket-type-disclosure__heading">
+          <strong>{type.name}</strong>
+          <span className="data-table__sub">
+            {type.key} · {t("types.templates")}: {type.templates.map((item) => item.name).join(", ") || "—"}
+          </span>
+        </span>
+        {type.system ? <Badge>{t("types.system")}</Badge> : null}
+        <CaretDown aria-hidden="true" className="ticket-type-disclosure__caret" size={16} />
+      </summary>
+      {opened ? (
+        <div className="ticket-type-disclosure__body">
+          <TypeDetails type={type} />
+        </div>
+      ) : null}
+    </details>
+  );
+}
+
+function CreateTypeDialog({ onClose }: { onClose(): void }) {
+  const { t } = useI18n();
+  const create = useCreateTicketType();
+  const navigate = useNavigate();
+  const errorText = useErrorText();
+  const [name, setName] = useState("");
+  const [appearance, setAppearance] = useState<Pick<TicketType, "icon" | "color" | "iconColor">>({
+    color: NEW_TYPE_COLOR,
+    icon: "flag",
+    iconColor: null,
+  });
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = name.trim();
+    if (!title || create.isPending) return;
+    create.mutate({ name: title, ...appearance }, { onSuccess: (type) => navigate(`/types/${type.id}`) });
+  }
+
+  return (
+    <Dialog
+      className="type-create-dialog"
+      onClose={() => {
+        if (!create.isPending) onClose();
+      }}
+      open
+      title={t("types.add")}
+    >
+      <form className="form-stack" onSubmit={submit}>
+        <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
+        <fieldset className="form-stack" disabled={create.isPending}>
+          <Input
+            label={t("common.name")}
+            maxLength={120}
+            onChange={(event) => setName(event.target.value)}
+            required
+            value={name}
+          />
+          <TypeIconEditor {...appearance} onChange={setAppearance} />
+        </fieldset>
+        <div className="dialog-actions">
+          <Button disabled={create.isPending} onClick={onClose} type="button" variant="secondary">
+            {t("common.cancel")}
+          </Button>
+          <Button disabled={!name.trim()} loading={create.isPending} type="submit">
+            {t("common.create")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -88,13 +148,17 @@ export function TypePage() {
       <PageHeader back="/types" title={type.data?.name ?? t("types.title")} />
       {type.isPending ? <Loading /> : null}
       {type.isError ? <ErrorState error={type.error} /> : null}
-      {type.data ? (
-        <div className="person-layout">
-          <TypeForm key={type.data.id} type={type.data} />
-          <TemplatesCard type={type.data} />
-        </div>
-      ) : null}
+      {type.data ? <TypeDetails key={type.data.id} type={type.data} /> : null}
     </section>
+  );
+}
+
+function TypeDetails({ type }: { type: TicketType }) {
+  return (
+    <div className="person-layout">
+      <TypeForm type={type} />
+      <TemplatesCard type={type} />
+    </div>
   );
 }
 
@@ -103,6 +167,7 @@ function toForm(type: TicketType) {
     name: type.name,
     color: type.color,
     icon: type.icon,
+    iconColor: type.iconColor ?? null,
     fieldIds: type.fieldIds,
     rollups: type.rollups,
     allowedParentTypeIds: type.allowedParentTypeIds,
@@ -163,12 +228,9 @@ function TypeForm({ type }: { type: TicketType }) {
       />
       <form className="form-stack" onSubmit={submit}>
         <fieldset className="form-stack" disabled={!isSuperadmin}>
-          <div className="type-preview-line">
-            <TypeMark color={form.color} icon={form.icon} size={22} />
-            <span className="data-table__sub">
-              {t("types.key")}: <code>{type.key}</code>
-            </span>
-          </div>
+          <span className="data-table__sub">
+            {t("types.key")}: <code>{type.key}</code>
+          </span>
           <Input
             label={t("common.name")}
             maxLength={120}
@@ -176,25 +238,12 @@ function TypeForm({ type }: { type: TicketType }) {
             required
             value={form.name}
           />
-          <div className="form-row">
-            <Input
-              label={t("types.color")}
-              onChange={(e) => setForm({ ...form, color: e.target.value.toUpperCase() })}
-              type="color"
-              value={form.color}
-            />
-            <Select
-              label={t("types.icon")}
-              onChange={(e) => setForm({ ...form, icon: e.target.value as TypeIcon })}
-              value={form.icon}
-            >
-              {TYPE_ICONS.map((icon) => (
-                <option key={icon} value={icon}>
-                  {icon}
-                </option>
-              ))}
-            </Select>
-          </div>
+          <TypeIconEditor
+            color={form.color}
+            icon={form.icon}
+            iconColor={form.iconColor}
+            onChange={(appearance) => setForm((current) => ({ ...current, ...appearance }))}
+          />
 
           <CheckboxPicker
             label={t("types.fields")}
@@ -347,7 +396,9 @@ function TemplatesCard({ type }: { type: TicketType }) {
     <Card>
       <h2>{t("types.scheme")}</h2>
       <p>
-        <Link to={`/types/${type.id}/scheme`}>{t("types.schemeOpen")}</Link>
+        <Link className="link-action" to={`/types/${type.id}/scheme`}>
+          {t("types.schemeOpen")}
+        </Link>
       </p>
       <h2>{t("types.templates")}</h2>
       <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />

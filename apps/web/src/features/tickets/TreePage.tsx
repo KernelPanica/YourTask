@@ -1,23 +1,18 @@
-import {
-  CaretDown,
-  CaretRight,
-  DotsSixVertical,
-  LockSimple,
-  Plus,
-  Target,
-  Trash as TrashIcon,
-} from "@phosphor-icons/react";
-import { useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { TicketTypeSelect } from "./TicketTypeSelect";
+import { MechanicHint, useOnboardingCopy } from "../onboarding/MechanicHint";
+import { CaretDown, CaretRight, DotsSixVertical, LockSimple, Plus, Target } from "@phosphor-icons/react";
+import { useMemo, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { TicketTree, TreeNode } from "@yourtask/contracts";
 import { useMoveTickets, useSpace, useTicketTypes, useTree, useWrapTickets } from "../../api/hooks";
 import { Badge, Button, Input, Select } from "../../components/ui";
-import { useTrashFlow } from "../trash/Trash";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n } from "../../i18n";
 import { Notice, PageHeader, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
+import { BulkActions, useBulkSelection } from "./BulkActions";
 import { QuickLinkCreate } from "./TicketRelations";
+import "./tree.css";
 
 type Drop = { key: string; parentKey: string | null; where: "before" | "inside" } | null;
 
@@ -31,6 +26,7 @@ export function TreePage() {
   const [params] = useSearchParams();
   const root = params.get("root") ?? undefined;
   const { t } = useI18n();
+  const text = useOnboardingCopy();
   const space = useSpace(slug);
   const tree = useTree(root ? { rootKey: root } : { spaceId: space.data?.id ?? "" });
   return (
@@ -42,7 +38,24 @@ export function TreePage() {
       />
       {tree.isPending ? <Loading /> : null}
       {tree.isError ? <ErrorState error={tree.error} /> : null}
-      {tree.data ? <TreeView tree={tree.data} /> : null}
+      {tree.data ? (
+        <>
+          <MechanicHint id="tree" />
+          <TreeView tree={tree.data} />
+          {!tree.data.roots.length ? (
+            <div className="form-stack">
+              <p className="ui-field__hint">{text.treeEmpty}</p>
+              <Link
+                className="link-action"
+                data-testid="onboarding-tree-start"
+                to={root ? `/tickets/${root}` : `/spaces/${slug}?tab=tickets`}
+              >
+                {root ? text.treeTicket : text.treeStart}
+              </Link>
+            </div>
+          ) : null}
+        </>
+      ) : null}
     </section>
   );
 }
@@ -74,7 +87,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
   }, [tree]);
 
   const selectedKeys = [...selected.keys()];
-  const trashFlow = useTrashFlow();
+  const selection = useBulkSelection(selectedKeys);
   const parents = new Set(selected.values());
   const commonParent = parents.size === 1 ? ([...parents][0] ?? null) : null;
   const error = move.error ?? wrap.error;
@@ -134,7 +147,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
             setDrop(null);
           }}
           onDrop={(event) => onDrop(event, node, parentKey)}
-          style={{ paddingInlineStart: `calc(${depth} * var(--space-5))` }}
+          style={{ "--tree-depth": depth } as CSSProperties}
         >
           {kids.length ? (
             <button
@@ -179,7 +192,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
                   {number}
                 </span>
               ) : null}
-              {type ? <TypeMark color={type.color} icon={type.icon} /> : null}
+              {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} /> : null}
               <Link to={`/tickets/${node.key}`}>{node.key}</Link>
               <span className="tree-row__title">{node.title}</span>
               {node.titleOnly ? (
@@ -198,6 +211,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
               {repeat ? <Badge variant="info">{t("tree.sameTicket")}</Badge> : null}
               {!node.titleOnly ? (
                 <Button
+                  aria-expanded={adding === path}
                   aria-label={t("tree.addChild", { key: node.key })}
                   className="tree-row__add"
                   onClick={() => setAdding(adding === path ? null : path)}
@@ -214,13 +228,12 @@ function TreeView({ tree }: { tree: TicketTree }) {
           )}
         </div>
         {adding === path && node.key && node.typeId && node.spaceId ? (
-          <div style={{ paddingInlineStart: `calc(${depth + 1} * var(--space-5))` }}>
-            <QuickLinkCreate
-              onDone={() => setAdding(null)}
-              relation="child"
-              ticket={{ key: node.key, spaceId: node.spaceId, typeId: node.typeId }}
-            />
-          </div>
+          <QuickLinkCreate
+            onClose={() => setAdding(null)}
+            onDone={() => setAdding(null)}
+            relation="child"
+            ticket={{ key: node.key, spaceId: node.spaceId, typeId: node.typeId }}
+          />
         ) : null}
         {open && kids.length && !repeat ? (
           <ul className="tree-list">
@@ -232,25 +245,23 @@ function TreeView({ tree }: { tree: TicketTree }) {
   };
 
   return (
-    <div className="form-stack">
+    <div className="form-stack tree-view">
       <p className="ui-field__hint">{t("tree.dragHint")}</p>
       <Notice
-        error={error ? errorText(error) : trashFlow.error ? errorText(trashFlow.error) : null}
+        error={error ? errorText(error) : null}
         onDismiss={() => {
           move.reset();
           wrap.reset();
-          trashFlow.reset();
         }}
       />
-      {trashFlow.dialog}
+      <BulkActions keys={selectedKeys} parent onClear={() => setSelected(new Map())} />
       {selectedKeys.length ? (
         <div className="tree-toolbar" role="region" aria-label={t("tree.selection")}>
-          <strong>{t("tree.selected", { count: selectedKeys.length })}</strong>
           <form
             className="inline-form"
             onSubmit={(event: FormEvent) => {
               event.preventDefault();
-              if (!wrapTitle.trim()) return;
+              if (!wrapTitle.trim() || parents.size > 1 || !selection.can("move") || !selection.can("create")) return;
               wrap.mutate(
                 {
                   keys: selectedKeys,
@@ -274,18 +285,18 @@ function TreeView({ tree }: { tree: TicketTree }) {
               placeholder={t("relations.quickTitle")}
               value={wrapTitle}
             />
-            <Select
+            <TicketTypeSelect
               label={t("tickets.type")}
-              onChange={(e) => setWrapType(e.target.value)}
+              types={types.data?.items ?? []}
               value={wrapType || (types.data?.items.find((type) => type.key === "epic")?.id ?? "")}
+              onChange={setWrapType}
+            />
+            <Button
+              disabled={parents.size > 1 || !selection.can("move") || !selection.can("create")}
+              loading={wrap.isPending}
+              type="submit"
+              variant="secondary"
             >
-              {(types.data?.items ?? []).map((type) => (
-                <option key={type.id} value={type.id}>
-                  {type.name}
-                </option>
-              ))}
-            </Select>
-            <Button loading={wrap.isPending} type="submit" variant="secondary">
               {t("tree.wrapButton")}
             </Button>
           </form>
@@ -293,6 +304,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
             className="inline-form"
             onSubmit={(event: FormEvent) => {
               event.preventDefault();
+              if (parents.size > 1 || !selection.can("move")) return;
               move.mutate(
                 {
                   keys: selectedKeys,
@@ -315,20 +327,15 @@ function TreeView({ tree }: { tree: TicketTree }) {
               onChange={(e) => setTarget(e.target.value)}
               value={target}
             />
-            <Button loading={move.isPending} type="submit" variant="secondary">
+            <Button
+              disabled={parents.size > 1 || !selection.can("move")}
+              loading={move.isPending}
+              type="submit"
+              variant="secondary"
+            >
               {t("tree.moveButton")}
             </Button>
           </form>
-          <Button
-            loading={trashFlow.busy}
-            onClick={() => trashFlow.start(selectedKeys, () => setSelected(new Map()))}
-            variant="danger"
-          >
-            <TrashIcon aria-hidden="true" size={16} /> {t("trash.toTrash")}
-          </Button>
-          <Button onClick={() => setSelected(new Map())} variant="ghost">
-            {t("tree.clear")}
-          </Button>
         </div>
       ) : null}
       {tree.roots.length ? (

@@ -32,7 +32,7 @@
   --color-danger-muted: #fff0f1;
   --color-glow: rgb(12 92 171 / 7.5%);
 
-  --font-sans: "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, sans-serif;
+  --font-sans: var(--yws-font-sans);
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
@@ -61,36 +61,34 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --color-secondary: #0e68bd;
-    --color-success: #72d7a4;
-    --color-warning: #f6c77e;
-    --color-danger: #ffb2b8;
-    --color-surface: #09090b;
-    --color-text: #fafafa;
-    --color-surface-raised: #111318;
-    --color-surface-subtle: #0c0e12;
-    --color-surface-hover: #191c23;
-    --color-text-secondary: #a6adbc;
-    --color-text-muted: #a6adbc;
-    --color-border: #2b303c;
-    --color-border-strong: #687386;
-    --color-focus: #8fc5ff;
-    --color-primary-soft: #8fc5ff;
-    --color-success-soft: #72d7a4;
-    --color-warning-soft: #f6c77e;
-    --color-danger-soft: #ffb2b8;
-    --color-glass: rgb(17 19 24 / 88%);
-    --color-glass-subtle: #111318;
-    --color-overlay: rgb(0 0 0 / 64%);
-    --color-primary-muted: #14283f;
-    --color-success-muted: #112c23;
-    --color-warning-muted: #302616;
-    --color-danger-muted: #341c24;
-    --color-glow: rgb(60 123 220 / 10%);
-    --shadow-soft: 0 20px 56px #0007, 0 2px 8px #0003;
-    --shadow-panel: 0 2px 4px #0003;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-secondary: #0e68bd;
+  --color-success: #72d7a4;
+  --color-warning: #f6c77e;
+  --color-danger: #ffb2b8;
+  --color-surface: #09090b;
+  --color-text: #fafafa;
+  --color-surface-raised: #111318;
+  --color-surface-subtle: #0c0e12;
+  --color-surface-hover: #191c23;
+  --color-text-secondary: #a6adbc;
+  --color-text-muted: #a6adbc;
+  --color-border: #2b303c;
+  --color-border-strong: #687386;
+  --color-focus: #8fc5ff;
+  --color-primary-soft: #8fc5ff;
+  --color-success-soft: #72d7a4;
+  --color-warning-soft: #f6c77e;
+  --color-danger-soft: #ffb2b8;
+  --color-glass: rgb(17 19 24 / 88%);
+  --color-glass-subtle: #111318;
+  --color-overlay: rgb(0 0 0 / 64%);
+  --color-primary-muted: #14283f;
+  --color-success-muted: #112c23;
+  --color-warning-muted: #302616;
+  --color-danger-muted: #341c24;
+  --color-glow: rgb(60 123 220 / 10%);
+  --shadow-soft: 0 20px 56px #0007, 0 2px 8px #0003;
+  --shadow-panel: 0 2px 4px #0003;
 }

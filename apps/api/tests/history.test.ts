@@ -23,6 +23,9 @@ beforeEach(async () => {
 type Body<T> = T & { code?: string; errors?: { field: string }[] };
 async function send<T>(user: Client, method: string, url: string, body?: unknown) {
   const response = await user.request(method, url, body, await csrf(user));
+  if (method === "POST" && (url.endsWith("/transition") || url.endsWith("/cancel"))) {
+    expect(response.statusCode, response.body).toBe(200);
+  }
   return { status: response.statusCode, body: (response.body ? response.json() : undefined) as Body<T> };
 }
 const get = async <T>(user: Client, url: string) => (await user.request("GET", url)).json() as T;
@@ -32,12 +35,20 @@ async function story(user = admin, spaceSlug = "core") {
   const spaces = (await get<{ items: Space[] }>(user, "/api/v1/spaces")).items;
   const typeId = types.find((type) => type.key === "story")?.id as string;
   const spaceId = spaces.find((space) => space.slug === spaceSlug)?.id as string;
+  // Discovery requires a goal or milestone ancestor in the current workflow.
+  const goal = await send<Ticket>(user, "POST", "/api/v1/tickets", {
+    spaceId,
+    typeId: types.find((type) => type.key === "goal")?.id,
+    title: "Цель для истории",
+  });
+  expect(goal.status).toBe(201);
   const ticket = (
     await send<Ticket>(user, "POST", "/api/v1/tickets", {
       spaceId,
       typeId,
       title: "Жаба",
       templateId: "template-story",
+      parentKey: goal.body.key,
     })
   ).body;
   const scheme = await get<StatusScheme>(user, `/api/v1/ticket-types/${typeId}/scheme?spaceId=${spaceId}`);

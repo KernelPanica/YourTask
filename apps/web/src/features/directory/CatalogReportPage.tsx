@@ -72,7 +72,9 @@ export function CatalogReportPage() {
                 {data.rows.map((row) => (
                   <tr key={row.person.id}>
                     <td>
-                      <Link to={`/people/${row.person.id}`}>{row.person.name}</Link>
+                      <Link className="link-row" to={`/people/${row.person.id}`}>
+                        {row.person.name}
+                      </Link>
                       {row.person.email ? <span className="data-table__sub">{row.person.email}</span> : null}
                       {row.person.deactivated ? <Badge variant="warning">{t("people.deactivated")}</Badge> : null}
                     </td>

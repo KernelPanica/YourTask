@@ -97,6 +97,62 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket setup", () => {
+  test("saving a status shows the missing category and outcome beside that status, then saves after correction", async () => {
+    const schemePath = "/api/v1/ticket-types/type-story/scheme";
+    let scheme = {
+      typeId: story.id,
+      spaceId: null,
+      inherited: false,
+      strictOrder: false,
+      wipLimit: null as number | null,
+      statuses: [
+        {
+          id: "status-done",
+          name: "Готово",
+          category: "done",
+          waiting: false,
+          outcomes: ["done", "cancelled"],
+          requirements: [],
+          responsibleRoles: [],
+          freezeRequirements: false,
+        },
+      ],
+    };
+    const calls = api({
+      [`GET ${schemePath}`]: () => ({ status: 200, body: scheme }),
+      [`PUT ${schemePath}`]: (init) => {
+        scheme = { ...scheme, ...JSON.parse(String(init?.body)) };
+        scheme.statuses[1]!.id = "status-new";
+        return { status: 200, body: scheme };
+      },
+    });
+    const user = userEvent.setup();
+    renderApp("/types/type-story/scheme");
+    await user.click(await screen.findByRole("button", { name: "Добавить статус" }));
+    const draft = within(screen.getByDisplayValue("Новый статус").closest("li")!);
+    const category = draft.getByLabelText("Категория");
+    const save = screen.getByRole("button", { name: "Сохранить" });
+    await user.click(save);
+    expect(draft.getByRole("alert")).toHaveTextContent("Выберите категорию статуса");
+    expect(category).toHaveFocus();
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(0);
+
+    await user.selectOptions(category, "done");
+    await user.click(save);
+    expect(draft.getByRole("alert")).toHaveTextContent("Выберите хотя бы один исход");
+    expect(draft.getByRole("group", { name: "Новый статус: Исходы" })).toHaveFocus();
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(0);
+
+    await user.type(screen.getByLabelText("WIP-лимит схемы"), "4");
+    await user.click(draft.getByRole("checkbox", { name: "Выполнено" }));
+    expect(draft.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(save);
+    expect(await screen.findByText("Сохранено")).toBeInTheDocument();
+    expect(scheme.wipLimit).toBe(4);
+    expect(scheme.statuses[1]).toMatchObject({ name: "Новый статус", category: "done", outcomes: ["done"] });
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(1);
+  });
+
   test("story preview: both estimates visible, M shows the converter guide, rollup follows the chosen scale", async () => {
     api();
     renderApp("/templates/template-story");
@@ -156,15 +212,18 @@ describe("ticket setup", () => {
       }),
     });
     renderApp("/types");
-    await userEvent.type(await screen.findByLabelText("Название"), "Веха");
-    await userEvent.click(screen.getByRole("button", { name: "Новый тип" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Новый тип" }));
+    const dialog = screen.getByRole("dialog", { name: "Новый тип" });
+    await userEvent.type(within(dialog).getByLabelText("Название"), "Веха");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Создать" }));
     expect(await screen.findByRole("heading", { name: "Веха" })).toBeInTheDocument();
     expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({
       name: "Веха",
       color: "#0C5CAB",
       icon: "flag",
+      iconColor: null,
     });
-    expect(screen.getByLabelText("Иконка")).toHaveValue("flag");
+    expect(screen.getByRole("radio", { name: "Флаг" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Удалить" })).toBeInTheDocument();
   });
 

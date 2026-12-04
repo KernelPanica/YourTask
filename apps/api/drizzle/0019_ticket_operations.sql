@@ -1,0 +1,1 @@
+CREATE TABLE `ticket_operations` (`actor_id` text NOT NULL REFERENCES `users`(`id`), `request_id` text NOT NULL, `fingerprint` text NOT NULL, `result_key` text NOT NULL REFERENCES `tickets`(`key`), PRIMARY KEY (`actor_id`, `request_id`));

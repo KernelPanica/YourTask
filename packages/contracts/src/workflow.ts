@@ -27,7 +27,13 @@ export type EntryRequirement =
   | { kind: "field"; fieldKey: string }
   | { kind: "people"; role: "assignees" | "customer" | "tester" }
   | { kind: "description" }
-  | { kind: "checklist_done" };
+  | { kind: "checklist_done" }
+  | { kind: "checklist_present" }
+  | { kind: "goal_or_milestone" }
+  | { kind: "no_blocking_bugs" }
+  | { kind: "bug_report" }
+  | { kind: "tester_if_required" }
+  | { kind: "comment"; role: "assignees" | "tester"; outcome?: string };
 
 export interface WorkflowStatus {
   id: string;
@@ -44,6 +50,8 @@ export interface WorkflowStatus {
 }
 
 export interface StatusScheme {
+  /** Active tickets allowed in the scheme; null means unlimited. */
+  wipLimit?: number | null;
   typeId: string;
   /** null — схема по умолчанию для всех пространств. */
   spaceId: string | null;
@@ -57,6 +65,8 @@ export interface StatusScheme {
 export type WorkflowStatusInput = Omit<WorkflowStatus, "id"> & { id?: string | undefined };
 
 export interface StatusSchemeInput {
+  /** Omit to preserve the existing or inherited limit. */
+  wipLimit?: number | null;
   spaceId?: string | null;
   strictOrder: boolean;
   statuses: WorkflowStatusInput[];
@@ -127,6 +137,13 @@ export interface RequirementSubject {
   description: string;
   checklist: readonly { done: boolean }[];
   people: { assignees: readonly unknown[]; customer: unknown; tester: unknown };
+  outcome?: string | null;
+  workflowChecks?: {
+    goalOrMilestone: boolean;
+    noBlockingBugs: boolean;
+    bugReportComplete: boolean;
+    comments: { assignees: boolean; tester: boolean };
+  };
 }
 
 const filled = (value: unknown) =>
@@ -146,6 +163,19 @@ export function missingRequirements(status: Pick<WorkflowStatus, "requirements">
         return !ticket.description.trim();
       case "checklist_done":
         return ticket.checklist.some((item) => !item.done);
+      case "checklist_present":
+        return ticket.checklist.length === 0;
+      case "goal_or_milestone":
+        return ticket.workflowChecks ? !ticket.workflowChecks.goalOrMilestone : false;
+      case "no_blocking_bugs":
+        return ticket.workflowChecks ? !ticket.workflowChecks.noBlockingBugs : false;
+      case "bug_report":
+        return ticket.workflowChecks ? !ticket.workflowChecks.bugReportComplete : false;
+      case "tester_if_required":
+        return ticket.values.test_required === "field-test-required-yes" && !filled(ticket.people.tester);
+      case "comment":
+        if (requirement.outcome && requirement.outcome !== ticket.outcome) return false;
+        return ticket.workflowChecks ? !ticket.workflowChecks.comments[requirement.role] : false;
     }
   });
 }

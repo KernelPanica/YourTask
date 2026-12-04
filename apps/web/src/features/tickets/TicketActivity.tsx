@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import type { HistoryEntry, HistoryValue, Ticket, TicketComment } from "@yourtask/contracts";
 import { useAttachments, useCommentAction, useComments, usePeople, useTicketHistory } from "../../api/hooks";
@@ -7,7 +7,8 @@ import { Badge, Button, Card, Input, Select, Tabs } from "../../components/ui";
 import { Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
-import { MarkdownPreview, Textarea } from "../setup/shared";
+import { TicketMarkdownEditor } from "./TicketMarkdownEditor";
+import { MarkdownPreview } from "../setup/shared";
 
 /** Вкладки «Комментарии» и «Действия» внизу карточки тикета (R-2.25, YT-07). */
 export function TicketActivity({ ticket }: { ticket: Ticket }) {
@@ -60,125 +61,6 @@ function Comments({
   );
 }
 
-/** Поле комментария с подсказкой @-упоминаний людей по логину или имени. */
-export interface MentionExtra {
-  /** Что ищется по набранному после @. */
-  search: string;
-  label: string;
-  hint: string;
-  /** Что вставить вместо @… */
-  insert: string;
-}
-
-export function MentionTextarea({
-  value,
-  onChange,
-  label,
-  extra = [],
-  rows = 3,
-  hint,
-  onFiles,
-}: {
-  value: string;
-  onChange(value: string): void;
-  label: string;
-  /** Кроме людей: тикеты и документы YourWiki (R-2.24). */
-  extra?: MentionExtra[];
-  rows?: number;
-  hint?: string;
-  /** Файл вставили из буфера или перетащили в поле: загрузить и вернуть Markdown для вставки (R-2.24). */
-  onFiles?: (files: File[]) => Promise<string[]>;
-}) {
-  const { t } = useI18n();
-  const people = usePeople();
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const [caret, setCaret] = useState(0);
-  const word = /(^|\s)@([\p{L}\w.-]*)$/u.exec(value.slice(0, caret));
-  const query = word?.[2]?.toLocaleLowerCase("ru") ?? null;
-  const suggestions =
-    query === null
-      ? []
-      : (people.data?.items ?? [])
-          .filter((person) => person.catalog?.username)
-          .filter((person) => `${person.catalog?.username} ${person.name}`.toLocaleLowerCase("ru").includes(query))
-          .slice(0, 6);
-  const others =
-    query === null ? [] : extra.filter((item) => item.search.toLocaleLowerCase("ru").includes(query)).slice(0, 6);
-
-  function insert(login: string) {
-    replaceWith(`@${login} `);
-  }
-
-  /** Загрузить файлы и вставить их Markdown там, где стоял курсор. */
-  async function attach(files: File[], at: number) {
-    const snippets = (await onFiles?.(files)) ?? [];
-    if (!snippets.length) return;
-    const text = `${snippets.join("\n")}\n`;
-    const latest = ref.current?.value ?? value;
-    onChange(latest.slice(0, at) + text + latest.slice(at));
-    setCaret(at + text.length);
-  }
-
-  function replaceWith(text: string) {
-    const before = value.slice(0, caret).replace(/@[\p{L}\w.-]*$/u, text);
-    const next = before + value.slice(caret);
-    onChange(next);
-    setCaret(before.length);
-    requestAnimationFrame(() => {
-      ref.current?.focus();
-      ref.current?.setSelectionRange(before.length, before.length);
-    });
-  }
-
-  return (
-    <div className="mention-field">
-      <Textarea
-        hint={hint ?? t("comment.hint")}
-        label={label}
-        onChange={(e) => {
-          onChange(e.target.value);
-          setCaret(e.target.selectionStart);
-        }}
-        onKeyUp={(e) => setCaret(e.currentTarget.selectionStart)}
-        onPaste={(event) => {
-          const files = [...event.clipboardData.files];
-          if (!onFiles || !files.length) return;
-          event.preventDefault();
-          void attach(files, event.currentTarget.selectionStart);
-        }}
-        onDrop={(event) => {
-          const files = [...event.dataTransfer.files];
-          if (!onFiles || !files.length) return;
-          event.preventDefault();
-          void attach(files, event.currentTarget.selectionStart);
-        }}
-        onClick={(e) => setCaret(e.currentTarget.selectionStart)}
-        ref={ref}
-        rows={rows}
-        value={value}
-      />
-      {suggestions.length || others.length ? (
-        <ul aria-label={t("comment.mentionSuggest")} className="mention-suggestions">
-          {suggestions.map((person) => (
-            <li key={person.id}>
-              <button onClick={() => insert(person.catalog?.username ?? "")} type="button">
-                @{person.catalog?.username} <span className="data-table__sub">{person.name}</span>
-              </button>
-            </li>
-          ))}
-          {others.map((item) => (
-            <li key={item.insert}>
-              <button onClick={() => replaceWith(`${item.insert} `)} type="button">
-                {item.label} <span className="data-table__sub">{item.hint}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
-}
-
 function Composer({ ticket }: { ticket: Ticket }) {
   const { t } = useI18n();
   const errorText = useErrorText();
@@ -199,7 +81,10 @@ function Composer({ ticket }: { ticket: Ticket }) {
       }}
     >
       <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-      <MentionTextarea
+      <TicketMarkdownEditor
+        scopeKey={ticket.key + "-new-comment"}
+        mentions={{ people: [], tickets: [], attachments: attachments.data?.items ?? [] }}
+        hint={t("comment.hint")}
         label={t("comment.new")}
         onChange={setBody}
         onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
@@ -208,12 +93,6 @@ function Composer({ ticket }: { ticket: Ticket }) {
       {uploads.map((upload) => (
         <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
       ))}
-      {body.trim() ? (
-        <MarkdownPreview
-          mentions={{ people: [], tickets: [], attachments: attachments.data?.items ?? [] }}
-          source={body}
-        />
-      ) : null}
       <div className="page-actions">
         <Button disabled={!body.trim()} loading={create.isPending} type="submit">
           {t("comment.send")}
@@ -228,6 +107,7 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
   const attachments = useAttachments(ticket.key);
   const errorText = useErrorText();
   const people = usePeople();
+  const { uploads, add, dismiss } = useTicketUploads(ticket.key);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(comment.body);
   const [making, setMaking] = useState(false);
@@ -270,7 +150,17 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
             update.mutate(text, { onSuccess: () => setEditing(false) });
           }}
         >
-          <MentionTextarea label={t("comment.edit")} onChange={setText} value={text} />
+          <TicketMarkdownEditor
+            scopeKey={comment.id}
+            label={t("comment.edit")}
+            onChange={setText}
+            value={text}
+            onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
+            mentions={{ ...comment.mentions, attachments: attachments.data?.items ?? [] }}
+          />
+          {uploads.map((upload) => (
+            <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
+          ))}
           <div className="page-actions">
             <Button loading={update.isPending} type="submit">
               {t("comment.save")}
@@ -288,7 +178,7 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
       )}
       {comment.createdTicket ? (
         <p className="comment__task">
-          <Link to={`/tickets/${comment.createdTicket.key}`}>
+          <Link className="link-action" to={`/tickets/${comment.createdTicket.key}`}>
             {t("comment.task", { key: comment.createdTicket.key })}
           </Link>{" "}
           {comment.createdTicket.title}{" "}
@@ -391,7 +281,7 @@ function Actions({ ticket }: { ticket: Ticket }) {
         ))}
       </ol>
       {ticket.permissions.export ? (
-        <a className="ui-field__hint" download href={`/api/v1/tickets/${ticket.key}/status-history?format=csv`}>
+        <a className="link-action" download href={`/api/v1/tickets/${ticket.key}/status-history?format=csv`}>
           {t("history.export")}
         </a>
       ) : null}
@@ -403,12 +293,21 @@ function Actions({ ticket }: { ticket: Ticket }) {
 function useDescribe() {
   const { t, locale } = useI18n();
   const label = (entry: HistoryEntry) =>
-    entry.field.startsWith("values.")
-      ? (entry.fieldLabel ?? entry.field.slice(7))
-      : t(`history.field.${entry.field}` as MessageKey);
+    entry.field === "owner"
+      ? t("rework.owner")
+      : entry.field === "fixState"
+        ? t("rework.bugState")
+        : entry.field === "reworkRounds"
+          ? t("rework.historyRounds")
+          : entry.field.startsWith("values.")
+            ? (entry.fieldLabel ?? entry.field.slice(7))
+            : t(`history.field.${entry.field}` as MessageKey);
   const show = (entry: HistoryEntry, value: HistoryValue | null) => {
     if (value === null || value.text === "") return t("history.empty");
     if (entry.field === "priority") return t(`ticket.priority.${String(value.raw)}` as MessageKey);
+    if (entry.field === "fixState") {
+      return t(value.raw === "waiting_fix" ? "rework.waitingFix" : "rework.waitingVerification");
+    }
     if (entry.field === "archived") return t(`ticket.archive.${String(value.raw)}` as MessageKey);
     if (entry.field === "blocked") return value.text ? `${t("history.yes")}: ${value.text}` : t("history.no");
     if (/^\d{4}-\d{2}-\d{2}$/.test(value.text)) return new Date(`${value.text}T00:00:00`).toLocaleDateString(locale);
@@ -471,6 +370,12 @@ function useDescribe() {
           return names.length ? `${name} (${names.join(": ")})` : name;
         };
         return `${label(entry)}: ${text(entry.from)} → ${text(entry.to)}`;
+      }
+      if (
+        (entry.field === "description" || entry.field === "checklist") &&
+        entry.sourceDetail?.startsWith("requirements:")
+      ) {
+        return t("history.requirementsChanged", { reason: entry.sourceDetail.slice("requirements:".length) });
       }
       if (entry.field === "description") return `${label(entry)} ${t("comment.edited")}`;
       return `${label(entry)}: ${show(entry, entry.from)} → ${show(entry, entry.to)}`;

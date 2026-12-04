@@ -1,14 +1,29 @@
 import type { FastifyPluginAsync } from "fastify";
-import { NOTIFICATION_KINDS, type NotificationSetting } from "@yourtask/contracts";
+import {
+  NOTIFICATION_KINDS,
+  type NotificationEmailPreferences,
+  type NotificationSettingsInput,
+} from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
-import { problemResponses } from "../errors.js";
+import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, requireSuperadmin } from "../auth/sessions.js";
 import { notifier, type TestChannel } from "./service.js";
 
 const loose = { type: "object", additionalProperties: true } as const;
+const emailProperties = {
+  enabled: { type: "boolean" },
+  mode: { type: "string", enum: ["batched", "morning"] },
+  timeZone: { type: "string", minLength: 1, maxLength: 80 },
+} as const;
+const emailInput = {
+  type: "object",
+  additionalProperties: false,
+  required: ["enabled", "mode", "timeZone"],
+  properties: emailProperties,
+} as const;
 const settingsSchema = {
   type: "object",
-  required: ["items"],
+  additionalProperties: false,
   properties: {
     items: {
       type: "array",
@@ -18,6 +33,19 @@ const settingsSchema = {
         properties: { kind: { type: "string", enum: NOTIFICATION_KINDS }, enabled: { type: "boolean" } },
       },
     },
+    email: emailInput,
+  },
+} as const;
+const settingsResponse = {
+  ...settingsSchema,
+  required: ["items", "email"],
+  properties: {
+    ...settingsSchema.properties,
+    email: {
+      ...emailInput,
+      required: [...emailInput.required, "available"],
+      properties: { ...emailProperties, available: { type: "boolean" } },
+    },
   },
 } as const;
 
@@ -26,9 +54,55 @@ export const notificationRoutes: FastifyPluginAsync<{
   db: Database;
   testChannel: TestChannel | null;
   retryMs: number;
-}> = async (app, { db, testChannel, retryMs }) => {
+  emailAvailable: boolean;
+}> = async (app, { db, testChannel, retryMs, emailAvailable }) => {
   const service = notifier(db);
   const tags = ["notifications"];
+  const readEmail = db.prepare("SELECT enabled, mode, timezone FROM notification_email_settings WHERE user_id = ?");
+  const saveEmail = db.prepare(
+    `INSERT INTO notification_email_settings (user_id, enabled, mode, timezone) VALUES (?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET enabled = excluded.enabled, mode = excluded.mode, timezone = excluded.timezone`,
+  );
+  const clearPendingEmail = db.prepare(
+    "DELETE FROM event_queue WHERE channel = 'email' AND user_id = ? AND delivered_at IS NULL",
+  );
+  const resetEmailSchedule = db.prepare(
+    `UPDATE event_queue SET next_attempt_at = NULL
+     WHERE channel = 'email' AND user_id = ? AND delivered_at IS NULL AND attempts = 0 AND lease_until IS NULL`,
+  );
+  function settings(userId: string) {
+    const row = readEmail.get(userId) as
+      | { enabled: number; mode: NotificationEmailPreferences["mode"]; timezone: string }
+      | undefined;
+    return {
+      items: service.settings(userId),
+      email: {
+        enabled: Boolean(row?.enabled),
+        mode: row?.mode ?? "batched",
+        timeZone: row?.timezone ?? "UTC",
+        available: emailAvailable,
+      },
+    };
+  }
+  const updateSettings = db.transaction((userId: string, { items, email }: NotificationSettingsInput) => {
+    if (email) {
+      let timeZone: string;
+      try {
+        timeZone = new Intl.DateTimeFormat("en", { timeZone: email.timeZone }).resolvedOptions().timeZone;
+      } catch {
+        throw new AppError(400, "validation_failed", "Use a valid IANA time zone, for example Europe/Moscow.");
+      }
+      if (/^[+-]/.test(timeZone)) {
+        throw new AppError(400, "validation_failed", "Use a valid IANA time zone, for example Europe/Moscow.");
+      }
+      const previous = settings(userId).email;
+      saveEmail.run(userId, Number(email.enabled), email.mode, timeZone);
+      if (!email.enabled) clearPendingEmail.run(userId);
+      else if (email.mode !== previous.mode || timeZone !== previous.timeZone) resetEmailSchedule.run(userId);
+    }
+    if (items) service.saveSettings(userId, items);
+    return settings(userId);
+  });
 
   // Канал, который не ответил, получит сообщение позже.
   const timer = setInterval(() => service.dispatch(), retryMs);
@@ -85,11 +159,11 @@ export const notificationRoutes: FastifyPluginAsync<{
     {
       schema: {
         tags,
-        summary: "Which kinds of events reach me (everything is on by default)",
-        response: { 200: settingsSchema, ...problemResponses },
+        summary: "Get event and email delivery preferences for the signed-in user",
+        response: { 200: settingsResponse, ...problemResponses },
       },
     },
-    async (request) => ({ items: service.settings(requireAuth(request).realUser.id) }),
+    async (request) => settings(requireAuth(request).realUser.id),
   );
 
   app.put(
@@ -97,17 +171,12 @@ export const notificationRoutes: FastifyPluginAsync<{
     {
       schema: {
         tags,
-        summary: "Switch kinds of events on or off in my profile",
+        summary: "Set event preferences and optionally change email delivery",
         body: settingsSchema,
-        response: { 200: settingsSchema, ...problemResponses },
+        response: { 200: settingsResponse, ...problemResponses },
       },
     },
-    async (request) => ({
-      items: service.saveSettings(
-        requireAuth(request).realUser.id,
-        (request.body as { items: NotificationSetting[] }).items,
-      ),
-    }),
+    async (request) => updateSettings(requireAuth(request).realUser.id, request.body as NotificationSettingsInput),
   );
 
   // Демо и разработка: что получил тестовый адаптер очереди (те же сообщения, что колокольчик).

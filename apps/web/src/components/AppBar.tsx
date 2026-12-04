@@ -3,11 +3,14 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { CURRENT_SITE, SITE_INFO, sortProducts, type SiteProduct } from "@yourtask/contracts";
 import { api } from "../api/client";
 import { useI18n } from "../i18n";
+import { BrandMark, YOURTASK_MARK } from "./Brand";
 
 /**
  * Общая панель сайтов YourSpace (YourSpace docs/site-switcher.md): разметка один в один с эталоном
  * productBar() и поведение appbar.js — Esc, клик и фокус вне меню, ↓ ↑ Home End, aria-expanded.
  */
+const YOURWIKI_MARK = "/sites/yourwiki.svg?v=58397b6784";
+
 const FALLBACK: SiteProduct[] = ["yourspace", CURRENT_SITE].map((id) => ({
   id,
   name: SITE_INFO[id]?.name ?? id,
@@ -97,7 +100,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
     <nav aria-label={t("appbar.sites")} className="appbar">
       <details className="appswitch" ref={switcher}>
         <summary className="appswitch-trigger">
-          <img alt="" className="appswitch-logo" height="28" src={here.logo} width="28" />
+          <BrandMark size={28} />
           <span className="appswitch-current">{here.name}</span>
           <span className="vh">{t("appbar.open")}</span>
           <svg aria-hidden="true" className="i appswitch-chevron" viewBox="0 0 24 24">
@@ -111,6 +114,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
           <ul>
             {shown.map((item) => {
               const current = item.id === CURRENT_SITE;
+              const logo = current ? YOURTASK_MARK : item.id === "yourwiki" ? YOURWIKI_MARK : item.logo;
               return (
                 <li key={item.id}>
                   <a
@@ -118,7 +122,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
                     className="appswitch-item"
                     href={current ? "/" : item.url}
                   >
-                    <img alt="" className="appswitch-logo" height="32" src={item.logo} width="32" />
+                    <img alt="" className="appswitch-logo" height="32" src={logo} width="32" />
                     <span className="appswitch-text">
                       <span className="appswitch-name">{item.name}</span>
                       <span className="appswitch-desc">{description(item)}</span>

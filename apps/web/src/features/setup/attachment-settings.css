@@ -1,0 +1,81 @@
+.attachment-custom-types {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.attachment-custom-types__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.attachment-custom-types__header h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.attachment-custom-types__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attachment-custom-types__list li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.attachment-custom-types__list strong {
+  overflow-wrap: anywhere;
+}
+
+.attachment-custom-types__list code {
+  color: var(--color-text-secondary);
+}
+
+.attachment-custom-types__editor {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.attachment-custom-types__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+  gap: var(--space-3);
+}
+
+.attachment-custom-types__fields > .ui-field {
+  min-width: 0;
+  margin: 0;
+}
+
+.attachment-custom-types__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.attachment-custom-types > .ui-field__hint {
+  margin: 0;
+}
+
+.attachment-custom-types__list .ui-icon-button {
+  flex: none;
+}

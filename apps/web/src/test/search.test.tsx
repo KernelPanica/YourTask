@@ -176,3 +176,49 @@ describe("TQL builder and text (YT-15)", () => {
     );
   });
 });
+
+test("saved filter subscription toggles without extra per-filter reads", async () => {
+  let subscribed = false;
+  const calls = api({
+    "GET /api/v1/filters": () => ({
+      status: 200,
+      body: {
+        items: [
+          {
+            id: "f1",
+            name: "Новые баги",
+            query: "type = bug",
+            spaceId: null,
+            shared: false,
+            owner: null,
+            canEdit: true,
+            updatedAt: "2026-11-19T00:00:00Z",
+            subscribed,
+          },
+        ],
+      },
+    }),
+    "PUT /api/v1/filters/f1/subscription": () => {
+      subscribed = true;
+      return { status: 200, body: { enabled: true } };
+    },
+    "DELETE /api/v1/filters/f1/subscription": () => {
+      subscribed = false;
+      return { status: 200, body: { enabled: false } };
+    },
+  });
+  renderApp("/search");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Подписаться на новые совпадения: Новые баги", pressed: false }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Отписаться от новых совпадений: Новые баги", pressed: true }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Подписаться на новые совпадения: Новые баги", pressed: false }),
+  ).toBeEnabled();
+  expect(calls.filter((call) => call.path.endsWith("/subscription")).map((call) => call.method)).toEqual([
+    "PUT",
+    "DELETE",
+  ]);
+});

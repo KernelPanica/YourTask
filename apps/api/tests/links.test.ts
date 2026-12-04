@@ -251,6 +251,30 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     expect(page.body).toContain("ys-test-anna");
   });
 
+  test("viewing lenses never borrow the real user's Wiki metadata or access requests", async () => {
+    const { create } = await kit();
+    const story = await create("Lens Wiki privacy");
+    const added = await send<{ items: WebLink[] }>(admin, "POST", `/api/v1/tickets/${story.key}/web-links`, {
+      url: wikiUrl("tech-camera"),
+    });
+    const linkId = added.body.items[0]!.id;
+    expect(added.body.items[0]?.title).toBe("ТехГДД: камера");
+    const anna = app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-anna'").get() as { id: string };
+    for (const lens of [
+      { kind: "person", id: anna.id, show: true },
+      { kind: "profile", id: "profile-member", show: true },
+    ]) {
+      expect((await send(admin, "PUT", "/api/v1/me/lens", lens)).status).toBe(204);
+      const seen = await items(admin, story.key);
+      expect(seen[0]).toMatchObject({ title: null, document: null, unavailable: "sign_in_again" });
+      expect(JSON.stringify(seen)).not.toContain("ТехГДД");
+      expect((await send(admin, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBeGreaterThanOrEqual(400);
+      expect((await send(admin, "DELETE", "/api/v1/me/lens")).status).toBe(204);
+    }
+    expect((await items(admin, story.key))[0]?.title).toBe("ТехГДД: камера");
+    expect(app.db.prepare("SELECT count(*) AS n FROM yourwiki_access_requests").get()).toEqual({ n: 0 });
+  });
+
   test("a link to an outside site shows the page title", async () => {
     server = createServer((_request, response) => {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -284,7 +308,7 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     expect(titleFromHtml('<meta property="og:title" content="OG заголовок"><title>T</title>')).toBe("OG заголовок");
   });
 
-  test("the WK-02 client calls YourWiki with the person's YourSpace token from the session", async () => {
+  test("the legacy development WK-02 stub accepts its synthetic session token", async () => {
     const address = await app.listen({ port: 0, host: "127.0.0.1" });
     const store = new SessionStore(orm(app.db), testConfig().secretKey, 168);
     const adminId = (
@@ -299,7 +323,7 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(row.yourspaceToken).not.toContain(token as string);
 
-    const client = new YourWikiApi(`${address}/dev/yourwiki`);
+    const client = new YourWikiApi(`${address}/dev/yourwiki`, 3000, { accessToken: async (token) => token });
     expect(client.owns(`${address}/dev/yourwiki/documents/gdd-combat`)).toBe(true);
     expect(client.owns("https://example.com/documents/gdd-combat")).toBe(false);
     const who = { token, subject: null };

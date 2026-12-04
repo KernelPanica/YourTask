@@ -1,6 +1,9 @@
+import { notifier } from "../notifications/service.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
   type BulkEditInput,
+  PARENT_SUGGESTION_REASONS,
+  type ParentSuggestionInput,
   ARCHIVE_REASONS,
   PRIORITIES,
   VISIBILITIES,
@@ -17,8 +20,11 @@ import { requireAuth } from "../auth/sessions.js";
 import { nameSchema, personRefSchema } from "../directory/common.js";
 import { hierarchyService } from "./hierarchy.js";
 import { ticketService } from "./service.js";
+import { operationService, type CloneInput, type MergeInput, type BulkCloneInput } from "./operations.js";
 import { tqlService } from "./tql.js";
+import { parentSuggestionService } from "./parent-suggestions.js";
 
+const wipOverride = { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" } } } as const;
 const nullableString = { type: ["string", "null"] } as const;
 const date = { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" } as const;
 const fieldValue = {
@@ -59,6 +65,10 @@ const ticketSchema = {
   properties: {
     id: { type: "string" },
     key: { type: "string", description: "AOS-N: system-wide, never changes, never reused" },
+    historyIncomplete: { type: "boolean" },
+    importedEstimateReview: { type: "boolean" },
+    importedSize: { type: ["string", "null"], enum: ["S", "M", "L", null] },
+    roadmapGroup: { type: ["string", "null"] },
     legacyNumber: { type: ["string", "null"], description: "Old Taiga number, read-only; filled by the import" },
     number: { type: "integer" },
     spaceId: { type: "string" },
@@ -165,7 +175,175 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
   const tql = tqlService(db, tickets);
   const hierarchy = hierarchyService(db, tickets);
   const tags = ["tickets"];
+  const suggestions = parentSuggestionService(db, tickets);
+  app.post(
+    "/api/v1/tickets/parent-suggestions",
+    {
+      schema: {
+        tags,
+        summary: "Suggest up to three accessible parents for a draft ticket without saving it",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["spaceId", "typeId", "title"],
+          properties: {
+            spaceId: { type: "string", minLength: 1, maxLength: 64 },
+            typeId: { type: "string", minLength: 1, maxLength: 64 },
+            title: { ...nameSchema, maxLength: 500 },
+            templateId: { type: "string", minLength: 1, maxLength: 64 },
+            description: { type: "string", maxLength: 2000 },
+            teamId: { type: "string", minLength: 1, maxLength: 64 },
+            streamIds: {
+              type: "array",
+              maxItems: 20,
+              uniqueItems: true,
+              items: { type: "string", minLength: 1, maxLength: 64 },
+            },
+          },
+        },
+        response: {
+          200: {
+            type: "object",
+            required: ["items"],
+            properties: {
+              items: {
+                type: "array",
+                maxItems: 3,
+                items: {
+                  type: "object",
+                  required: ["key", "title", "reasons"],
+                  properties: {
+                    key: { type: "string" },
+                    title: { type: "string" },
+                    reasons: { type: "array", items: { type: "string", enum: PARENT_SUGGESTION_REASONS } },
+                  },
+                },
+              },
+            },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request) => ({
+      items: suggestions.suggest(requireAuth(request).user, request.body as ParentSuggestionInput),
+    }),
+  );
+  app.get(
+    "/api/v1/absence/people",
+    {
+      schema: {
+        tags,
+        response: {
+          200: {
+            type: "object",
+            required: ["items"],
+            properties: {
+              items: { type: "array", items: personRefSchema },
+            },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request) => ({ items: tickets.absencePeople(requireAuth(request).user) }),
+  );
+
   const one = { 200: ticketSchema, ...problemResponses };
+  const operations = operationService(db, tickets);
+  app.post(
+    "/api/v1/tickets/:key/clone",
+    {
+      schema: {
+        tags,
+        summary: "Clone a ticket with optional descendants and links; idempotent by requestId",
+        params: keyParams,
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["version", "requestId"],
+          properties: {
+            version,
+            requestId: { type: "string", minLength: 1, maxLength: 100 },
+            children: { type: "boolean" },
+            links: { type: "boolean" },
+          },
+        },
+        response: one,
+      },
+    },
+    async (request) => operations.clone(requireAuth(request).user, keyOf(request), request.body as CloneInput),
+  );
+
+  app.post(
+    "/api/v1/tickets/:key/merge",
+    {
+      schema: {
+        tags,
+        summary: "Atomically absorb duplicate tickets into this master; old keys resolve to the master",
+        params: keyParams,
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["version", "requestId", "duplicates"],
+          properties: {
+            version,
+            requestId: { type: "string", minLength: 1, maxLength: 100 },
+            duplicates: {
+              type: "array",
+              minItems: 1,
+              maxItems: 200,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["key", "version"],
+                properties: { key: { type: "string", minLength: 1 }, version },
+              },
+            },
+          },
+        },
+        response: one,
+      },
+    },
+    async (request) => operations.merge(requireAuth(request).user, keyOf(request), request.body as MergeInput),
+  );
+
+  app.post(
+    "/api/v1/tickets/bulk/clone",
+    {
+      schema: {
+        tags,
+        summary: "Clone a selection atomically with mandatory versions and bulk rights",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["tickets", "requestId"],
+          properties: {
+            requestId: { type: "string", minLength: 1, maxLength: 100 },
+            children: { type: "boolean" },
+            links: { type: "boolean" },
+            tickets: {
+              type: "array",
+              minItems: 1,
+              maxItems: 200,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["key", "version"],
+                properties: { key: { type: "string", minLength: 1 }, version },
+              },
+            },
+          },
+        },
+        response: {
+          200: { type: "object", required: ["items"], properties: { items: { type: "array", items: ticketSchema } } },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request) => ({ items: operations.bulkClone(requireAuth(request).user, request.body as BulkCloneInput) }),
+  );
+
   const keyOf = (request: { params: unknown }) => (request.params as { key: string }).key;
 
   app.get(
@@ -221,10 +399,21 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           additionalProperties: false,
           required: ["spaceId", "typeId", "title"],
           properties: {
+            wipOverride,
             spaceId: { type: "string", maxLength: 64 },
             typeId: { type: "string", maxLength: 64 },
             title: { ...nameSchema, maxLength: 500 },
             templateId: { type: "string", maxLength: 64 },
+            startDate: date,
+            endDate: date,
+            values: { type: "object", maxProperties: 100, additionalProperties: fieldValue },
+            people: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                assigneeIds: { type: "array", minItems: 1, maxItems: 1, items: { type: "string", maxLength: 64 } },
+              },
+            },
             parentKey: { type: "string", maxLength: 40, description: "Create as a child of this ticket («+ child»)" },
             childKey: { type: "string", maxLength: 40, description: "Create as a parent of this ticket («+ parent»)" },
             beforeKey: {
@@ -259,6 +448,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         summary: "Change title, description, checklist, fields, people, priority, tags, dates, blocked flag",
         params: keyParams,
         body: withVersion({
+          wipOverride,
           title: { ...nameSchema, maxLength: 500 },
           description: { type: "string", maxLength: 100_000 },
           checklist: { type: "array", maxItems: 300, items: checklistItem },
@@ -287,6 +477,37 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
   );
 
   app.post(
+    "/api/v1/tickets/:key/change-requirements",
+    {
+      schema: {
+        tags,
+        summary: "Change frozen description and acceptance criteria with an audited reason",
+        params: keyParams,
+        body: {
+          ...withVersion({
+            description: { type: "string", maxLength: 100_000 },
+            checklist: { type: "array", maxItems: 300, items: checklistItem },
+            reason: { type: "string", minLength: 1, maxLength: 2000 },
+          }),
+          required: ["version", "reason"],
+        },
+        response: one,
+      },
+    },
+    async (request) =>
+      tickets.changeRequirements(
+        requireAuth(request).user,
+        keyOf(request),
+        request.body as {
+          version: number;
+          description?: string;
+          checklist?: NonNullable<TicketPatch["checklist"]>;
+          reason: string;
+        },
+      ),
+  );
+
+  app.post(
     "/api/v1/tickets/:key/assign-me",
     { schema: { tags, summary: "Add me to the assignees", params: keyParams, body: withVersion({}), response: one } },
     async (request) =>
@@ -303,7 +524,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           "Fails with transition_blocked (422) listing what the target status requires, or when a strict order forbids the move. " +
           "A done status needs an outcome; cancelling has its own action.",
         params: keyParams,
-        body: withVersion({ statusId: { type: "string", maxLength: 64 }, outcome: { type: "string", maxLength: 40 } }, [
+        body: withVersion({ wipOverride, statusId: { type: "string", maxLength: 64 }, outcome: { type: "string", maxLength: 40 } }, [
           "statusId",
         ]),
         response: one,
@@ -313,7 +534,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       tickets.transition(
         requireAuth(request).user,
         keyOf(request),
-        request.body as { version: number; statusId: string; outcome?: string },
+        request.body as { version: number; statusId: string; outcome?: string; wipOverride?: { reason: string } },
       ),
   );
 
@@ -485,6 +706,12 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           required: ["keys"],
           properties: {
             keys: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", maxLength: 40 } },
+            versions: {
+              type: "object",
+              maxProperties: 200,
+              additionalProperties: { type: "integer", minimum: 1 },
+            },
+            values: { type: "object", maxProperties: 100, additionalProperties: fieldValue },
             status: { type: "string", maxLength: 120 },
             outcome: { type: "string", maxLength: 64 },
             priority: { type: "string", enum: ["highest", "high", "normal", "low", "lowest"] },
@@ -498,7 +725,9 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         },
       },
     },
-    async (request) => ({ items: tickets.bulk(requireAuth(request).user, request.body as BulkEditInput) }),
+    async (request) => ({
+      items: notifier(db).batch(() => tickets.bulk(requireAuth(request).user, request.body as BulkEditInput)),
+    }),
   );
 
   app.post(

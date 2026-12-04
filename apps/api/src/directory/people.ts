@@ -1,3 +1,4 @@
+import { recordSecurityEvent } from "../security/audit.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
   LOCALES,
@@ -261,7 +262,20 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
     },
     async (request) => {
       const query = request.query as { q?: string; includeDeactivated: boolean };
-      return { items: people.list(requireAuth(request).user, query.q, query.includeDeactivated) };
+      const auth = requireAuth(request);
+      const items = people.list(auth.user, query.q, query.includeDeactivated);
+      const disclosures = items
+        .filter((person) => person.id !== auth.realUser.id)
+        .map((person) => ({
+          targetId: person.id,
+          fields: Object.entries(person.catalog?.masked ?? {})
+            .filter(([, value]) => value !== null)
+            .map(([field]) => field),
+        }))
+        .filter((person) => person.fields.length > 0);
+      if (disclosures.length)
+        recordSecurityEvent(db, auth.realUser, "profile.disclose_many", { people: disclosures, masked: true });
+      return { items };
     },
   );
 
@@ -275,7 +289,17 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
         response: { 200: personSchema, ...problemResponses },
       },
     },
-    async (request) => people.get(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => {
+      const auth = requireAuth(request);
+      const person = people.get(auth.user, (request.params as { id: string }).id);
+      const fields = Object.entries(person.catalog?.masked ?? {})
+        .filter(([, value]) => value !== null)
+        .map(([field]) => field);
+      if (person.id !== auth.realUser.id && fields.length) {
+        recordSecurityEvent(db, auth.realUser, "profile.disclose", { targetId: person.id, fields, masked: true });
+      }
+      return person;
+    },
   );
 
   app.patch(

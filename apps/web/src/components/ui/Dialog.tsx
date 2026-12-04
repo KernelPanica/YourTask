@@ -1,10 +1,12 @@
 import { X } from "@phosphor-icons/react";
 import { useEffect, useId, useRef } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 
 interface DialogProps {
   children: ReactNode;
+  className?: string;
+  initialFocus?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
   title: string;
@@ -19,7 +21,7 @@ const focusableSelector = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
-export function Dialog({ children, onClose, open, title }: DialogProps) {
+export function Dialog({ children, className, initialFocus, onClose, open, title }: DialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const titleId = useId();
@@ -36,7 +38,9 @@ export function Dialog({ children, onClose, open, title }: DialogProps) {
 
     const dialog = dialogRef.current;
     const focusable = dialog?.querySelectorAll<HTMLElement>(focusableSelector);
-    (focusable?.[0] ?? dialog)?.focus();
+    if (initialFocus?.current || !dialog?.contains(previousFocus)) {
+      (initialFocus?.current ?? focusable?.[0] ?? dialog)?.focus();
+    }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -69,7 +73,7 @@ export function Dialog({ children, onClose, open, title }: DialogProps) {
       document.body.style.overflow = previousOverflow;
       previousFocus?.focus();
     };
-  }, [open]);
+  }, [open, initialFocus]);
 
   if (!open) return null;
 
@@ -83,7 +87,7 @@ export function Dialog({ children, onClose, open, title }: DialogProps) {
       <div
         aria-labelledby={titleId}
         aria-modal="true"
-        className="ui-dialog"
+        className={className ? `ui-dialog ${className}` : "ui-dialog"}
         ref={dialogRef}
         role="dialog"
         tabIndex={-1}

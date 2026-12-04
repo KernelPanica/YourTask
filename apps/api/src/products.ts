@@ -39,14 +39,14 @@ export function productDirectory(options: {
   const fetcher: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
   const now = options.now ?? Date.now;
   const self = normalize({ id: CURRENT_SITE, url: `${options.publicUrl.replace(/\/+$/, "")}/` }) as SiteProduct;
-  const yourspace = normalize({ id: "yourspace", url: options.yourspaceUrl }) as SiteProduct;
+  const yourspace = normalize({ id: "yourspace", url: options.yourspaceUrl });
   let cached: { at: number; list: SiteProduct[] } | null = null;
   let pending: Promise<SiteProduct[]> | null = null;
 
   /** Текущий сайт есть всегда, YourSpace — тоже; порядок — по общему правилу. */
   const finish = (list: SiteProduct[]) => {
     const byId = new Map(list.map((item) => [item.id, item]));
-    if (!byId.has("yourspace")) byId.set("yourspace", yourspace);
+    if (yourspace && !byId.has("yourspace")) byId.set("yourspace", yourspace);
     if (!byId.has(CURRENT_SITE)) byId.set(CURRENT_SITE, self);
     return sortProducts([...byId.values()]);
   };
@@ -70,6 +70,7 @@ export function productDirectory(options: {
 
   return {
     async list(): Promise<SiteProduct[]> {
+      if (!options.yourspaceUrl) return finish([]);
       if (cached && now() - cached.at < TTL_MS) return cached.list;
       pending ??= load().finally(() => {
         pending = null;

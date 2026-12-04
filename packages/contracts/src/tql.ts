@@ -91,14 +91,14 @@ export const TQL_FIELDS: readonly TqlFieldInfo[] = [
   f("archived", "bool"),
   f("legacyNumber", "text", { sortable: true }),
   f("involvedTeams", "team", { multi: true }),
-  f("coordinator", "person", { pending: "R-2.29" }),
-  f("owner", "person", { pending: "R-2.30" }),
+  f("coordinator", "person"),
+  f("owner", "person"),
   f("tester", "person"),
-  f("rework", "bool", { pending: "R-2.30" }),
-  f("foundIn", "custom", { pending: "R-2.30" }),
-  f("bugDecision", "custom", { pending: "R-2.30" }),
-  f("reworkRounds", "number", { pending: "R-2.30" }),
-  f("fixState", "custom", { pending: "R-2.30" }),
+  f("rework", "bool"),
+  f("foundIn", "enum"),
+  f("bugDecision", "enum"),
+  f("reworkRounds", "number", { sortable: true }),
+  f("fixState", "enum"),
   f("tenure", "number", { pending: "R-2.34" }),
   f("dueShifts", "number", { sortable: true }),
   f("actualStart", "datetime", { sortable: true }),
@@ -173,7 +173,8 @@ export const TQL_FUNCTIONS: readonly TqlFunctionInfo[] = [
   { name: "linkedTo", role: "predicate", args: ["key", "linkType"], required: 1 },
   { name: "causedBy", role: "predicate", args: ["key"], required: 1 },
   { name: "parentTrace", role: "predicate", args: ["key"], required: 1 },
-  { name: "overloaded", role: "predicate", args: [], required: 0, pending: "YT-19" },
+  { name: "aged", role: "predicate", args: [], required: 0 },
+  { name: "overloaded", role: "predicate", args: [], required: 0 },
 ];
 
 const FUNCTION_BY_LOWER = new Map(TQL_FUNCTIONS.map((fn) => [fn.name.toLowerCase(), fn]));
@@ -924,7 +925,12 @@ export interface SavedFilter {
   shared: boolean;
   owner: { id: string; name: string } | null;
   canEdit: boolean;
+  subscribed?: boolean;
   updatedAt: string;
+}
+
+export interface SavedFilterSubscription {
+  enabled: boolean;
 }
 
 export interface SavedFilterInput {

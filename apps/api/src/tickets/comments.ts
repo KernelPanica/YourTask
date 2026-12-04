@@ -6,6 +6,7 @@ import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, type UserRow } from "../auth/sessions.js";
 import { createdAsTest, personRefSchema, toPersonRef, type PersonRefRow } from "../directory/common.js";
 import { placeholders } from "../ticket-types/common.js";
+import { ABSENCE_REASON, canReadAbsenceReason, isAbsenceType } from "./absence.js";
 import { historyService } from "./history.js";
 import { ticketService } from "./service.js";
 import { excerptOf, notifier } from "../notifications/service.js";
@@ -322,7 +323,7 @@ const keyParams = {
 } as const;
 const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", maxLength: 64 } } } as const;
 /** Записи журнала, ссылающиеся на другой тикет: raw — его id. */
-const LINK_FIELDS = new Set(["parents", "children", "links"]);
+const LINK_FIELDS = new Set(["parents", "children", "links", "mergedFrom", "mergedInto"]);
 
 const bodySchema = {
   type: "object",
@@ -330,6 +331,57 @@ const bodySchema = {
   required: ["body"],
   properties: { body: { type: "string", maxLength: 50_000 } },
 } as const;
+
+export function projectTicketHistory(
+  db: Database,
+  tickets: ReturnType<typeof ticketService>,
+  viewer: UserRow,
+  key: string,
+) {
+  const history = historyService(db);
+  const { row, acc } = tickets.load(viewer, key);
+  // Маска полей и недоступные связанные тикеты действуют и в журнале (R-2.20, R-2.17).
+  const masked = tickets.access.maskedFields(acc.profiles);
+  if (isAbsenceType(row.type_id) && !canReadAbsenceReason(db, viewer, row.id, acc.profiles)) masked.add(ABSENCE_REASON);
+  // The old journal is never rewritten. Each absorbed journal keeps its original access masks.
+  const aliases = db.prepare("SELECT source_id FROM ticket_redirects WHERE target_id = ?").all(row.id) as {
+    source_id: string;
+  }[];
+  const items = history
+    .list(row.id)
+    .filter((entry) => !(entry.field.startsWith("values.") && masked.has(entry.field.slice(7))));
+  for (const alias of aliases) {
+    const sourceAccess = tickets.access.evaluate(viewer, alias.source_id);
+    if (sourceAccess.level !== "full") continue;
+    const sourceMasks = tickets.access.maskedFields(sourceAccess.profiles);
+    items.push(
+      ...history
+        .list(alias.source_id)
+        .filter(
+          (entry) =>
+            !(
+              entry.field.startsWith("values.") &&
+              (sourceMasks.has(entry.field.slice(7)) || masked.has(entry.field.slice(7)))
+            ),
+        ),
+    );
+  }
+  items.sort((a, b) => b.id - a.id);
+  const linked = items
+    .filter((entry) => LINK_FIELDS.has(entry.field))
+    .flatMap((entry) => [entry.from?.raw, entry.to?.raw])
+    .filter((raw): raw is string => typeof raw === "string");
+  const accs = tickets.access.evaluateMany(viewer, linked);
+  const hide = (value: HistoryValue | null) =>
+    value && typeof value.raw === "string" && (accs.get(value.raw)?.level ?? "none") === "none"
+      ? { raw: null, text: "" }
+      : value;
+  return {
+    items: items.map((entry) =>
+      LINK_FIELDS.has(entry.field) ? { ...entry, from: hide(entry.from), to: hide(entry.to) } : entry,
+    ),
+  };
+}
 
 export const historyRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (
   app,
@@ -356,26 +408,7 @@ export const historyRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string
     },
     async (request) => {
       const viewer = requireAuth(request).user;
-      const { row, acc } = tickets.load(viewer, (request.params as { key: string }).key);
-      // Маска полей и недоступные связанные тикеты действуют и в журнале (R-2.20, R-2.17).
-      const masked = tickets.access.maskedFields(acc.profiles);
-      const items = history
-        .list(row.id)
-        .filter((entry) => !(entry.field.startsWith("values.") && masked.has(entry.field.slice(7))));
-      const linked = items
-        .filter((entry) => LINK_FIELDS.has(entry.field))
-        .flatMap((entry) => [entry.from?.raw, entry.to?.raw])
-        .filter((raw): raw is string => typeof raw === "string");
-      const accs = tickets.access.evaluateMany(viewer, linked);
-      const hide = (value: HistoryValue | null) =>
-        value && typeof value.raw === "string" && (accs.get(value.raw)?.level ?? "none") === "none"
-          ? { raw: null, text: "" }
-          : value;
-      return {
-        items: items.map((entry) =>
-          LINK_FIELDS.has(entry.field) ? { ...entry, from: hide(entry.from), to: hide(entry.to) } : entry,
-        ),
-      };
+      return projectTicketHistory(db, tickets, viewer, (request.params as { key: string }).key);
     },
   );
 
@@ -396,8 +429,10 @@ export const historyRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string
     async (request, reply) => {
       const auth = requireAuth(request);
       const { row: ticket, acc } = tickets.load(auth.user, (request.params as { key: string }).key);
-      const periods = history.statusPeriods(ticket.id);
-      if ((request.query as { format: string }).format !== "csv") return { key: ticket.key, items: periods };
+      const historyIncomplete = ticket.history_incomplete === 1;
+      const periods = isAbsenceType(ticket.type_id) || historyIncomplete ? [] : history.statusPeriods(ticket.id);
+      if ((request.query as { format: string }).format !== "csv")
+        return { key: ticket.key, items: periods, ...(historyIncomplete ? { historyIncomplete } : {}) };
       // Выгрузка — отдельное право; каждый экспорт пишется в журнал безопасности (R-2.20, R-3.2).
       tickets.requireRight(acc, "export");
       tickets.access.log(auth.realUser, "export.status_history", { key: ticket.key, format: "csv" });
@@ -410,6 +445,7 @@ export const historyRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string
             .join(","),
         ),
       ].join("\n");
+      if (historyIncomplete) reply.header("X-YourTask-History-Incomplete", "true");
       return reply
         .type("text/csv; charset=utf-8")
         .header("Content-Disposition", `attachment; filename="${ticket.key}-statuses.csv"`)

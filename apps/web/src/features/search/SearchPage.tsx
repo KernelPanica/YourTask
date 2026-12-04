@@ -1,8 +1,15 @@
-import { FloppyDisk, MagnifyingGlass, ShareNetwork, Trash, UserCircle } from "@phosphor-icons/react";
+import { MechanicHint } from "../onboarding/MechanicHint";
+import { Bell, BellSlash, FloppyDisk, MagnifyingGlass, ShareNetwork, Trash, UserCircle } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { BulkEditInput, SavedFilter, TicketSummary, TqlProblem } from "@yourtask/contracts";
+import type {
+  BulkEditInput,
+  SavedFilter,
+  SavedFilterSubscription,
+  TicketSummary,
+  TqlProblem,
+} from "@yourtask/contracts";
 import { api, ApiError } from "../../api/client";
 import {
   useDeleteFilter,
@@ -14,12 +21,50 @@ import {
   useTicketTypes,
   useVocabulary,
 } from "../../api/hooks";
-import { Badge, Button, Card, Dialog, Input, Select } from "../../components/ui";
+import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
-import { QueryEditor, TqlProblemView } from "./QueryEditor";
+import { QueryEditor } from "./QueryEditor";
+
+const SEARCH_PRESETS: { title: MessageKey; description: MessageKey; query: string }[] = [
+  {
+    title: "search.preset.mineActive.title",
+    description: "search.preset.mineActive.description",
+    query: "assignee = me() AND statusCategory = active ORDER BY updated DESC",
+  },
+  {
+    title: "search.preset.overdue.title",
+    description: "search.preset.overdue.description",
+    query: "due < today() AND statusCategory != done ORDER BY due ASC",
+  },
+  {
+    title: "search.preset.unassigned.title",
+    description: "search.preset.unassigned.description",
+    query: "assignee is empty AND statusCategory != done ORDER BY priority DESC",
+  },
+  {
+    title: "search.preset.recentlyUpdated.title",
+    description: "search.preset.recentlyUpdated.description",
+    query: "updated >= daysAgo(7) ORDER BY updated DESC",
+  },
+  {
+    title: "search.preset.activeBugs.title",
+    description: "search.preset.activeBugs.description",
+    query: "type = bug AND statusCategory = active ORDER BY priority DESC",
+  },
+  {
+    title: "search.preset.recentlyCreated.title",
+    description: "search.preset.recentlyCreated.description",
+    query: "created >= daysAgo(14) ORDER BY created DESC",
+  },
+  {
+    title: "search.preset.text.title",
+    description: "search.preset.text.description",
+    query: 'text ~ "камера"',
+  },
+];
 
 /**
  * Поиск (R-2.28; YT-15): запрос TQL чипами или текстом, полнотекст, сохранённые фильтры — личные и общие.
@@ -69,6 +114,7 @@ export function SearchPage() {
       <div className="search-layout">
         <div className="search-main">
           <Card className="form-stack">
+            <MechanicHint id="filters" />
             <Select label={t("search.space")} onChange={(event) => run(draft, event.target.value)} value={spaceSlug}>
               <option value="">{t("search.allSpaces")}</option>
               {(spaces.data?.items ?? []).map((item) => (
@@ -77,13 +123,18 @@ export function SearchPage() {
                 </option>
               ))}
             </Select>
-            <QueryEditor onChange={setDraft} onSubmit={run} value={draft} vocabulary={vocabulary.data} />
+            <QueryEditor
+              onChange={setDraft}
+              onSubmit={run}
+              serverProblem={draft === applied ? serverProblem : null}
+              value={draft}
+              vocabulary={vocabulary.data}
+            />
             <div className="page-actions">
               <Button onClick={() => run(draft)} type="button">
                 <MagnifyingGlass aria-hidden="true" size={16} /> {t("search.run")}
               </Button>
             </div>
-            {serverProblem && draft === applied ? <TqlProblemView problem={serverProblem} text={applied} /> : null}
             {applied && !serverProblem ? (
               <form
                 className="inline-form search-save"
@@ -116,7 +167,7 @@ export function SearchPage() {
                   />
                   {space ? t("search.forEveryone", { space: space.name }) : t("search.forEveryoneNoSpace")}
                 </label>
-                <Button loading={save.isPending} type="submit" variant="secondary">
+                <Button disabled={!name.trim()} loading={save.isPending} type="submit" variant="secondary">
                   <FloppyDisk aria-hidden="true" size={16} /> {t("search.save")}
                 </Button>
               </form>
@@ -136,23 +187,21 @@ export function SearchPage() {
                   ? ` · ${t("search.shown", { count: result.data.items.length })}`
                   : ""}
               </p>
-              <BulkResults items={result.data.items} />
+              {result.data.items.length ? <BulkResults items={result.data.items} /> : null}
             </section>
           ) : null}
           {!applied ? (
             <Card className="empty-state">
               <MagnifyingGlass aria-hidden="true" size={32} />
-              <p>{t("search.empty")}</p>
-              <ul className="search-examples">
-                {[
-                  "assignee = me() and statusCategory = active",
-                  "due < today() and statusCategory != done",
-                  "stream = GD or assignee.guild = GD",
-                  'text ~ "камера"',
-                ].map((example) => (
-                  <li key={example}>
-                    <button className="link-button" onClick={() => run(example)} type="button">
-                      <code>{example}</code>
+              <h2>{t("search.empty")}</h2>
+              <p className="ui-field__hint">{t("search.presetsHint")}</p>
+              <ul className="tql-presets">
+                {SEARCH_PRESETS.map((preset) => (
+                  <li key={preset.title}>
+                    <button className="tql-preset" onClick={() => setDraft(preset.query)} type="button">
+                      <strong>{t(preset.title)}</strong>
+                      <span>{t(preset.description)}</span>
+                      <code>{preset.query}</code>
                     </button>
                   </li>
                 ))}
@@ -217,6 +266,7 @@ function FilterList({
                 {filter.name}
               </button>
               {filter.shared && filter.owner ? <span className="ui-field__hint"> · {filter.owner.name}</span> : null}
+              <FilterSubscription filter={filter} />
               {filter.canEdit ? (
                 <button
                   aria-label={t("search.deleteFilter", { name: filter.name })}
@@ -234,6 +284,44 @@ function FilterList({
         <p className="ui-field__hint">{t("search.noFilters")}</p>
       )}
     </Card>
+  );
+}
+
+function FilterSubscription({ filter }: { filter: SavedFilter }) {
+  const { t } = useI18n();
+  const errorText = useErrorText();
+  const client = useQueryClient();
+  const subscription = useMutation({
+    mutationFn: () =>
+      api<SavedFilterSubscription>(`/api/v1/filters/${encodeURIComponent(filter.id)}/subscription`, {
+        method: filter.subscribed ? "DELETE" : "PUT",
+      }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["search", "filters"] }),
+  });
+  const label = t(filter.subscribed ? "search.unsubscribeFilter" : "search.subscribeFilter", { name: filter.name });
+  return (
+    <span className="saved-filters__subscription">
+      <button
+        aria-label={label}
+        aria-pressed={Boolean(filter.subscribed)}
+        className="ui-icon-button"
+        disabled={subscription.isPending}
+        onClick={() => subscription.mutate()}
+        title={label}
+        type="button"
+      >
+        {filter.subscribed ? (
+          <Bell aria-hidden="true" size={16} weight="fill" />
+        ) : (
+          <BellSlash aria-hidden="true" size={16} />
+        )}
+      </button>
+      {subscription.isError ? (
+        <span className="ui-field__error" role="alert">
+          {errorText(subscription.error)}
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -359,7 +447,7 @@ function ResultList({
                 type="checkbox"
               />
             ) : null}
-            {type ? <TypeMark color={type.color} icon={type.icon} /> : null}
+            {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} /> : null}
             <Link onClick={onPick} to={`/tickets/${item.key}`}>
               <span className="ticket-key">{item.key}</span> {item.title}
             </Link>
@@ -372,98 +460,5 @@ function ResultList({
         );
       })}
     </ul>
-  );
-}
-
-/** Ctrl+K — командная строка (R-2.28): поиск по ключу, названию, описанию и старому номеру; Enter — открыть. */
-export function CommandPalette() {
-  const { t } = useI18n();
-  const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setOpen(true);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
-  useEffect(() => {
-    const timer = setTimeout(() => setQuery(text), 200);
-    return () => clearTimeout(timer);
-  }, [text]);
-  useEffect(() => setActive(0), [query]);
-  const result = useSearch(open ? query : "", "", 8);
-  const items = result.data?.items ?? [];
-  const close = () => {
-    setOpen(false);
-    setText("");
-    setQuery("");
-  };
-  const problem =
-    result.error instanceof ApiError && result.error.code === "tql_invalid"
-      ? (result.error.problem?.tql as TqlProblem)
-      : null;
-  return (
-    <Dialog onClose={close} open={open} title={t("palette.title")}>
-      <form
-        className="form-stack palette"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const picked = items[active];
-          if (picked) navigate(`/tickets/${picked.key}`);
-          else navigate(`/search?q=${encodeURIComponent(text)}`);
-          close();
-        }}
-      >
-        <Input
-          autoFocus
-          hint={t("palette.hint")}
-          label={t("palette.label")}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowDown" && items.length) {
-              event.preventDefault();
-              setActive((active + 1) % items.length);
-            }
-            if (event.key === "ArrowUp" && items.length) {
-              event.preventDefault();
-              setActive((active - 1 + items.length) % items.length);
-            }
-          }}
-          value={text}
-        />
-        {problem ? <TqlProblemView problem={problem} text={query} /> : null}
-        {query && result.data ? (
-          <>
-            <p className="ui-field__hint" role="status">
-              {t("search.found", { count: result.data.total, ms: result.data.tookMs })}
-            </p>
-            <ul className="search-list palette__list" role="listbox" aria-label={t("search.results")}>
-              {items.map((item, index) => (
-                <li
-                  aria-selected={index === active}
-                  className={index === active ? "is-active" : ""}
-                  key={item.id}
-                  role="option"
-                >
-                  <Link onClick={close} to={`/tickets/${item.key}`}>
-                    <span className="ticket-key">{item.key}</span> {item.title}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            <Link onClick={close} to={`/search?q=${encodeURIComponent(query)}`}>
-              {t("palette.all")}
-            </Link>
-          </>
-        ) : null}
-      </form>
-    </Dialog>
   );
 }

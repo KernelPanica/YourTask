@@ -1,9 +1,15 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { SessionStore } from "../src/auth/sessions.js";
+import { orm } from "../src/db/index.js";
+import { testConfig } from "../src/config.js";
 import { createTestApp, csrf, me, signIn } from "./helpers.js";
 
 let app: FastifyInstance;
-afterEach(async () => app?.close());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await app?.close();
+});
 
 describe("sessions can be revoked", () => {
   test("a user lists sessions and revokes another device", async () => {
@@ -51,6 +57,26 @@ describe("sessions can be revoked", () => {
     const response = await anna.request("DELETE", `/api/v1/me/sessions/${benSession}`, undefined, await csrf(anna));
     expect(response.json().code).toBe("not_found");
     expect((await me(ben)).statusCode).toBe(200);
+    const own = (await anna.request("GET", "/api/v1/me/sessions")).json().items;
+    expect(own).toHaveLength(1);
+    expect(own[0].id).not.toBe(benSession);
+    expect(Object.keys(own[0]).sort()).toEqual(
+      ["createdAt", "current", "expiresAt", "id", "ip", "lastSeenAt", "method", "mfa", "userAgent"].sort(),
+    );
+  });
+
+  test("revoking the current session requires CSRF and leaves another device signed in", async () => {
+    app = await createTestApp();
+    const laptop = (await signIn(app)).user;
+    const phone = (await signIn(app)).user;
+    const id = (await me(laptop)).json().session.id;
+    expect((await laptop.request("DELETE", `/api/v1/me/sessions/${id}`)).statusCode).toBe(403);
+    expect((await laptop.request("POST", "/api/v1/me/sessions/revoke-others")).statusCode).toBe(403);
+    const response = await laptop.request("DELETE", `/api/v1/me/sessions/${id}`, undefined, await csrf(laptop));
+    expect(response.statusCode).toBe(204);
+    expect(response.headers["set-cookie"]).toContain("Max-Age=0");
+    expect((await me(laptop)).statusCode).toBe(401);
+    expect((await me(phone)).statusCode).toBe(200);
   });
 
   test("an administrator revokes all sessions of a user; members cannot", async () => {
@@ -76,4 +102,46 @@ describe("sessions can be revoked", () => {
     expect(response.json()).toEqual({ revoked: 1 });
     expect((await me(anna)).statusCode).toBe(401);
   });
+});
+
+describe("session inactivity", () => {
+  test("inactive sessions are rejected and hidden, while recent activity extends the idle window", async () => {
+    app = await createTestApp({ sessionIdleMinutes: 5 });
+    const first = (await signIn(app)).user;
+    const second = (await signIn(app)).user;
+    const started = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(started + 4 * 60_000);
+    expect((await me(first)).statusCode).toBe(200);
+    clock.mockReturnValue(started + 5 * 60_000);
+    expect((await me(second)).statusCode).toBe(401);
+    expect((await first.request("GET", "/api/v1/me/sessions")).json().items).toHaveLength(1);
+    clock.mockReturnValue(started + 10 * 60_000);
+    expect((await me(first)).statusCode).toBe(401);
+  });
+
+  test("sign out everywhere revokes this device and all other devices with CSRF protection", async () => {
+    app = await createTestApp();
+    const first = (await signIn(app)).user;
+    const second = (await signIn(app)).user;
+    const headers = await csrf(first);
+    expect((await first.request("POST", "/api/v1/me/sessions/revoke-all")).statusCode).toBe(403);
+    const result = await first.request("POST", "/api/v1/me/sessions/revoke-all", undefined, headers);
+    expect(result.json()).toEqual({ revoked: 2 });
+    expect(result.headers["set-cookie"]).toContain("Max-Age=0");
+    expect((await me(first)).statusCode).toBe(401);
+    expect((await me(second)).statusCode).toBe(401);
+  });
+});
+
+test("non-touching validation cannot keep an idle session alive", async () => {
+  app = await createTestApp({ sessionIdleMinutes: 5 });
+  const user = (await signIn(app)).user;
+  const store = new SessionStore(orm(app.db), testConfig().secretKey, 168, 5);
+  const token = user.jar.get("yourtask_session");
+  const started = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(started + 4 * 60_000);
+  expect(store.resolve(token, false)).not.toBeNull();
+  clock.mockReturnValue(started + 5 * 60_000);
+  expect(store.resolve(token, false)).toBeNull();
 });

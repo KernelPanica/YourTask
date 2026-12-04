@@ -64,6 +64,7 @@ describe("workspace", () => {
     });
     renderApp("/", "ru");
     await userEvent.click(await screen.findByRole("link", { name: /Тестовое пространство/ }));
+    await userEvent.click(await screen.findByRole("link", { name: "Тикеты" }));
     expect(await screen.findByText("В пространстве пока нет тикетов")).toBeInTheDocument();
   });
 
@@ -93,9 +94,10 @@ describe("workspace", () => {
       within(me)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Сессии", "Профиль"]);
+    ).toEqual(["Сессии"]);
     expect(within(me).getByRole("button", { name: "Уведомления" })).toBeInTheDocument();
-    expect(within(me).getByRole("link", { name: "Профиль" })).toHaveAttribute("href", "/people/u1");
+    await userEvent.click(screen.getByRole("button", { name: "Аккаунт: Анна Тестова" }));
+    expect(screen.getByRole("link", { name: "Профиль" })).toHaveAttribute("href", "/people/u1");
     for (const href of ["/types", "/fields", "/estimates", "/link-types", "/attachment-settings", "/access"]) {
       expect(nav.querySelector(`a[href="${href}"]`)).toBeNull();
     }
@@ -113,23 +115,25 @@ describe("workspace", () => {
       within(nav)
         .getAllByRole("group")
         .map((group) => group.getAttribute("aria-label")),
-    ).toEqual(["Organization", "My boards", "Me", "Ticket setup"]);
+    ).toEqual(["Organization", "My boards", "Me", "Administration", "Ticket setup"]);
     const setup = within(nav).getByRole("group", { name: "Ticket setup" });
     for (const href of ["/types", "/fields", "/estimates", "/link-types", "/attachment-settings", "/access"]) {
       expect(setup.querySelector(`a[href="${href}"]`)).toBeInTheDocument();
     }
     expect(nav.querySelector('a[href="/api/docs"]')).toBeInTheDocument();
-    expect(within(nav).getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/people/u1");
+    await userEvent.click(screen.getByRole("button", { name: "Account: Анна Тестова" }));
+    expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/people/u1");
   });
 
-  test("self profile activates Profile without activating People", async () => {
+  test("self profile activates account Profile without activating People", async () => {
     mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
       "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
     });
     renderApp("/people/u1", "en");
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
-    expect(within(nav).getByRole("link", { name: "Profile" })).toHaveAttribute("aria-current", "page");
+    await userEvent.click(screen.getByRole("button", { name: "Account: Анна Тестова" }));
+    expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: "People" })).not.toHaveAttribute("aria-current", "page");
   });
 
@@ -210,6 +214,81 @@ describe("workspace", () => {
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/me/sessions/s2")).toBe(true);
   });
 
+  test("sign out everywhere clears the authenticated interface", async () => {
+    let signedIn = true;
+    const calls = mockApi({
+      "GET /api/v1/me": () => (signedIn ? { status: 200, body: meFixture("en") } : problem(401, "unauthenticated")),
+      "GET /api/v1/me/sessions": () => ({ status: 200, body: { items: [] } }),
+      "POST /api/v1/me/sessions/revoke-all": () => {
+        signedIn = false;
+        return { status: 200, body: { revoked: 2 } };
+      },
+    });
+    renderApp("/settings/sessions", "en");
+    await userEvent.click(await screen.findByRole("button", { name: "Sign out on all devices" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to YourTask" })).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/me/sessions/revoke-all")).toBe(true);
+  });
+
+  test("revoking the current session clears the authenticated interface", async () => {
+    const calls = mockApi({
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
+      "GET /api/v1/me/sessions": () => ({
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "s1",
+              current: true,
+              method: "password",
+              mfa: false,
+              userAgent: "Firefox",
+              ip: null,
+              createdAt: "2026-11-16T10:00:00Z",
+              lastSeenAt: "2026-11-16T10:00:00Z",
+              expiresAt: "2030-01-01T00:00:00Z",
+            },
+          ],
+        },
+      }),
+      "DELETE /api/v1/me/sessions/s1": () => ({ status: 204 }),
+    });
+    renderApp("/settings/sessions", "en");
+    expect(await screen.findByText("This session")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to YourTask" })).toBeInTheDocument();
+    const deletion = calls.find((call) => call.method === "DELETE");
+    expect(deletion?.init?.headers).toMatchObject({ "x-yourtask-csrf": "csrf-1" });
+  });
+
+  test("session termination errors are visible", async () => {
+    mockApi({
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
+      "GET /api/v1/me/sessions": () => ({
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "s2",
+              current: false,
+              method: "google",
+              mfa: false,
+              userAgent: "Phone",
+              ip: null,
+              createdAt: "2026-11-16T10:00:00Z",
+              lastSeenAt: "2026-11-16T10:00:00Z",
+              expiresAt: "2030-01-01T00:00:00Z",
+            },
+          ],
+        },
+      }),
+      "DELETE /api/v1/me/sessions/s2": () => problem(500, "internal_error"),
+    });
+    renderApp("/settings/sessions", "en");
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Server error. It has been logged.");
+  });
+
   test("API errors are shown with the request id", async () => {
     mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
@@ -234,7 +313,7 @@ describe("sidebar layout", () => {
     fireEvent.keyDown(separator, { key: "Home" });
     expect(separator).toHaveAttribute("aria-valuenow", "72");
     expect(document.querySelector(".app-shell")).toHaveClass("is-sidebar-compact");
-    expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("title", "Profile");
+    expect(screen.getByRole("link", { name: "People" })).toHaveAttribute("title", "People");
     fireEvent.keyDown(separator, { key: "ArrowRight" });
     expect(localStorage.getItem("yourtask.sidebar-width")).toBe("88");
     Object.defineProperty(separator, "setPointerCapture", { value: () => {} });

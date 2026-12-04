@@ -114,6 +114,8 @@ describe("OIDC adapter for YourSpace", () => {
       {
         profile: "production",
         publicUrl: "https://task.example",
+        yourspaceUrl: issuer,
+        secureCookies: true,
         seedTestData: false,
         yourspace: config,
         yourwiki: { mode: "off" },
@@ -275,4 +277,39 @@ describe("OIDC adapter for YourSpace", () => {
     const response = await client(app).request("GET", "/api/v1/auth/login");
     expect(location(response)).toBe("/login?error=identity_provider_error");
   });
+});
+
+test("standard external OIDC accepts a signed sub without email or YourSpace claims", async () => {
+  const fake = fakeYourSpace((nonce) => ({
+    iss: issuer,
+    aud: "yourtask",
+    exp: Math.floor(Date.now() / 1000) + 60,
+    nonce,
+    sub: "external-person",
+    yourspace_role: "superadmin",
+  }));
+  const provider = new OidcYourSpace(config, fake.fetchImpl, true);
+  const url = await provider.authorizationUrl({
+    state: "state",
+    nonce: "nonce",
+    codeChallenge: "challenge",
+    redirectUri: "https://task.example.org/api/v1/auth/callback",
+    method: "google",
+    requireMfa: false,
+  });
+  expect(new URL(url).searchParams.has("yourspace_method")).toBe(false);
+  fake.rememberNonce(url);
+  const identity = await provider.exchange({
+    code: "code",
+    codeVerifier: "verifier",
+    redirectUri: "https://task.example.org/api/v1/auth/callback",
+    nonce: "nonce",
+  });
+  expect(identity).toMatchObject({ subject: "external-person", email: "", name: "external-person", mfa: false });
+  expect(identity.role).toBeUndefined();
+  expect(fake.requests.map((request) => new URL(request.url).pathname)).toEqual([
+    "/.well-known/openid-configuration",
+    "/token",
+    "/oauth/jwks",
+  ]);
 });

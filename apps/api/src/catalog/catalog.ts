@@ -106,6 +106,7 @@ export class YourSpaceCatalog implements Catalog {
     try {
       response = await this.fetchImpl(`${this.config.issuer}${path}`, {
         headers: { Authorization: `Basic ${Buffer.from(credentials).toString("base64")}`, Accept: "application/json" },
+        redirect: "error",
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
@@ -134,5 +135,22 @@ export class YourSpaceCatalog implements Catalog {
 
   profileUrl(id: string) {
     return `${this.config.issuer}/people/${encodeURIComponent(id)}`;
+  }
+}
+
+/** External OIDC has no directory API. Fail closed without making network calls. */
+export class DisabledCatalog implements Catalog {
+  readonly kind = "yourspace" as const;
+  async list(): Promise<CatalogPerson[]> {
+    throw new CatalogError("YourSpace directory is not configured");
+  }
+  async profile(): Promise<CatalogProfileData | null> {
+    throw new CatalogError("YourSpace directory is not configured");
+  }
+  async events(): Promise<{ items: CatalogEvent[]; next: number }> {
+    throw new CatalogError("YourSpace directory is not configured");
+  }
+  profileUrl(): string {
+    return "";
   }
 }

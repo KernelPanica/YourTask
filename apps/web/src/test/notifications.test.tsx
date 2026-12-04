@@ -50,11 +50,40 @@ const openBell = async () => {
 };
 
 describe("bell", () => {
+  test("a handoff and a requirements revision have distinct messages", async () => {
+    api(() => [
+      note("handoff", {
+        kind: "status_action_required",
+        entries: [
+          {
+            ticket: ticket("AOS-5", "Скрипт смены камеры"),
+            from: "Creation",
+            to: "Test",
+            excerpt: null,
+            commentId: null,
+          },
+        ],
+      }),
+      note("revision", { kind: "requirements_changed" }),
+    ]);
+    renderApp("/");
+    const panel = await openBell();
+    expect(within(panel).getByText(/От вас ждут действия в статусе «Test»/)).toBeVisible();
+    expect(within(panel).getByText(/Бен Тестер изменил требования/)).toBeVisible();
+  });
+
+  test("saved filter matches have their own bell message", async () => {
+    api(() => [note("filter-match", { kind: "filter_matched", actor: null })]);
+    renderApp("/");
+    const panel = await openBell();
+    expect(within(panel).getByText(/Новые совпадения сохранённого фильтра: AOS-5/)).toBeVisible();
+  });
+
   test("the notification panel closes when another navigation control receives focus", async () => {
     api(() => [note("n1", {})]);
     renderApp("/");
     await openBell();
-    fireEvent.focusIn(screen.getByRole("link", { name: "Профиль" }));
+    fireEvent.focusIn(screen.getByRole("button", { name: /Аккаунт:/ }));
     expect(screen.queryByRole("region", { name: "Уведомления" })).toBeNull();
   });
 
@@ -184,8 +213,51 @@ describe("settings and bulk edit", () => {
       },
     });
     renderApp("/settings/notifications");
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Смена статуса/ }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /^Смена статуса/ }));
     await waitFor(() => expect(saved).toEqual({ items: [{ kind: "status_changed", enabled: false }] }));
+  });
+
+  test("email preferences save the morning schedule and validate the time zone", async () => {
+    let email = { enabled: true, mode: "batched", timeZone: "UTC", available: true };
+    let saved: unknown;
+    api(() => [], {
+      "GET /api/v1/me/notification-settings": () => ({ status: 200, body: { items: [], email } }),
+      "PUT /api/v1/me/notification-settings": (init) => {
+        saved = JSON.parse(String(init?.body));
+        email = { ...email, ...(saved as { email: typeof email }).email };
+        return { status: 200, body: { items: [], email } };
+      },
+    });
+    renderApp("/settings/notifications");
+    fireEvent.change(await screen.findByLabelText("Расписание доставки"), { target: { value: "morning" } });
+    const zone = screen.getByLabelText("Часовой пояс");
+    fireEvent.change(zone, { target: { value: "Mars/Olympus" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки почты" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Укажите корректный часовой пояс");
+    expect(saved).toBeUndefined();
+    fireEvent.change(zone, { target: { value: "Europe/Moscow" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки почты" }));
+    await waitFor(() =>
+      expect(saved).toEqual({ email: { enabled: true, mode: "morning", timeZone: "Europe/Moscow" } }),
+    );
+    expect(await screen.findByText("Сохранено")).toBeInTheDocument();
+  });
+
+  test("unconfigured email explains availability and preserves bell controls", async () => {
+    api(() => [], {
+      "GET /api/v1/me/notification-settings": () => ({
+        status: 200,
+        body: {
+          items: [],
+          email: { enabled: false, mode: "batched", timeZone: "UTC", available: false },
+        },
+      }),
+    });
+    renderApp("/settings/notifications");
+    expect(await screen.findByText(/Доставка почты не настроена/)).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "Получать уведомления на почту" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Сохранить настройки почты" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /^Смена статуса/ })).toBeEnabled();
   });
 
   test("search results: select all → status for everyone in one bulk request", async () => {

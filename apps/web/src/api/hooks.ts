@@ -56,7 +56,6 @@ import type {
   DimensionInput,
   FeatureTeam,
   FeatureTeamInput,
-  Locale,
   Me,
   Page,
   Person,
@@ -96,22 +95,38 @@ export function useMe() {
   });
 }
 
-export function useUpdateLocale() {
+function useProfilePreference<Key extends "locale" | "animationsEnabled">(key: Key) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (locale: Locale) => api<Me>("/api/v1/me", { method: "PATCH", body: JSON.stringify({ locale }) }),
-    onSuccess: (me) => client.setQueryData(keys.me, me),
+    mutationFn: (value: NonNullable<Me["user"][Key]>) =>
+      api<Me>("/api/v1/me", { method: "PATCH", body: JSON.stringify({ [key]: value }) }),
+    onSuccess: (saved) =>
+      client.setQueryData<Me | null>(keys.me, (current) =>
+        current?.session.id === saved.session.id && current.user.id === saved.user.id
+          ? { ...current, user: { ...current.user, [key]: saved.user[key] } }
+          : current,
+      ),
   });
+}
+
+export function useUpdateLocale() {
+  return useProfilePreference("locale");
+}
+
+export function useUpdateAnimations() {
+  return useProfilePreference("animationsEnabled");
 }
 
 export function useLogout() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: () => api<void>("/api/v1/auth/logout", { method: "POST" }),
-    onSuccess: () => {
+    onSuccess: async () => {
       setCsrfToken(null);
-      client.clear();
+      await client.cancelQueries();
       client.setQueryData(keys.me, null);
+      client.removeQueries({ predicate: (query) => query.queryKey.length !== 1 || query.queryKey[0] !== "me" });
+      client.getMutationCache().clear();
     },
   });
 }
@@ -139,7 +154,31 @@ export function useRevokeSession() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api<void>(`/api/v1/me/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.sessions }),
+    onSuccess: async (_result, id) => {
+      if (client.getQueryData<Me | null>(keys.me)?.session.id === id) {
+        setCsrfToken(null);
+        await client.cancelQueries();
+        client.setQueryData(keys.me, null);
+        client.removeQueries({ predicate: (query) => query.queryKey.length !== 1 || query.queryKey[0] !== "me" });
+        client.getMutationCache().clear();
+      } else {
+        await client.invalidateQueries({ queryKey: keys.sessions });
+      }
+    },
+  });
+}
+
+export function useRevokeAllSessions() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<{ revoked: number }>("/api/v1/me/sessions/revoke-all", { method: "POST" }),
+    onSuccess: async () => {
+      setCsrfToken(null);
+      await client.cancelQueries();
+      client.setQueryData(keys.me, null);
+      client.removeQueries({ predicate: (query) => query.queryKey.length !== 1 || query.queryKey[0] !== "me" });
+      client.getMutationCache().clear();
+    },
   });
 }
 
@@ -240,10 +279,18 @@ export const useDeleteDimension = () =>
 
 export const useCreateSpace = () => useDirectoryMutation<{ name: string }, Space>("POST", () => "/api/v1/spaces");
 export const useRenameSpace = () =>
-  useDirectoryMutation<{ id: string; body: { name?: string; enforceSubordination?: boolean } }, Space>(
-    "PATCH",
-    ({ id }) => `/api/v1/spaces/${id}`,
-  );
+  useDirectoryMutation<
+    {
+      id: string;
+      body: {
+        name?: string;
+        enforceSubordination?: boolean;
+        agingDays?: number | null;
+        waitingAgingDays?: number | null;
+      };
+    },
+    Space
+  >("PATCH", ({ id }) => `/api/v1/spaces/${id}`);
 
 // ---- Каталог YourSpace (YT-03) ----
 
@@ -379,6 +426,7 @@ export const useTickets = (
 export const useTicket = (key: string) =>
   useQuery({
     queryKey: ticketKeys.one(key),
+    enabled: Boolean(key),
     queryFn: ({ signal }) => api<Ticket>(`/api/v1/tickets/${encodeURIComponent(key)}`, { signal }),
     // 403/404 — ответ о правах, а не сбой: повтор ничего не изменит.
     retry: (count, error) => !(error instanceof ApiError && error.status < 500) && count < 1,
@@ -810,8 +858,9 @@ export const useVocabulary = () =>
     staleTime: 60_000,
   });
 
-export const useFilters = (spaceId = "") =>
+export const useFilters = (spaceId = "", enabled = true) =>
   useQuery({
+    enabled,
     queryKey: searchKeys.filters(spaceId),
     queryFn: ({ signal }) =>
       api<Page<SavedFilter>>(`/api/v1/filters${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`, { signal }),

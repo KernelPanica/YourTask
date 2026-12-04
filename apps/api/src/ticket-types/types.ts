@@ -48,6 +48,7 @@ interface TypeRow {
   name: string;
   color: string;
   icon: TypeIcon;
+  icon_color: string | null;
   rollups: string;
   outcomes: string;
   is_system: number;
@@ -93,6 +94,7 @@ const typeSchema = {
     "name",
     "color",
     "icon",
+    "iconColor",
     "fieldIds",
     "rollups",
     "outcomes",
@@ -106,6 +108,7 @@ const typeSchema = {
     name: { type: "string" },
     color: { type: "string" },
     icon: { type: "string", enum: TYPE_ICONS },
+    iconColor: { anyOf: [{ type: "null" }, { type: "string", pattern: COLOR_PATTERN }] },
     fieldIds: { type: "array", items: { type: "string" }, description: "Fields in card order" },
     rollups: { ...rollupsSchema, required: ["status", "progress", "progressByEstimate", "dates", "estimates"] },
     allowedParentTypeIds: {
@@ -154,6 +157,7 @@ const typeInputProperties = {
   name: nameSchema,
   color: { type: "string", pattern: COLOR_PATTERN },
   icon: { type: "string", enum: TYPE_ICONS },
+  iconColor: { anyOf: [{ type: "null" }, { type: "string", pattern: COLOR_PATTERN }] },
   fieldIds: idListSchema,
   rollups: rollupsSchema,
   allowedParentTypeIds: idListSchema,
@@ -241,6 +245,7 @@ export function typeService(db: Database) {
       name: row.name,
       color: row.color,
       icon: row.icon,
+      iconColor: row.icon_color,
       fieldIds: typeFields.filter((item) => item.typeId === row.id).map((item) => item.fieldId),
       rollups: { ...DEFAULT_ROLLUPS, ...json<Partial<RollupSettings>>(row.rollups, {}) },
       outcomes: json<Outcome[]>(row.outcomes, DEFAULT_OUTCOMES),
@@ -250,7 +255,7 @@ export function typeService(db: Database) {
     }));
   }
 
-  const select = "SELECT id, key, name, color, icon, rollups, outcomes, is_system FROM ticket_types";
+  const select = "SELECT id, key, name, color, icon, icon_color, rollups, outcomes, is_system FROM ticket_types";
 
   function requireIds(viewer: UserRow, table: string, ids: readonly string[], field: string) {
     const unique = [...new Set(ids)];
@@ -406,14 +411,15 @@ export function typeService(db: Database) {
       try {
         db.transaction(() => {
           db.prepare(
-            `INSERT INTO ticket_types (id, key, name, color, icon, rollups, outcomes, is_system, is_test, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+            `INSERT INTO ticket_types (id, key, name, color, icon, icon_color, rollups, outcomes, is_system, is_test, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
           ).run(
             id,
             key,
             input.name.trim(),
             input.color.toUpperCase(),
             input.icon,
+            input.iconColor?.toUpperCase() ?? null,
             JSON.stringify({ ...DEFAULT_ROLLUPS, ...input.rollups }),
             JSON.stringify(checkOutcomes(input.outcomes ?? DEFAULT_OUTCOMES)),
             createdAsTest(viewer),
@@ -443,6 +449,7 @@ export function typeService(db: Database) {
           if (patch.name !== undefined) sets.push(["name", patch.name.trim()]);
           if (patch.color !== undefined) sets.push(["color", patch.color.toUpperCase()]);
           if (patch.icon !== undefined) sets.push(["icon", patch.icon]);
+          if (patch.iconColor !== undefined) sets.push(["icon_color", patch.iconColor?.toUpperCase() ?? null]);
           if (patch.rollups !== undefined)
             sets.push(["rollups", JSON.stringify({ ...current.rollups, ...patch.rollups })]);
           if (patch.outcomes !== undefined) {

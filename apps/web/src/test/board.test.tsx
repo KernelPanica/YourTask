@@ -134,6 +134,228 @@ async function drag(key: string, columnLabel: string) {
 }
 
 describe("board", () => {
+  test.each(["compact", "normal", "detailed"] as const)(
+    "shows server aging text and icon at %s density",
+    async (density) => {
+      api(
+        boardView([card("AOS-610", "Старый тикет", { aged: true }), card("AOS-611", "Новый тикет", { aged: false })], {
+          ...DEFAULT_BOARD_PREFS,
+          density,
+        }),
+      );
+      renderApp(`/boards/b-frogs?density=${density}`);
+      const aged = await screen.findByRole("article", { name: "AOS-610 Старый тикет" });
+      expect(within(aged).getByText("Долго в статусе")).toBeVisible();
+      expect(within(aged).getByText("Долго в статусе").querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+      expect(
+        within(screen.getByRole("article", { name: "AOS-611 Новый тикет" })).queryByText("Долго в статусе"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  test("shows one authorised overload banner and the ranked workload", async () => {
+    const assigned = card("AOS-610", "Переключение героя");
+    const anna = assigned.assignees[0]!;
+    const loads = [
+      { person: anna, load: 5, norm: 2, level: "over" as const, audience: { pms: [], leads: [] }, teams: [] },
+      {
+        person: { ...anna, id: "u2", name: "Бен Тестер" },
+        load: 4,
+        norm: 3,
+        level: "over" as const,
+        audience: { pms: [], leads: [] },
+        teams: [],
+      },
+      {
+        person: { ...anna, id: "u3", name: "Вера Тестова" },
+        load: 3,
+        norm: 2,
+        level: "over" as const,
+        audience: { pms: [], leads: [] },
+        teams: [],
+      },
+    ];
+    const view = boardView([assigned]);
+    view.wip = {
+      panel: loads,
+      banner: loads,
+      selfOverloaded: false,
+      teams: [{ id: "t-frogs", name: "Жабы", size: 5, overloaded: 3 }],
+      teamShare: 34,
+      blocked: false,
+    };
+    api(view);
+    renderApp("/boards/b-frogs");
+    const banner = await screen.findByRole("region", { name: "Перегруз участников" });
+    expect(
+      within(banner)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["Анна Тестова: перегруз 5 / 2", "Бен Тестер: перегруз 4 / 3", "Вера Тестова: перегруз 3 / 2"]);
+    expect(within(banner).getByText("Перегружена команда «Жабы»")).toBeVisible();
+    expect(
+      within(screen.getByRole("article", { name: "AOS-610 Переключение героя" })).getByText(
+        "Анна Тестова: перегруз 5 / 2",
+      ),
+    ).toBeVisible();
+  });
+
+  test("asks for and sends an administrator's reason after a rejected WIP move", async () => {
+    const requests: Record<string, unknown>[] = [];
+    api(boardView([card("AOS-611", "Проверка лимита")]), {
+      "POST /api/v1/boards/b-frogs/move": (init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return requests.length === 1
+          ? {
+              status: 409,
+              body: {
+                ...problem(409, "wip_blocked").body,
+                wip: { people: [], scheme: null, zone: null, canOverride: true },
+              },
+            }
+          : { status: 200, body: { ticket: {} } };
+      },
+    });
+    renderApp("/boards/b-frogs");
+    await drag("AOS-611", "Производство");
+    const chooser = await screen.findByRole("dialog", { name: "Какой статус в «Производство»?" });
+    fireEvent.click(within(chooser).getByRole("button", { name: "Creation" }));
+    const dialog = await screen.findByRole("dialog", { name: "Исключение из лимита WIP" });
+    const confirm = within(dialog).getByRole("button", { name: "Продолжить с исключением" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("Причина исключения"), { target: { value: "  Проверка пилота  " } });
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(requests[1]).toMatchObject({
+        key: "AOS-611",
+        statusId: "s-creation",
+        wipOverride: { reason: "Проверка пилота" },
+      }),
+    );
+  });
+
+  test("a shared task has one top lane with visible parts and a coordinator", async () => {
+    const coordinator = { id: "u2", name: "Бен Тестер", email: "ben@yourspace.test", deactivated: false };
+    const shared = card("AOS-500", "Общий билд", {
+      team: null,
+      parents: [],
+      involvedTeams: [
+        { id: "t-frogs", name: "Жабы" },
+        { id: "t-pigs", name: "Хрюшки" },
+      ],
+      coordinator,
+      sharedWork: {
+        done: 1,
+        total: 2,
+        parts: [
+          {
+            id: "part-one",
+            key: "AOS-501",
+            title: "Часть Жаб",
+            team: { id: "t-frogs", name: "Жабы" },
+            statusName: "Creation",
+            done: false,
+          },
+          {
+            id: "part-two",
+            key: "AOS-502",
+            title: "Часть Хрюшек",
+            team: { id: "t-pigs", name: "Хрюшки" },
+            statusName: "Done",
+            done: true,
+          },
+        ],
+      },
+    });
+    const ordinary = card("AOS-503", "Обычная задача");
+    const view = boardView([ordinary, shared]);
+    view.board.chips.push("coordinator", "involvedTeams");
+    api(view);
+    renderApp("/boards/b-frogs");
+    const common = await screen.findByRole("button", { name: /Общие/ });
+    const rows = document.querySelectorAll(".board-lane");
+    expect(rows[0]).toContainElement(common);
+    expect(screen.getAllByRole("article", { name: "AOS-500 Общий билд" })).toHaveLength(1);
+    expect(screen.getByText("Координатор: Бен Тестер")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "Части готовы: 1 из 2" })).toHaveAttribute("value", "1");
+    expect(screen.getByRole("group", { name: "Координаторы:" })).toContainElement(
+      screen.getByRole("button", { name: "Бен Тестер" }),
+    );
+    fireEvent.change(screen.getByLabelText("Дорожки:"), { target: { value: "coordinator" } });
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Бен Тестер/ })).toBeVisible());
+    expect(screen.queryByRole("heading", { name: /^Общие/ })).toBeNull();
+  });
+
+  test("my features' rework is shown first and can be marked fixed with its version", async () => {
+    const view = boardView([]);
+    view.board.kind = "mine";
+    const calls = api(view, {
+      "GET /api/v1/rework/mine": () => ({
+        status: 200,
+        body: {
+          items: [
+            {
+              ticket: { id: "bug-id", key: "AOS-6", title: "Камера дёргается", version: 7 },
+              feature: { id: "story-id", key: "AOS-5", title: "Смена героя" },
+              fixState: "waiting_fix",
+              reworkRounds: 2,
+              canFix: true,
+            },
+          ],
+        },
+      }),
+      "POST /api/v1/tickets/AOS-6/rework/fix": () => ({ status: 200, body: {} }),
+    });
+    renderApp("/boards/b-frogs");
+    const rework = await screen.findByRole("region", { name: "Доработка по моим фичам" });
+    expect(within(rework).getByText(/ждёт исправления.*круг 2/)).toBeVisible();
+    fireEvent.click(within(rework).getByRole("button", { name: "Исправлено" }));
+    await waitFor(() => {
+      const call = calls.find((call) => call.path.endsWith("/rework/fix"));
+      expect(JSON.parse(String(call?.init?.body))).toEqual({ version: 7 });
+    });
+  });
+
+  test("acceptance bugs nest in their visible feature and the personal chip restores their cards", async () => {
+    const feature = card("AOS-5", "Стори в тесте", {
+      rework: {
+        awaiting: 0,
+        active: 1,
+        known: 0,
+        bugs: [
+          {
+            id: "id-AOS-6",
+            key: "AOS-6",
+            title: "Камера дёргается",
+            statusName: "Test",
+            version: 3,
+            decision: "before_acceptance",
+            fixState: "waiting_fix",
+            rounds: 2,
+            assignees: [],
+            canFix: false,
+          },
+        ],
+      },
+    });
+    const childBug = card("AOS-6", "Камера дёргается", {
+      typeId: "type-bug",
+      scheme: "type-bug:space-production",
+      reworkStoryIds: [feature.id],
+    });
+    const calls = api(boardView([feature, childBug]));
+    renderApp("/boards/b-frogs");
+    await screen.findByRole("article", { name: "AOS-5 Стори в тесте" });
+    expect(screen.queryByRole("article", { name: "AOS-6 Камера дёргается" })).toBeNull();
+    expect(screen.getByText(/ждёт исправления.*круг 2/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Баги отдельно" }));
+    await screen.findByRole("article", { name: "AOS-6 Камера дёргается" });
+    await waitFor(() => {
+      const saved = calls.filter((call) => call.method === "PUT" && call.path.endsWith("/prefs"));
+      expect(JSON.parse(String(saved.at(-1)?.init?.body))).toMatchObject({ bugsSeparate: true });
+    });
+  });
+
   test("zone header: detail 1 / 2 / 3, collapsing a zone; the choice is saved for me only", async () => {
     const calls = api(boardView([card("AOS-5", "Комбо при переключении героя")]));
     renderApp("/boards/b-frogs");

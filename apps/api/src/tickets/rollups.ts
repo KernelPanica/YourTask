@@ -18,6 +18,7 @@ import { json, placeholders } from "../ticket-types/common.js";
 import { scaleService } from "../ticket-types/scales.js";
 import type { HistoryActor, historyService } from "./history.js";
 import type { TreeStore } from "./tree.js";
+import { involvedTeamIds, notifyShared } from "./shared-meta.js";
 
 /**
  * Свёртки (R-2.12; YT-10, docs/adr/0016): родитель сам знает статус, прогресс, даты и сумму оценок по детям.
@@ -106,7 +107,13 @@ export function rollupService(db: Database, tree: TreeStore, history: ReturnType
   function compute(id: string, actor: HistoryActor, now: number): boolean {
     const row = select.get(id) as Row | undefined;
     if (!row) return false;
+    const values = json<Record<string, unknown>>(row.field_values, {});
+    const common = !values.team && (Boolean(values.coordinator) || involvedTeamIds(db, row.id).length > 0);
     const settings: RollupSettings = { ...DEFAULT_ROLLUPS, ...json<Partial<RollupSettings>>(row.rollups, {}) };
+    if (common) {
+      settings.status = true;
+      settings.progress = "children";
+    }
     // Баги по связи «вызывает» не входят в прогресс и свёртки (R-2.12), даже если их сделали детьми.
     const caused = new Set((causedBy.all(id) as { id: string }[]).map((row) => row.id));
     const children = (childRows.all(id) as (Row & { key: string })[]).filter((child) => !caused.has(child.id));
@@ -221,6 +228,9 @@ export function rollupService(db: Database, tree: TreeStore, history: ReturnType
       db.prepare(
         "UPDATE tickets SET status_id = ?, outcome = NULL, status_changed_at = ?, updated_at = ?, version = version + 1 WHERE id = ?",
       ).run(statusId, now, now, id);
+      const label = (statusId: string) =>
+        (db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(statusId) as { name: string }).name;
+      notifyShared(db, id, "shared_status_changed", actor.id, { from: label(row.status_id), to: label(statusId) });
       history.record(
         id,
         actor,

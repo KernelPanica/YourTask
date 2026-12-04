@@ -8,10 +8,10 @@ import { AppError } from "../errors.js";
  * YourWiki через его API WK-02 (R-2.40, R-2.24; YT-12, docs/adr/0018). Прямого доступа к хранилищу нет,
  * права не синхронизируются — только читаются для конкретного человека.
  *
- * Контракт WK-02 (код — yourwiki, apps/server/src/integrations), Bearer — токен доступа YourSpace человека:
- * - GET  {base}/api/integrations/documents/{id}           → WikiDocument;
- * - GET  {base}/api/integrations/documents/resolve?url=…  → WikiDocument (адрес YourWiki или исходника);
- * - POST {base}/api/integrations/documents/access-requests { url, message? } → { id, status }.
+ * Контракт WK-02 (код — yourwiki, apps/server/src/integrations), Bearer — короткоживущий делегированный токен YourSpace:
+ * - GET  {base}/api/internal/integrations/documents/{id}           → WikiDocument;
+ * - GET  {base}/api/internal/integrations/documents/resolve?url=…  → WikiDocument (адрес YourWiki или исходника);
+ * - POST {base}/api/internal/integrations/documents/access-requests { url, message? } → { id, status }.
  * Недоступный документ приходит как `unavailable` без названия: YourTask его и не раскрывает.
  */
 export interface WikiCredential {
@@ -47,11 +47,15 @@ export const documentIdFrom = (baseUrl: string, url: string) => {
   }
 };
 
-/** Клиент настоящего YourWiki (WK-02): каждый вызов — от имени человека его токеном YourSpace. */
+/** Клиент настоящего YourWiki (WK-02): каждый вызов — с новым делегированным токеном человека. */
 export class YourWikiApi implements YourWiki {
   constructor(
     readonly baseUrl: string,
     private readonly timeoutMs = 3000,
+    private readonly delegation?: {
+      accessToken: (subjectToken: string) => Promise<string>;
+      apiUrl?: string;
+    },
   ) {}
 
   owns(url: string) {
@@ -60,10 +64,19 @@ export class YourWikiApi implements YourWiki {
 
   private async call<T>(path: string, who: WikiCredential, init: RequestInit = {}): Promise<T> {
     if (!who.token) throw new SignInAgainError("No YourSpace token in this session");
-    const response = await fetch(`${this.baseUrl.replace(/\/+$/, "")}/api/integrations/documents${path}`, {
+    if (!this.delegation) throw new SignInAgainError("Wiki delegation is not configured");
+    let token: string;
+    try {
+      token = await this.delegation.accessToken(who.token);
+    } catch {
+      throw new SignInAgainError("YourSpace did not authorize Wiki delegation");
+    }
+    const apiUrl = (this.delegation.apiUrl ?? this.baseUrl).replace(/\/+$/, "");
+    const response = await fetch(`${apiUrl}/api/internal/integrations/documents${path}`, {
       ...init,
       redirect: "error",
-      headers: { authorization: `Bearer ${who.token}`, accept: "application/json", "content-type": "application/json" },
+      cache: "no-store",
+      headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (response.status === 401) throw new SignInAgainError("YourWiki did not accept the YourSpace token");
@@ -308,7 +321,7 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
   });
 
   // ---- API WK-02 ----
-  const API = `${P}/api/integrations/documents`;
+  const API = `${P}/api/internal/integrations/documents`;
   const subjectOf = (request: FastifyRequest) => {
     const header = request.headers.authorization ?? "";
     if (!/^Bearer [A-Za-z0-9_-]{43}$/.test(header)) return null;

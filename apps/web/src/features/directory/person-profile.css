@@ -1,0 +1,115 @@
+.person-profile {
+  width: 100%;
+  max-width: 76rem;
+  margin-inline: auto;
+}
+
+.person-profile .page-heading h1 {
+  overflow-wrap: anywhere;
+}
+
+.profile-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.profile-columns[data-own="true"] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+}
+
+.profile-column {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-4);
+}
+
+.profile-card {
+  padding: var(--space-4);
+}
+
+.profile-card h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.profile-settings__row {
+  min-width: 0;
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.profile-settings__row:first-of-type {
+  margin-top: var(--space-3);
+}
+
+.profile-settings__row:last-child {
+  padding-bottom: 0;
+}
+
+.profile-settings__language {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.profile-settings .onboarding-settings {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.profile-settings .onboarding-settings h2 {
+  font-size: var(--text-base);
+}
+
+.profile-settings .checkbox-inline {
+  min-width: 0;
+}
+
+.profile-settings .checkbox-inline input {
+  flex: none;
+}
+
+.profile-card .fields__row {
+  grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.profile-card .person-card__links {
+  margin: var(--space-3) 0 0;
+}
+
+.profile-workspace > h2 {
+  margin-bottom: var(--space-2);
+}
+
+.profile-workspace fieldset {
+  min-inline-size: 0;
+}
+
+@media (max-width: 900px) {
+  .profile-columns,
+  .profile-columns[data-own="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.profile-motion {
+  min-block-size: 2.75rem;
+  gap: var(--space-3);
+  font-weight: 600;
+}
+
+.profile-motion + .ui-field__hint {
+  padding-inline-start: calc(20px + var(--space-3));
+}
+
+.profile-motion input[type="checkbox"] {
+  margin: 0;
+}

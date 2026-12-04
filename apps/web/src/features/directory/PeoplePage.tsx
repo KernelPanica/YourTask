@@ -23,7 +23,11 @@ export function PeoplePage() {
           <input checked={showDeactivated} onChange={(e) => setShowDeactivated(e.target.checked)} type="checkbox" />
           {t("people.showDeactivated")}
         </label>
-        {isSuperadmin ? <Link to="/people/catalog-report">{t("catalog.report")}</Link> : null}
+        {isSuperadmin ? (
+          <Link className="link-action" to="/people/catalog-report">
+            {t("catalog.report")}
+          </Link>
+        ) : null}
       </div>
       {people.isPending ? <Loading /> : null}
       {people.isError ? <ErrorState error={people.error} onRetry={() => void people.refetch()} /> : null}
@@ -44,7 +48,9 @@ export function PeoplePage() {
               {people.data.items.map((person) => (
                 <tr className={person.deactivated ? "is-deactivated" : undefined} key={person.id}>
                   <td>
-                    <Link to={`/people/${person.id}`}>{person.name}</Link>
+                    <Link className="link-row" to={`/people/${person.id}`}>
+                      {person.name}
+                    </Link>
                     {person.email ? <span className="data-table__sub">{person.email}</span> : null}
                     {person.role === "superadmin" ? <Badge variant="info">{t("shell.superadmin")}</Badge> : null}
                     {person.deactivated ? <Badge variant="warning">{t("people.deactivated")}</Badge> : null}

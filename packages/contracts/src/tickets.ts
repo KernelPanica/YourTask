@@ -6,6 +6,47 @@ import type { TicketPermissions, TicketVisibility } from "./access.js";
 import type { Progress, TicketRelations } from "./hierarchy.js";
 
 export const PRIORITIES = ["highest", "high", "normal", "low", "lowest"] as const;
+
+export const BOT_TICKET_PREVIEW_SCOPE = "tickets:preview";
+export const BOT_TICKET_CLIENT = "ys-ai-telegram";
+export const BOT_TICKET_FIELDS = ["title", "description", "priority"] as const;
+export type BotTicketFields = Pick<TicketPatch, (typeof BOT_TICKET_FIELDS)[number]>;
+export type BotTicketDiff = { field: (typeof BOT_TICKET_FIELDS)[number]; before: string; after: string };
+export type BotTicketPlanStatus = "pending" | "confirmed" | "applied" | "expired";
+
+export interface BotTicketCredential {
+  token: string;
+  scope: typeof BOT_TICKET_PREVIEW_SCOPE;
+  client: typeof BOT_TICKET_CLIENT;
+  expiresAt: string;
+}
+
+export interface BotTicketOperation {
+  operationId: string;
+  ticketKey: string;
+  version: number;
+  kind: "edit" | "undo";
+}
+
+export interface BotTicketPlan {
+  id: string;
+  revision: string;
+  subject: string;
+  client: typeof BOT_TICKET_CLIENT;
+  kind: BotTicketOperation["kind"];
+  ticketKey: string;
+  expectedVersion: number;
+  diff: BotTicketDiff[];
+  status: BotTicketPlanStatus;
+  expiresAt: string;
+  operation?: BotTicketOperation;
+}
+
+export interface BotTicketPreview {
+  plan: BotTicketPlan;
+  executionToken: string;
+  confirmationPath: string;
+}
 export type Priority = (typeof PRIORITIES)[number];
 
 /** Архив — признак с причиной, а не статус (R-2.11). */
@@ -65,6 +106,10 @@ export interface Ticket {
   archived: { reason: ArchiveReason; at: string } | null;
   /** Старый номер Taiga («General #57»): только чтение, заполняет импорт (YT-29); ищется TQL legacyNumber. */
   legacyNumber: string | null;
+  historyIncomplete?: boolean;
+  importedEstimateReview?: boolean;
+  importedSize?: "S" | "M" | "L" | null;
+  roadmapGroup?: string | null;
   people: TicketPeople;
   /** Версия для защиты от параллельных правок (R-3.1). */
   version: number;
@@ -118,10 +163,16 @@ export interface TicketSummary {
 }
 
 export interface TicketCreateInput {
+  wipOverride?: { reason: string };
   spaceId: string;
   typeId: string;
   title: string;
   templateId?: string;
+  /** Absence creation uses the ordinary dates, assignee and protected reason in one request. */
+  startDate?: string | null;
+  endDate?: string | null;
+  people?: { assigneeIds?: string[] };
+  values?: Record<string, FieldValue>;
   /** Создать сразу ребёнком этого тикета («+ ребёнок», R-2.17). */
   parentKey?: string;
   /** Создать сразу родителем этого тикета («+ родитель»). */
@@ -130,7 +181,33 @@ export interface TicketCreateInput {
   beforeKey?: string;
 }
 
+export const PARENT_SUGGESTIONS_DEADLINE_MS = 2000;
+
+export const PARENT_SUGGESTION_REASONS = ["textual_match", "similar_children", "same_team", "same_stream"] as const;
+export type ParentSuggestionReason = (typeof PARENT_SUGGESTION_REASONS)[number];
+
+export interface ParentSuggestionInput {
+  spaceId: string;
+  typeId: string;
+  title: string;
+  templateId?: string;
+  description?: string;
+  teamId?: string;
+  streamIds?: string[];
+}
+
+export interface ParentSuggestion {
+  key: string;
+  title: string;
+  reasons: ParentSuggestionReason[];
+}
+
+export interface ParentSuggestionsResponse {
+  items: ParentSuggestion[];
+}
+
 export interface TicketPatch {
+  wipOverride?: { reason: string };
   version: number;
   title?: string;
   description?: string;

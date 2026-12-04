@@ -1,0 +1,52 @@
+.board-shared-summary {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.55rem 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.board-shared-summary__teams {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.board-shared-summary progress {
+  display: block;
+  width: 100%;
+  height: 0.3rem;
+  accent-color: var(--color-primary, #0c5cab);
+}
+.board-shared-summary__parts {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.45rem;
+  margin: 0;
+  list-style: none;
+  border-radius: 0.5rem;
+  background: var(--surface-2, rgba(128, 128, 128, 0.06));
+}
+.board-shared-summary__parts li,
+.board-shared-summary__parts a {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+.board-shared-summary__parts li {
+  justify-content: space-between;
+}
+.board-shared-summary__parts a {
+  text-decoration: none;
+  color: inherit;
+}
+.board-shared-summary__parts a:hover {
+  color: var(--color-primary, #0c5cab);
+}
+.board-shared-summary__parts strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-shared-summary__parts small {
+  flex-shrink: 0;
+}

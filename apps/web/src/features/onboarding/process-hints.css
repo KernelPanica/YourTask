@@ -1,0 +1,24 @@
+.process-hints {
+  margin-block: 0.5rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border-color, #384252);
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+}
+.process-hints summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.process-hints__item {
+  margin-block-start: 0.75rem;
+}
+.process-hints__item p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-block: 0.35rem;
+}
+.process-hint-form textarea {
+  min-height: 7rem;
+  width: 100%;
+  resize: vertical;
+}

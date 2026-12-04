@@ -72,11 +72,29 @@ describe("YourSpace site switcher", () => {
     api([site("yourspace", "YourSpace", "https://id.example.com/"), site("yourtask", "YourTask", "/")]);
     renderApp("/");
     const { summary } = await switcher();
-    expect(summary.querySelectorAll("svg")).toHaveLength(1);
-    expect(summary.querySelector("svg")).toHaveClass("appswitch-chevron");
+    expect(summary.querySelector(".appswitch-chevron")).toBeInTheDocument();
+    expect(summary.querySelector(".yourtask-mark")).toHaveAttribute("aria-hidden", "true");
     expect(summary).toHaveClass("appswitch-trigger");
     expect(summary.querySelector(".appswitch-current")).toHaveTextContent("YourTask");
     expect(summary).toHaveTextContent("— открыть список сайтов");
+  });
+
+  test("each hover starts the checkmark again without replacing the logo", async () => {
+    api([site("yourtask", "YourTask", "/")]);
+    renderApp("/");
+    const { summary } = await switcher();
+    const logo = summary.querySelector(".yourtask-mark")!;
+    const checkmark = () => logo.querySelector(".yourtask-mark__check");
+    const initial = checkmark();
+
+    fireEvent.mouseEnter(logo);
+    const firstHover = checkmark();
+    expect(firstHover).not.toBe(initial);
+
+    fireEvent.mouseLeave(logo);
+    fireEvent.mouseEnter(logo);
+    expect(checkmark()).not.toBe(firstHover);
+    expect(summary.querySelector(".yourtask-mark")).toBe(logo);
   });
 
   test("keyboard: ↓ opens and walks the sites in a circle, End and Home jump, Esc closes and returns focus", async () => {

@@ -42,8 +42,24 @@ describe("configuration profiles", () => {
       YOURTASK_YOURSPACE_CLIENT_ID: "yourtask",
       YOURTASK_YOURSPACE_CLIENT_SECRET: "s",
       YOURTASK_DATABASE_PATH: "/data/yourtask.db",
+      YOURTASK_PUBLIC_URL: "https://task.example.com",
     };
     expect(() => loadConfig({ ...oidc, YOURTASK_SEED_TEST_DATA: "true" })).toThrow(/Test data/);
+    expect(() => loadConfig({ ...oidc, YOURTASK_PUBLIC_URL: "http://localhost:3000" })).toThrow(/HTTPS origin/);
+    expect(() => loadConfig({ ...oidc, YOURTASK_PUBLIC_URL: "https://task.example.com/path" })).toThrow(/HTTPS origin/);
+    expect(() => loadConfig({ ...oidc, YOURTASK_SECURE_COOKIES: "false" })).toThrow(/SECURE_COOKIES/);
+    expect(() => loadConfig({ ...oidc, YOURTASK_YOURSPACE_ISSUER: "http://localhost:3000" })).toThrow(/ISSUER.*HTTPS/);
+    expect(() =>
+      loadConfig({ ...oidc, YOURTASK_YOURWIKI_MODE: "api", YOURTASK_YOURWIKI_URL: "http://localhost:3000" }),
+    ).toThrow(/YOURWIKI_URL.*HTTPS/);
     expect(loadConfig(oidc)).toMatchObject({ profile: "production", seedTestData: false, yourspace: { mode: "oidc" } });
   });
+});
+
+test("session lifetimes must be positive finite values", () => {
+  for (const value of ["0", "-1", "NaN", "Infinity", "5minutes"]) {
+    expect(() => loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_IDLE_MINUTES: value })).toThrow(/IDLE_MINUTES/);
+    expect(() => loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_TTL_HOURS: value })).toThrow(/TTL_HOURS/);
+  }
+  expect(loadConfig({ NODE_ENV: "test" }).sessionIdleMinutes).toBe(30);
 });

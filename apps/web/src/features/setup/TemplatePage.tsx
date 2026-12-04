@@ -25,6 +25,7 @@ import {
 } from "../../api/hooks";
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
+import { TicketMarkdownEditor } from "../tickets/TicketMarkdownEditor";
 import { useI18n } from "../../i18n";
 import { dimensionOptions, ValueEditor } from "./fieldValues";
 import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
@@ -118,11 +119,12 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
               required
               value={form.name}
             />
-            <Textarea
+            <TicketMarkdownEditor
+              scopeKey={"template-" + template.id}
+              readOnly={!isSuperadmin}
               hint={t("template.descriptionHint")}
               label={t("template.description")}
-              onChange={(e) => setForm({ ...form, description: e.target.value })}
-              rows={12}
+              onChange={(description) => setForm({ ...form, description })}
               value={form.description}
             />
             <Textarea
@@ -238,7 +240,7 @@ function TemplatePreview({ type, fields, form }: { type: TicketType; fields: Tic
       </div>
       <article className="ticket-preview__card">
         <p className="ticket-preview__type">
-          <TypeMark color={type.color} icon={type.icon} />
+          <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} />
           <span>{type.name}</span>
           <Badge>{form.name}</Badge>
         </p>

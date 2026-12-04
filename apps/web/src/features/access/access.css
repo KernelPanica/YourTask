@@ -1,0 +1,25 @@
+.access-matrix-scroll:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.access-matrix th:first-child {
+  position: sticky;
+  z-index: 1;
+  inset-inline-start: 0;
+  min-width: 10rem;
+  background: var(--color-surface-raised);
+}
+
+.access-matrix td {
+  padding-block: 0;
+}
+
+.access-matrix__toggle {
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}

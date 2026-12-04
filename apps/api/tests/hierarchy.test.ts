@@ -1,3 +1,4 @@
+import { recordLoadMeasurement } from "./load-measure.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type {
@@ -488,7 +489,8 @@ describe("rollups (YT-10, R-2.12)", () => {
     const started = Date.now();
     const moved = await send(admin, "POST", "/api/v1/tickets/move", { keys: [leafKey], toParentKey: target.key });
     expect(moved.status).toBe(200);
-    expect(Date.now() - started).toBeLessThan(2000);
+    const moveMs = Date.now() - started;
+    expect(moveMs).toBeLessThan(2000);
     const full = Date.now();
     // Полный пересчёт всего дерева (например, после смены настроек свёрток типа).
     const { rollupService } = await import("../src/tickets/rollups.js");
@@ -500,7 +502,10 @@ describe("rollups (YT-10, R-2.12)", () => {
       }[]
     ).map((row) => row.id);
     db.transaction(() => rollupService(db, treeStore(db), historyService(db)).recompute(ids))();
-    expect(Date.now() - full).toBeLessThan(2000);
+    const recomputeMs = Date.now() - full;
+    if (process.env.YT30_LOAD === "1")
+      recordLoadMeasurement(`YT-30 TREE ${JSON.stringify({ tickets: ids.length, moveMs, recomputeMs })}\n`);
+    expect(recomputeMs).toBeLessThan(2000);
     expect((await fresh(root.key)).rollup.progress?.total).toBe(11);
   });
 });

@@ -1,0 +1,90 @@
+.board-rework-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.6rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-warning) 10%, transparent);
+  font-size: var(--text-xs);
+}
+
+.board-rework-summary strong {
+  color: var(--color-danger);
+}
+
+.board-rework-bugs {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.5rem 0 0;
+  border-top: 1px solid var(--color-border);
+  list-style: none;
+}
+
+.board-rework-bugs li {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.board-rework-bugs a {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.board-rework-bugs a:hover,
+.board-rework-bugs a:focus-visible {
+  color: var(--color-primary-soft);
+}
+
+.board-rework-bugs a span,
+.board-rework-bugs small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.board-personal-rework {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-inline-start: 3px solid var(--color-danger);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+}
+
+.board-personal-rework h2 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.board-personal-rework__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.board-personal-rework__row > div {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.board-personal-rework__row a {
+  overflow-wrap: anywhere;
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.board-personal-rework__row small {
+  color: var(--color-text-secondary);
+}

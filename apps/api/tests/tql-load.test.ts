@@ -1,8 +1,24 @@
+import { recordLoadMeasurement } from "./load-measure.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { FeatureTeam, Guild, Person, SearchResult, Space, TicketSummary } from "@yourtask/contracts";
+import type {
+  Board,
+  BoardView,
+  Ticket,
+  FeatureTeam,
+  Guild,
+  ParentSuggestionsResponse,
+  Person,
+  SearchResult,
+  Space,
+  TicketSummary,
+} from "@yourtask/contracts";
+import { PARENT_SUGGESTIONS_DEADLINE_MS } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
+import { SessionStore, sessionCookieName } from "../src/auth/sessions.js";
+import { testConfig } from "../src/config.js";
+import { orm } from "../src/db/index.js";
 
 /**
  * R-3.4: поиск и TQL ≤ 1 с на 100 000 тикетов — глазами участника, с проверкой прав каждого найденного.
@@ -70,7 +86,7 @@ beforeAll(async () => {
         `AOS-${number}`,
         space.id,
         status.id,
-        `${words[index % words.length]} ${words[(index * 7) % words.length]} №${index}`,
+        `${process.env.YT30_LOAD === "1" && index <= 500 ? "yt30benchboard " : ""}${words[index % words.length]} ${words[(index * 7) % words.length]} №${index}`,
         `Описание задачи ${index}: ${words[(index * 3) % words.length]}`,
         JSON.stringify(values),
         ["lowest", "low", "normal", "high", "highest"][index % 5],
@@ -109,9 +125,139 @@ describe(`search over ${COUNT.toLocaleString("en")} tickets (R-3.4: ≤ 1 s)`, (
   ])("%s as a member: %s", async (_label, q) => {
     const result = await timed(anna, q);
     expect(result.total).toBeGreaterThan(0);
-    process.stdout.write(
+    recordLoadMeasurement(
       `R-3.4 ${q}: ${Math.round(result.wall)} ms, server ${result.tookMs} ms, found ${result.total}\n`,
     );
     expect(result.wall, `${q}: ${Math.round(result.wall)} ms for ${result.total}`).toBeLessThan(1000);
   });
 });
+
+test("AI-06 suggests at most three parents before the deadline on 100,000 tickets", async () => {
+  const headers = await csrf(anna);
+  const started = performance.now();
+  const response = await anna.request(
+    "POST",
+    "/api/v1/tickets/parent-suggestions",
+    { spaceId: "space-production", typeId: "type-task", title: "камера переключение интерфейс" },
+    headers,
+  );
+  const elapsed = performance.now() - started;
+  expect(response.statusCode, response.body).toBe(200);
+  const { items } = response.json() as ParentSuggestionsResponse;
+  expect(items.length).toBeGreaterThan(0);
+  expect(items.length).toBeLessThanOrEqual(3);
+  recordLoadMeasurement(`AI-06 parent suggestions: ${Math.round(elapsed)} ms, ${items.length} results\n`);
+  expect(elapsed).toBeLessThan(PARENT_SUGGESTIONS_DEADLINE_MS);
+});
+
+test.runIf(process.env.YT30_LOAD === "1")(
+  "YT-30 mixed load from 120 people in waves of 40",
+  async () => {
+    const headers = await csrf(admin);
+    const spaceId = "space-production";
+    const makeBoard = await admin.request(
+      "POST",
+      "/api/v1/boards",
+      { name: "YT-30 load benchmark", query: 'text ~ "yt30benchboard"', spaceId, doneDays: 365 },
+      headers,
+    );
+    expect(makeBoard.statusCode, makeBoard.body).toBe(201);
+    const boardId = (makeBoard.json() as Board).id;
+    const parentResponse = await admin.request(
+      "POST",
+      "/api/v1/tickets",
+      { spaceId, typeId: "type-story", title: "Load parent" },
+      headers,
+    );
+    expect(parentResponse.statusCode, parentResponse.body).toBe(201);
+    const parent = parentResponse.json() as Ticket;
+    const view = await anna.request("GET", `/api/v1/boards/${boardId}`);
+    expect((view.json() as BoardView).cards).toHaveLength(500);
+    const config = testConfig();
+    const sessions = new SessionStore(orm(app.db), config.secretKey, config.sessionTtlHours, config.sessionIdleMinutes);
+    const createUser = app.db.prepare("INSERT INTO users(id,name,created_at,updated_at,is_test) VALUES (?,?,?,?,1)");
+    const participants = Array.from({ length: 120 }, (_, index) => {
+      const userId = `yt30-bench-${index}`;
+      const now = Date.now();
+      createUser.run(userId, `Load participant ${index + 1}`, now, now);
+      const { token } = sessions.create({ userId, method: "password", mfa: false });
+      return {
+        cookie: `${sessionCookieName(false)}=${token}`,
+        "x-yourtask-csrf": sessions.resolve(token, false)!.session.csrfToken,
+      };
+    });
+    const singleTicketStart = performance.now();
+    const singleTicket = await app.inject({
+      method: "GET",
+      url: "/api/v1/tickets/AOS-50000",
+      headers: participants[0]!,
+    });
+    const ticketMs = Math.round(performance.now() - singleTicketStart);
+    expect(singleTicket.statusCode, singleTicket.body).toBe(200);
+    const singleCreateStart = performance.now();
+    const singleCreate = await app.inject({
+      method: "POST",
+      url: "/api/v1/tickets",
+      headers: participants[0]!,
+      payload: { spaceId, typeId: "type-task", title: "Load baseline child", parentKey: parent.key },
+    });
+    const createChildMs = Math.round(performance.now() - singleCreateStart);
+    expect(singleCreate.statusCode, singleCreate.body).toBe(201);
+    recordLoadMeasurement(`YT-30 SINGLE ${JSON.stringify({ ticketMs, createChildMs })}\n`);
+    const timings = { board: [] as number[], search: [] as number[], ticket: [] as number[], create: [] as number[] };
+    const query = [
+      "AOS-50000",
+      "камера",
+      "team = Frogs or involvedTeams = Frogs",
+      "stream = GD or assignee.guild = GD",
+    ];
+    const overall = performance.now();
+    for (let start = 0; start < participants.length; start += 40) {
+      await Promise.all(
+        participants.slice(start, start + 40).map(async (auth, offset) => {
+          const index = start + offset;
+          const workload = offset % 4;
+          const kind = workload === 0 ? "board" : workload === 1 ? "search" : workload === 2 ? "ticket" : "create";
+          const began = performance.now();
+          const response = await app.inject({
+            method: kind === "create" ? "POST" : "GET",
+            url:
+              kind === "board"
+                ? `/api/v1/boards/${boardId}`
+                : kind === "search"
+                  ? `/api/v1/search?q=${encodeURIComponent(query[Math.floor(offset / 4) % query.length]!)}&limit=100`
+                  : kind === "ticket"
+                    ? "/api/v1/tickets/AOS-50000"
+                    : "/api/v1/tickets",
+            headers: auth,
+            ...(kind === "create"
+              ? { payload: { spaceId, typeId: "type-task", title: `Load child ${index}`, parentKey: parent.key } }
+              : {}),
+          });
+          timings[kind].push(performance.now() - began);
+          expect(response.statusCode, response.body).toBe(kind === "create" ? 201 : 200);
+        }),
+      );
+    }
+    const report = Object.fromEntries(
+      Object.entries(timings).map(([kind, values]) => {
+        const ordered = values.sort((left, right) => left - right);
+        return [
+          kind,
+          {
+            count: ordered.length,
+            p50Ms: Math.round(ordered[Math.ceil(ordered.length * 0.5) - 1]!),
+            p95Ms: Math.round(ordered[Math.ceil(ordered.length * 0.95) - 1]!),
+            maxMs: Math.round(ordered.at(-1)!),
+          },
+        ];
+      }),
+    );
+    recordLoadMeasurement(
+      `YT-30 LOAD ${JSON.stringify({ totalMs: Math.round(performance.now() - overall), tickets: COUNT, participants: participants.length, concurrency: 40, report })}\n`,
+    );
+    const createP95 = timings.create[Math.ceil(timings.create.length * 0.95) - 1]!;
+    expect(createP95, "R-3.4 child ticket creation p95 under the mixed load").toBeLessThanOrEqual(500);
+  },
+  120_000,
+);

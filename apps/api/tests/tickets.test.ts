@@ -381,7 +381,7 @@ describe("tickets (YT-06)", () => {
       statusId: done.id,
       outcome: "done",
     });
-    expect(checklistOpen.body.errors?.map((error) => error.field)).toEqual(["checklist_done"]);
+    expect(checklistOpen.body.errors?.map((error) => error.field)).toEqual(["checklist_done", "comment.tester"]);
   });
 
   test("cancelling gives the outcome «cancelled» with a reason; archive hides the ticket and returns it with its status", async () => {

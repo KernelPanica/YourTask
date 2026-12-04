@@ -1,16 +1,22 @@
 import "@fontsource-variable/ibm-plex-sans";
+import "@yourworkspace/tokens/styles.css";
+import "@yourworkspace/ui/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { installClientErrorReporting } from "./api/client";
+import { initializeTheme } from "./appearance/theme";
 import { AppRouter } from "./app/router";
 import { I18nProvider } from "./i18n";
 import "./styles/tokens.css";
 import "./styles/global.css";
+import "./styles/motion.css";
+import "./styles/scrollbars.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element not found");
 
+initializeTheme();
 installClientErrorReporting();
 
 const queryClient = new QueryClient({

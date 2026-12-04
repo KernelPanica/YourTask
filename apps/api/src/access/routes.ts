@@ -234,14 +234,16 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
       const key = systemKey(body.name, body.key, "profile");
       const now = Date.now();
       try {
-        db.prepare(
-          "INSERT INTO access_profiles (id, key, name, rights, is_system, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
-        ).run(id, key, body.name.trim(), JSON.stringify(cleanRights(body.rights)), user.isTest ? 1 : 0, now, now);
+        db.transaction(() => {
+          db.prepare(
+            "INSERT INTO access_profiles (id, key, name, rights, is_system, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+          ).run(id, key, body.name.trim(), JSON.stringify(cleanRights(body.rights)), user.isTest ? 1 : 0, now, now);
+          access.log(realUser, "profile.create", { id, name: body.name, rights: body.rights });
+        })();
       } catch (error) {
         if (isUniqueViolation(error)) throw new AppError(409, "conflict", `Profile key "${key}" is already used`);
         throw error;
       }
-      access.log(realUser, "profile.create", { id, name: body.name, rights: body.rights });
       return reply.code(201).send(profile(user, id));
     },
   );
@@ -267,13 +269,15 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
       const { id } = request.params as { id: string };
       const current = profile(user, id);
       const body = request.body as { name?: string; rights?: ProfileRights };
-      db.prepare("UPDATE access_profiles SET name = ?, rights = ?, updated_at = ? WHERE id = ?").run(
-        body.name?.trim() ?? current.name,
-        JSON.stringify(body.rights ? cleanRights(body.rights) : current.rights),
-        Date.now(),
-        id,
-      );
-      access.log(realUser, "profile.update", { id, before: current.rights, after: body.rights ?? current.rights });
+      db.transaction(() => {
+        db.prepare("UPDATE access_profiles SET name = ?, rights = ?, updated_at = ? WHERE id = ?").run(
+          body.name?.trim() ?? current.name,
+          JSON.stringify(body.rights ? cleanRights(body.rights) : current.rights),
+          Date.now(),
+          id,
+        );
+        access.log(realUser, "profile.update", { id, before: current.rights, after: body.rights ?? current.rights });
+      })();
       return profile(user, id);
     },
   );
@@ -295,8 +299,10 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
       if (current.grants > 0) {
         throw new AppError(409, "conflict", `The profile is used in ${current.grants} grant(s): remove them first`);
       }
-      db.prepare("DELETE FROM access_profiles WHERE id = ?").run(current.id);
-      access.log(realUser, "profile.delete", { id: current.id, name: current.name });
+      db.transaction(() => {
+        db.prepare("DELETE FROM access_profiles WHERE id = ?").run(current.id);
+        access.log(realUser, "profile.delete", { id: current.id, name: current.name });
+      })();
       return reply.code(204).send();
     },
   );
@@ -406,23 +412,25 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
       }
       profile(user, input.profileId);
       const id = randomUUID();
-      db.prepare(
-        `INSERT INTO access_grants (id, subject_kind, subject_id, space_id, branch_id, field_key, field_value, profile_id, is_test, created_by, created_at)
+      db.transaction(() => {
+        db.prepare(
+          `INSERT INTO access_grants (id, subject_kind, subject_id, space_id, branch_id, field_key, field_value, profile_id, is_test, created_by, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        input.subject.kind,
-        input.subject.id,
-        input.place.spaceId,
-        branch?.id ?? null,
-        input.place.fieldKey,
-        input.place.fieldValue,
-        input.profileId,
-        user.isTest ? 1 : 0,
-        realUser.id,
-        Date.now(),
-      );
-      access.log(realUser, "grant.create", { id, ...input });
+        ).run(
+          id,
+          input.subject.kind,
+          input.subject.id,
+          input.place.spaceId,
+          branch?.id ?? null,
+          input.place.fieldKey,
+          input.place.fieldValue,
+          input.profileId,
+          user.isTest ? 1 : 0,
+          realUser.id,
+          Date.now(),
+        );
+        access.log(realUser, "grant.create", { id, ...input });
+      })();
       return reply.code(201).send(grants(user, "g.id = ?", id)[0]);
     },
   );
@@ -446,8 +454,10 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
         .get(id) as { id: string; space_id: string | null } | undefined;
       if (!row) throw new AppError(404, "not_found", "Grant not found");
       const { realUser } = requireGrantRight(request, row.space_id);
-      db.prepare("DELETE FROM access_grants WHERE id = ?").run(id);
-      access.log(realUser, "grant.delete", { id });
+      db.transaction(() => {
+        db.prepare("DELETE FROM access_grants WHERE id = ?").run(id);
+        access.log(realUser, "grant.delete", { id });
+      })();
       return reply.code(204).send();
     },
   );
@@ -519,8 +529,8 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
         db.prepare("DELETE FROM field_masks WHERE field_id = ?").run(id);
         const insert = db.prepare("INSERT OR IGNORE INTO field_masks (field_id, profile_id) VALUES (?, ?)");
         for (const profileId of profileIds) insert.run(id, profileId);
+        access.log(realUser, "mask.update", { fieldId: id, profileIds });
       })();
-      access.log(realUser, "mask.update", { fieldId: id, profileIds });
       return reply.code(204).send();
     },
   );

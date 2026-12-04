@@ -1,7 +1,21 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { startCompletion } from "@codemirror/autocomplete";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test } from "vitest";
 import { meFixture, mockApi, renderApp, SPACE_RIGHTS, ticketExtras } from "./utils";
+
+function replaceMarkdown(field: HTMLElement, text: string) {
+  const view = EditorView.findFromDOM(field);
+  if (!view) throw new Error("Missing Markdown editor");
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      selection: { anchor: text.length },
+    }),
+  );
+  return view;
+}
 
 /** YT-05/YT-06 в интерфейсе: карточка тикета и список в пространстве. */
 const person = (id: string, name: string) => ({ id, name, email: `${id}@x.test`, deactivated: false });
@@ -119,6 +133,49 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket card", () => {
+  test("frozen requirements use a reasoned action while checklist completion stays available", async () => {
+    const frozenTicket = { ...ticket, permissions: { ...ticket.permissions, frozen: true } };
+    let submitted: Record<string, unknown> | null = null;
+    const calls = api({
+      "GET /api/v1/tickets/AOS-7": () => ({ status: 200, body: frozenTicket }),
+      "GET /api/v1/ticket-types/type-story/scheme?spaceId=space-core": () => ({
+        status: 200,
+        body: {
+          ...scheme,
+          statuses: scheme.statuses.map((item) =>
+            item.id === ticket.statusId ? { ...item, freezeRequirements: true, responsibleRoles: ["tester"] } : item,
+          ),
+        },
+      }),
+      "POST /api/v1/tickets/AOS-7/change-requirements": (init) => {
+        submitted = JSON.parse(String(init?.body));
+        return { status: 200, body: { ...frozenTicket, description: "Новые требования", version: 4 } };
+      },
+    });
+    renderApp("/tickets/AOS-7");
+    expect(await screen.findByText("Ожидает действия: Тестировщик")).toBeInTheDocument();
+    const description = screen.getByRole("heading", { name: "Описание" }).closest(".ticket-section") as HTMLElement;
+    expect(within(description).queryByRole("button", { name: "Изменить" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Новый пункт")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Критерии приёмки проверены" })).toBeEnabled();
+    await userEvent.click(within(description).getByRole("button", { name: "Изменить требования" }));
+    const submit = within(description).getByRole("button", { name: "Изменить требования" });
+    expect(submit).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Причина изменения требований"), "Уточнили поведение камеры");
+    const editor = screen.getByRole("textbox", { name: "Описание" });
+    replaceMarkdown(editor, "Новые требования");
+    await userEvent.click(submit);
+    await waitFor(() =>
+      expect(submitted).toMatchObject({
+        version: 3,
+        description: "Новые требования",
+        reason: "Уточнили поведение камеры",
+        checklist: ticket.checklist,
+      }),
+    );
+    expect(calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
   test("Markdown is shown safely: scripts are text, javascript: links are not links", async () => {
     api();
     renderApp("/tickets/AOS-7");
@@ -170,15 +227,14 @@ describe("ticket card", () => {
     await userEvent.click(
       within(description.closest(".ticket-section") as HTMLElement).getByRole("button", { name: "Изменить" }),
     );
-    const editor = screen.getByLabelText("Описание", { selector: "textarea" });
-    await userEvent.clear(editor);
-    await userEvent.type(editor, "Моя правка");
+    const editor = screen.getByRole("textbox", { name: "Описание" });
+    replaceMarkdown(editor, "Моя правка");
     await userEvent.click(
       within(description.closest(".ticket-section") as HTMLElement).getByRole("button", { name: "Сохранить" }),
     );
     expect(await screen.findByText(/Пока вы правили, тикет изменил\(а\) Ben Tester/)).toHaveTextContent("Название");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Чужое название");
-    expect(screen.getByLabelText("Описание", { selector: "textarea" })).toHaveValue("Моя правка");
+    expect(screen.getByRole("textbox", { name: "Описание" })).toHaveTextContent("Моя правка");
   });
 
   test("a done move asks for an outcome; cancelling needs a reason", async () => {
@@ -231,7 +287,7 @@ describe("space tickets", () => {
         },
       }),
     });
-    renderApp("/spaces/core");
+    renderApp("/spaces/core?tab=tickets");
     const key = await screen.findByText("AOS-7");
     await userEvent.click(screen.getByText("без исполнителя"));
     expect(await screen.findByRole("heading", { name: "Задача" })).toBeInTheDocument();
@@ -340,9 +396,13 @@ describe("comments and actions (YT-07)", () => {
     });
     renderApp("/tickets/AOS-7");
     const field = await screen.findByLabelText("Комментарий");
-    await userEvent.type(field, "Привет, @be");
-    await userEvent.click(await screen.findByRole("button", { name: /@ben/ }));
-    expect(field).toHaveValue("Привет, @ben ");
+    const view = replaceMarkdown(field, "Привет, @be");
+    act(() => {
+      view.focus();
+      startCompletion(view);
+    });
+    await userEvent.click(await screen.findByRole("option", { name: /@ben/ }));
+    expect(view.state.doc.toString()).toBe("Привет, @ben ");
     await userEvent.click(screen.getByRole("button", { name: "Отправить" }));
     await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
     expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({

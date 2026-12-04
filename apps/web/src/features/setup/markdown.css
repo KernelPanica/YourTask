@@ -1,0 +1,64 @@
+.markdown-preview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.markdown-preview > :first-child {
+  margin-top: 0;
+}
+
+.markdown-preview > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-preview pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdown-preview blockquote {
+  margin-inline: 0;
+  padding-inline-start: var(--space-4);
+  border-inline-start: 2px solid var(--color-border);
+}
+
+.markdown-preview img,
+.markdown-preview video {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Markdown descriptions and comments keep wide code/tables inside their card. */
+.markdown-preview pre {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdown-preview table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.markdown-preview th,
+.markdown-preview td {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  text-align: start;
+}
+
+.markdown-preview .contains-task-list {
+  padding-inline-start: var(--space-4);
+  list-style: none;
+}
+
+.markdown-preview .task-list-item input {
+  margin-inline-end: var(--space-2);
+}

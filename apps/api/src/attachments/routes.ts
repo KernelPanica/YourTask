@@ -8,6 +8,12 @@ import {
   FILE_KIND_KEYS,
   FILE_KINDS,
   kindFromName,
+  isBuiltInFileKind,
+  normalizeCustomAttachmentExtension,
+  MAX_CUSTOM_ATTACHMENT_TYPES,
+  MAX_CUSTOM_ATTACHMENT_TYPE_NAME_LENGTH,
+  type AttachmentKind,
+  type CustomAttachmentType,
   type Attachment,
   type AttachmentSettings,
   type FileKind,
@@ -38,6 +44,7 @@ interface SettingsRow {
   max_ticket_bytes: number;
   max_space_bytes: number;
   allowed: string;
+  custom_types: string;
   updated_at: number;
 }
 
@@ -45,7 +52,7 @@ interface AttachmentRow {
   id: string;
   ticket_id: string;
   name: string;
-  kind: FileKind;
+  kind: AttachmentKind;
   mime: string;
   size: number;
   storage_key: string;
@@ -59,7 +66,7 @@ interface UploadRow {
   ticket_id: string;
   user_id: string;
   name: string;
-  kind: FileKind;
+  kind: AttachmentKind;
   size: number;
   received: number;
 }
@@ -90,6 +97,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       maxTicketBytes: row.max_ticket_bytes,
       maxSpaceBytes: row.max_space_bytes,
       allowed: (JSON.parse(row.allowed) as FileKind[]).filter((kind) => kind in FILE_KINDS),
+      customTypes: JSON.parse(row.custom_types) as CustomAttachmentType[],
       updatedAt: new Date(row.updated_at).toISOString(),
     };
   }
@@ -127,8 +135,8 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       id: row.id,
       name: row.name,
       kind: row.kind,
-      group: FILE_KINDS[row.kind].group,
-      mime: row.mime,
+      group: isBuiltInFileKind(row.kind) ? FILE_KINDS[row.kind].group : "document",
+      mime: isBuiltInFileKind(row.kind) ? row.mime : "application/octet-stream",
       size: row.size,
       url: `/api/v1/attachments/${row.id}`,
       uploadedBy: row.uploaded_by ? { id: row.uploaded_by, name: row.uploader_name ?? "" } : null,
@@ -198,7 +206,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
         ticket.id,
         upload.name,
         upload.kind,
-        FILE_KINDS[upload.kind].mime,
+        isBuiltInFileKind(upload.kind) ? FILE_KINDS[upload.kind].mime : "application/octet-stream",
         upload.size,
         sha256,
         storageKey,
@@ -219,22 +227,42 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
 
     updateSettings(viewer: UserRow, input: Omit<AttachmentSettings, "updatedAt">) {
       const allowed = [...new Set(input.allowed)].filter((kind) => FILE_KIND_KEYS.includes(kind));
+      const customTypes = input.customTypes ?? settings().customTypes ?? [];
+      const seen = new Set<string>();
+      const normalized: CustomAttachmentType[] = [];
+      if (customTypes.length > MAX_CUSTOM_ATTACHMENT_TYPES) {
+        throw new AppError(400, "validation_failed", "Too many custom attachment types", [
+          { field: "customTypes", message: "too many types" },
+        ]);
+      }
+      for (const type of customTypes) {
+        const extension = normalizeCustomAttachmentExtension(type.extension);
+        const name = type.name.trim();
+        if (!extension || !name || name.length > MAX_CUSTOM_ATTACHMENT_TYPE_NAME_LENGTH || seen.has(extension)) {
+          throw new AppError(400, "validation_failed", "Check the custom attachment type", [
+            { field: "customTypes", message: "invalid or duplicate extension or name" },
+          ]);
+        }
+        seen.add(extension);
+        normalized.push({ extension, name });
+      }
       if (input.maxFileBytes > input.maxTicketBytes || input.maxTicketBytes > input.maxSpaceBytes) {
         throw new AppError(400, "validation_failed", "Limits must grow: file ≤ ticket ≤ space", [
           { field: "maxFileBytes", message: "file ≤ ticket ≤ space" },
         ]);
       }
       db.prepare(
-        "UPDATE attachment_settings SET max_file_bytes = ?, max_ticket_bytes = ?, max_space_bytes = ?, allowed = ?, updated_by = ?, updated_at = ? WHERE id = 1",
+        "UPDATE attachment_settings SET max_file_bytes = ?, max_ticket_bytes = ?, max_space_bytes = ?, allowed = ?, custom_types = ?, updated_by = ?, updated_at = ? WHERE id = 1",
       ).run(
         input.maxFileBytes,
         input.maxTicketBytes,
         input.maxSpaceBytes,
         JSON.stringify(allowed),
+        JSON.stringify(normalized),
         viewer.id,
         Date.now(),
       );
-      tickets.access.log(viewer, "attachments.settings", { ...input, allowed });
+      tickets.access.log(viewer, "attachments.settings", { ...input, allowed, customTypes: normalized });
       return settings();
     },
 
@@ -252,7 +280,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       await cleanStale();
       const name = safeName(input.name);
       refuse(ticket, { name, size: input.size });
-      const kind = kindFromName(name) as FileKind;
+      const kind = kindFromName(name, settings().customTypes) as AttachmentKind;
       const id = randomUUID();
       await mkdir(partsDir, { recursive: true });
       await (await open(partOf(id), "w")).close();
@@ -265,13 +293,19 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
 
     /** Сколько уже на сервере — с этого места продолжают после обрыва. */
     status(viewer: UserRow, id: string): UploadSession {
-      return session(ownUpload(viewer, id));
+      const upload = ownUpload(viewer, id);
+      const { row: ticket, acc } = tickets.load(viewer, upload.ticket_id);
+      tickets.requireRight(acc, "comment");
+      refuse(ticket, upload, upload.id);
+      return session(upload);
     },
 
     /** Часть файла с позиции offset. Позиция не та — 409 с актуальной: клиент продолжит с неё. */
     async chunk(viewer: UserRow, id: string, offset: number, data: Buffer): Promise<UploadSession> {
       const upload = ownUpload(viewer, id);
-      tickets.load(viewer, upload.ticket_id);
+      const { row: ticket, acc } = tickets.load(viewer, upload.ticket_id);
+      tickets.requireRight(acc, "comment");
+      refuse(ticket, upload, upload.id);
       if (offset !== upload.received) {
         throw new AppError(409, "conflict", "Continue from the offset the server already has", undefined, {
           offset: upload.received,
@@ -283,7 +317,11 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
         ]);
       }
       // Тип проверяется по первым байтам сразу — подменённое расширение отклоняется до загрузки остального.
-      if (offset === 0 && !sniff(data.subarray(0, 4096)).includes(upload.kind)) {
+      const head = data.subarray(0, 4096);
+      const invalidContent = isBuiltInFileKind(upload.kind)
+        ? !sniff(head).includes(upload.kind)
+        : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"));
+      if (offset === 0 && invalidContent) {
         await dropUpload(id);
         throw new AppError(
           422,
@@ -331,6 +369,20 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
   };
 }
 
+const customTypesSchema = {
+  type: "array",
+  maxItems: MAX_CUSTOM_ATTACHMENT_TYPES,
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["extension", "name"],
+    properties: {
+      extension: { type: "string", minLength: 1, maxLength: 17 },
+      name: { type: "string", minLength: 1, maxLength: MAX_CUSTOM_ATTACHMENT_TYPE_NAME_LENGTH },
+    },
+  },
+} as const;
+
 const settingsSchema = {
   type: "object",
   required: ["maxFileBytes", "maxTicketBytes", "maxSpaceBytes", "allowed", "updatedAt"],
@@ -339,6 +391,7 @@ const settingsSchema = {
     maxTicketBytes: { type: "integer" },
     maxSpaceBytes: { type: "integer" },
     allowed: { type: "array", items: { type: "string" } },
+    customTypes: customTypesSchema,
     updatedAt: { type: "string" },
   },
 } as const;
@@ -386,6 +439,7 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
             maxTicketBytes: { type: "integer", minimum: 1024, maximum: 100 * 1024 ** 3 },
             maxSpaceBytes: { type: "integer", minimum: 1024, maximum: 100 * 1024 ** 4 },
             allowed: { type: "array", maxItems: 50, items: { type: "string", enum: FILE_KIND_KEYS } },
+            customTypes: customTypesSchema,
           },
         },
         response: { 200: settingsSchema, ...problemResponses },
@@ -504,13 +558,14 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
     },
     async (request, reply) => {
       const { row, path } = service.file(requireAuth(request).user, (request.params as { id: string }).id);
-      const group = FILE_KINDS[row.kind].group;
+      const builtin = isBuiltInFileKind(row.kind);
+      const group = isBuiltInFileKind(row.kind) ? FILE_KINDS[row.kind].group : "document";
       const inline =
         (group === "image" || group === "video" || row.kind === "pdf") &&
         !(request.query as { download?: string }).download;
       const ascii = row.name.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
       reply
-        .header("Content-Type", row.mime)
+        .header("Content-Type", builtin ? row.mime : "application/octet-stream")
         .header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; media-src 'self'")
         .header("Cache-Control", "private, max-age=0, must-revalidate")

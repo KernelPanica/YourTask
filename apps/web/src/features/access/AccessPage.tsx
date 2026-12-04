@@ -29,6 +29,7 @@ import { Badge, Button, Card, Input, Select, Tabs } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, PageHeader, useErrorText, useIsSuperadmin } from "../directory/shared";
+import "./access.css";
 
 /** Права (R-2.20, R-5.2; YT-08): профили, выдачи «кто × где × профиль», журнал безопасности. */
 export function AccessPage() {
@@ -153,7 +154,12 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
         }}
       />
       <Input label={t("access.profileName")} maxLength={120} onChange={(e) => setName(e.target.value)} value={name} />
-      <div className="table-scroll">
+      <div
+        aria-label={t("access.matrixCaption")}
+        className="table-scroll access-matrix-scroll"
+        role="region"
+        tabIndex={0}
+      >
         <table className="data-table access-matrix">
           <caption className="visually-hidden">{t("access.matrixCaption")}</caption>
           <thead>
@@ -172,12 +178,14 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
                 <th scope="row">{t(`access.right.${right}` as MessageKey)}</th>
                 {RIGHT_SCOPES.map((scope) => (
                   <td key={scope}>
-                    <input
-                      aria-label={`${t(`access.right.${right}` as MessageKey)}: ${t(`access.scope.${scope}` as MessageKey)}`}
-                      checked={(rights[right] ?? []).includes(scope)}
-                      onChange={(e) => toggle(right, scope, e.target.checked)}
-                      type="checkbox"
-                    />
+                    <label className="access-matrix__toggle">
+                      <input
+                        aria-label={`${t(`access.right.${right}` as MessageKey)}: ${t(`access.scope.${scope}` as MessageKey)}`}
+                        checked={(rights[right] ?? []).includes(scope)}
+                        onChange={(e) => toggle(right, scope, e.target.checked)}
+                        type="checkbox"
+                      />
+                    </label>
                   </td>
                 ))}
               </tr>

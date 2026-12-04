@@ -59,6 +59,40 @@ describe("versioned migrations", () => {
     }
   });
 
+  test("copies customized bug statuses to the new playtest scheme with distinct IDs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "yourtask-playtest-upgrade-"));
+    const db = openDatabase(":memory:");
+    try {
+      const earlier = journal.entries.slice(
+        0,
+        journal.entries.findIndex(({ tag }) => tag === "0038_source_links_playtest"),
+      );
+      await mkdir(join(dir, "meta"));
+      await writeFile(join(dir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries: earlier }));
+      for (const { tag } of earlier) await copyFile(join(migrationsFolder, `${tag}.sql`), join(dir, `${tag}.sql`));
+      db.pragma("foreign_keys = OFF");
+      drizzleMigrate(drizzle(db), { migrationsFolder: dir });
+      db.pragma("foreign_keys = ON");
+      db.prepare(
+        `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, position)
+          VALUES ('c077b4fd-f80f-4eb6-8590-26b8a64d6c3a','scheme-bug','Retest on device','in_progress',1,999)`,
+      ).run();
+      migrate(db);
+      const copied = db
+        .prepare(
+          `SELECT id, name, category, waiting, position FROM scheme_statuses
+           WHERE scheme_id = 'scheme-playtest-bug' AND name='Retest on device'`,
+        )
+        .get();
+      expect(copied).toMatchObject({ name: "Retest on device", category: "in_progress", waiting: 1, position: 999 });
+      expect(copied).not.toMatchObject({ id: "c077b4fd-f80f-4eb6-8590-26b8a64d6c3a" });
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("upgrade from the YT-01 schema keeps users, sessions and memberships (as grants)", async () => {
     const directory = await mkdtemp(join(tmpdir(), "yourtask-upgrade-"));
     try {
