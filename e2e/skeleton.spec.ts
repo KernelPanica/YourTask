@@ -33,20 +33,25 @@ test("clean install → YourSpace sign-in → space → RU ↔ EN", async ({ pag
   await signInWithPassword(page, "anna");
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
   await page.getByRole("link", { name: /Тестовое пространство/ }).click();
+  await page
+    .getByRole("navigation", { name: "Разделы пространства" })
+    .getByRole("link", { name: "Тикеты", exact: true })
+    .click();
   await expect(page.getByRole("heading", { name: "Тикеты", exact: true })).toBeVisible();
 
+  await page.getByRole("button", { name: /Аккаунт:/ }).click();
   await page.getByRole("link", { name: "Профиль", exact: true }).click();
   await page.getByRole("button", { name: "EN", exact: true }).click();
-  await expect(page.getByRole("link", { name: "Profile", exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 
   // Язык хранится в профиле: после перезагрузки и очистки браузерного хранилища он остаётся.
   await page.evaluate(() => localStorage.clear());
   await page.reload();
-  await expect(page.getByRole("link", { name: "Profile", exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
 
   await page.getByRole("button", { name: "RU", exact: true }).click();
-  await expect(page.getByRole("link", { name: "Профиль", exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
 });
 
 test("sign-in with the linked Google account", async ({ page }) => {
@@ -80,13 +85,19 @@ test("a session is revoked from another device", async ({ browser }) => {
   await signInWithPassword(phone, "ben");
 
   // У ben в профиле английский — интерфейс берёт язык из профиля.
-  await laptop.goto("/settings/sessions");
-  await expect(laptop.getByRole("button", { name: "Revoke" })).toHaveCount(1);
-  await laptop.getByRole("button", { name: "Revoke" }).click();
+  await laptop.getByRole("button", { name: /Account:/ }).click();
+  await laptop.getByRole("link", { name: "Profile", exact: true }).click();
+  await laptop.locator(".profile-settings").getByRole("link", { name: "Sessions", exact: true }).click();
+  await expect(laptop.locator(".session-card")).toHaveCount(2);
+  await expect(laptop.getByText("This session", { exact: true })).toHaveCount(1);
+  const other = laptop.locator(".session-card").filter({ hasNot: laptop.getByText("This session", { exact: true }) });
+  await other.getByRole("button", { name: "Revoke" }).click();
   await expect(laptop.getByText("Session revoked")).toBeVisible();
 
   await phone.reload();
   await expect(phone.getByRole("heading", { name: "Sign in to YourTask" })).toBeVisible();
+  await laptop.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(laptop.getByRole("heading", { name: "Sign in to YourTask" })).toBeVisible();
 });
 
 test("API serves the test space and documents itself", async ({ request }) => {
@@ -99,7 +110,7 @@ test("API serves the test space and documents itself", async ({ request }) => {
   expect(spec.paths).toHaveProperty(["/api/v1/spaces"]);
 });
 
-test("sign out is available only in the current person's profile", async ({ page }) => {
+test("sign out is available in the current account menu and invalidates the session", async ({ page }) => {
   await signInWithPassword(page, "anna");
   await expect(page.getByRole("button", { name: /^(Выйти|Sign out)$/ })).toHaveCount(0);
   await expect(page.locator(".app-sidebar__account")).toHaveCount(0);
@@ -110,11 +121,10 @@ test("sign out is available only in the current person's profile", async ({ page
   await page.goto(`/people/${other.id}`);
   await expect(page.getByRole("heading", { level: 1, name: other.name, exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^(Выйти|Sign out)$/ })).toHaveCount(0);
-  await page
-    .getByRole("navigation", { name: /^(Навигация|Navigation)$/ })
-    .getByRole("link", { name: /^(Профиль|Profile)$/ })
-    .click();
+  await page.getByRole("button", { name: /^(Аккаунт|Account):/ }).click();
+  await page.getByRole("link", { name: /^(Профиль|Profile)$/ }).click();
   await expect(page.getByRole("heading", { level: 1, name: current.user.name, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^(Аккаунт|Account):/ }).click();
   await page.getByRole("button", { name: /^(Выйти|Sign out)$/ }).click();
   await expect(page.getByRole("heading", { name: /^(Вход в YourTask|Sign in to YourTask)$/ })).toBeVisible();
   expect((await page.request.get("/api/v1/me")).status()).toBe(401);

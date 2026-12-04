@@ -1,0 +1,496 @@
+{
+  "WK-01": {
+    "title": "Хотфикс: YourWiki без дублей файлов",
+    "report": "reports/other-products.md",
+    "status": "С отклонениями"
+  },
+  "WK-02": {
+    "title": "API состояния документа для YourTask",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "e2e/visibility-zlinks.spec.ts",
+      "scope": "Интеграция YourTask с локальной заглушкой"
+    },
+    "status": "С отклонениями"
+  },
+  "WK-03": {
+    "title": "Приглашение в YourWiki по ссылке",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "WK-04": {
+    "title": "Обучение в YourWiki",
+    "report": "reports/other-products.md",
+    "status": "С отклонениями"
+  },
+  "YS-01": {
+    "title": "Аккаунт YourSpace: вход, привязка Google и восстановление пароля",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "e2e/skeleton.spec.ts",
+      "scope": "Интеграция YourTask с локальной заглушкой"
+    },
+    "status": "С отклонениями"
+  },
+  "YS-02": {
+    "title": "Профиль участника и общий каталог",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "e2e/catalog.spec.ts",
+      "scope": "Интеграция YourTask с локальной заглушкой"
+    },
+    "status": "С отклонениями"
+  },
+  "YS-03": {
+    "title": "Напоминания о днях рождения из каталога",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "YT-01": {
+    "title": "Каркас, вход и API",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/skeleton.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-02": {
+    "title": "Оргструктура, пространства и измерения",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/structure.spec.ts"
+    },
+    "status": "В точности"
+  },
+  "YT-03": {
+    "title": "Люди из общего каталога",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/catalog.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-04": {
+    "title": "Конструктор типов, полей, шаблонов и оценок",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/ticket-types.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-05": {
+    "title": "Статусные схемы и исходы",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/tickets.spec.ts",
+      "grep": "admin shows"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-06": {
+    "title": "Карточка тикета",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/tickets.spec.ts",
+      "grep": "PM creates"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-07": {
+    "title": "История, комментарии и упоминания",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/history.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-08": {
+    "title": "Права, профили и видимость",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/visibility-rights.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-09": {
+    "title": "Иерархия и дерево",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/acceptance/hierarchy",
+      "scope": "Десять критериев YT-09 на локальной базе, включая проверку прав и замеры"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-10": {
+    "title": "Свёртки",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/tree-rollups.spec.ts",
+      "grep": "one goes"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-11": {
+    "title": "Номер в потоке",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/tree-numbers.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-12": {
+    "title": "Связи и ссылки",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/visibility-zlinks.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-13": {
+    "title": "Вложения",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/zattachments.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-14": {
+    "title": "Корзина и удаление",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/ztrash.spec.ts"
+    },
+    "status": "В точности"
+  },
+  "YT-15": {
+    "title": "TQL и поиск",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/zsearch.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-16": {
+    "title": "Доска и зоны",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/zboards.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-17": {
+    "title": "Дорожки, чипы и ссылка на доску",
+    "report": "reports/yt-01-17.md",
+    "playwright": {
+      "file": "e2e/zboards-lanes.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-18": {
+    "title": "Уведомления в колокольчике",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zbell.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-19": {
+    "title": "WIP-лимиты и перегруз",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zboards.spec.ts",
+      "grep": "working flow"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-20": {
+    "title": "Клоны, дубли и массовые операции",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/acceptance/advanced-gaps.spec.ts",
+      "grep": "YT-20"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-21": {
+    "title": "Шаблоны досок и пространств, закреплённые ссылки",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/acceptance/advanced-gaps.spec.ts",
+      "grep": "YT-21"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-22": {
+    "title": "Опции статусов, стартовая настройка и теги",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zworkflow.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-23": {
+    "title": "Баги из теста и доработка без возвратов",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zrework.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-24": {
+    "title": "Общие задачи нескольких команд",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zshared-work.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-25": {
+    "title": "Отсутствия как тикеты",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/acceptance/advanced-gaps.spec.ts",
+      "grep": "YT-25"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-26": {
+    "title": "Ctrl+K и горячие клавиши",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zkeyboard.spec.ts"
+    },
+    "status": "В точности"
+  },
+  "YT-27": {
+    "title": "Базовая безопасность",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zsecurity.spec.ts"
+    },
+    "evidence": ["runs/api-evidence.log", "references/YT-27-ASVS.md"],
+    "status": "С отклонениями"
+  },
+  "YT-28": {
+    "title": "Подсказки новичку и инструкция",
+    "report": "reports/yt-18-31.md",
+    "playwright": {
+      "file": "e2e/zonboarding.spec.ts"
+    },
+    "status": "С отклонениями"
+  },
+  "YT-29": {
+    "title": "Импорт из Taiga и роадмап-таблицы",
+    "report": "reports/yt-18-31.md",
+    "evidence": ["runs/api-evidence.log", "references/YT-29-import.md"],
+    "status": "С отклонениями"
+  },
+  "YT-30": {
+    "title": "Бэкапы, восстановление и нагрузка",
+    "report": "reports/yt-18-31.md",
+    "evidence": ["runs/api-evidence.log", "runs/load.log", "references/YT-30-operations.md"],
+    "status": "С отклонениями"
+  },
+  "YT-31": {
+    "title": "MVP Gate: переезд с Taiga",
+    "report": "reports/yt-18-31.md",
+    "evidence": ["references/YT-31-gate.md"],
+    "status": "Не выполнено/заменено"
+  },
+  "YD-01": {
+    "title": "Гант: просмотр",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-01",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-02": {
+    "title": "Гант: правка и автосдвиг",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-02",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-03": {
+    "title": "Базовый план и критический путь",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-03",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-04": {
+    "title": "Отсутствия и риски на Ганте",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-04",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-05": {
+    "title": "Метрики потока",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-05",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-06": {
+    "title": "Дашборды и загрузка людей",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-06",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-07": {
+    "title": "Переход с роадмап-таблицы",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-07",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-08": {
+    "title": "Обучение в YourDash",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-08",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-09": {
+    "title": "Тепловая карта активности",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-09",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "YD-10": {
+    "title": "Справочник участников",
+    "report": "reports/other-products.md",
+    "playwright": {
+      "file": "acceptance/yourdash.spec.ts",
+      "config": "playwright.external.config.ts",
+      "grep": "YD-10",
+      "scope": "Прототип YourDash с демоданными"
+    },
+    "status": "Не выполнено/заменено"
+  },
+  "AI-01": {
+    "title": "Конструктор правил и авто-задачи",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "AI-02": {
+    "title": "Модель и адаптер помощника",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "AI-03": {
+    "title": "План изменений: применение и откат",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "AI-04": {
+    "title": "Разбор протокола из YourWiki",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "AI-05": {
+    "title": "Массовые операции помощником",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "AI-06": {
+    "title": "Рекомендация родителя",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено",
+    "playwright": {
+      "file": "e2e/acceptance/advanced-gaps.spec.ts",
+      "grep": "AI-06",
+      "scope": "Выбор родителя по тексту и создание без ожидания подсказок"
+    }
+  },
+  "AI-07": {
+    "title": "Автоприменение",
+    "report": "reports/other-products.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-01": {
+    "title": "Почта и подписки на фильтр",
+    "report": "reports/nx.md",
+    "evidence": ["runs/api-evidence.log"],
+    "playwright": {
+      "file": "e2e/acceptance/advanced-gaps.spec.ts",
+      "grep": "NX-01",
+      "scope": "Подписка через локальный API. Получение письма проверено отдельно на тестовом транспорте"
+    },
+    "status": "С отклонениями"
+  },
+  "NX-02": {
+    "title": "Telegram-бот",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-03": {
+    "title": "Git: Gitea и Perforce",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-04": {
+    "title": "Спринты",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-05": {
+    "title": "Табличное представление",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-06": {
+    "title": "Старение карточки",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-07": {
+    "title": "Форма баг-репорта для плейтестов",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  },
+  "NX-08": {
+    "title": "Мобильное приложение",
+    "report": "reports/nx.md",
+    "status": "Не выполнено/заменено"
+  }
+}

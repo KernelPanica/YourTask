@@ -23,16 +23,31 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await signIn(page, "anna");
   await page.getByRole("link", { name: /Тестовое пространство/ }).click();
 
+  await page
+    .getByRole("navigation", { name: "Разделы пространства" })
+    .getByRole("link", { name: "Тикеты", exact: true })
+    .click();
+
   // Тикет, на который сошлёмся из комментария.
+  await page.getByRole("button", { name: "Создать тикет" }).click();
   await page.getByLabel("Название нового тикета").fill("Звуки прыжка");
-  await page.getByLabel("Тип").selectOption({ label: "Задача" });
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("combobox", { name: "Тип", exact: true }).click();
+  await page.getByRole("option", { name: "Задача", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
+  await page.getByRole("link", { name: "Открыть тикет" }).click();
   const other = (await page.locator(".ticket-header .ticket-key").textContent()) ?? "";
   await page.locator(".back-link").click();
+  await page
+    .getByRole("navigation", { name: "Разделы пространства" })
+    .getByRole("link", { name: "Тикеты", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Создать тикет" }).click();
 
   await page.getByLabel("Название нового тикета").fill("Жаба ныряет");
-  await page.getByLabel("Тип").selectOption({ label: "Стори" });
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("combobox", { name: "Тип", exact: true }).click();
+  await page.getByRole("option", { name: "Стори", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
+  await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Жаба ныряет" })).toBeVisible();
 
   // Несколько правок.
@@ -70,13 +85,23 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   const field = page.getByLabel("Комментарий", { exact: true });
   await field.fill(`Нужен звук, см. ${other}. `);
   await field.pressSequentially("@be");
-  await page.getByRole("button", { name: /@ben/ }).click();
+  await page.getByRole("option", { name: /@ben/ }).click();
   await field.pressSequentially("озвучишь?");
+  await page.keyboard.insertText(" **Звук** <u>прыжка</u>");
+  const composer = page.locator(".comment-composer");
+  await composer.getByRole("tab", {name: "Код + результат"}).click();
+  await expect(field).toBeVisible();
+  await expect(composer.locator(".markdown-preview strong")).toHaveText("Звук");
+  await expect(composer.locator(".markdown-preview u")).toHaveText("прыжка");
   await page.getByRole("button", { name: "Отправить" }).click();
   await expect(page.getByRole("tab", { name: "Комментарии · 1" })).toBeVisible();
   const comment = page.locator(".comment").first();
   await expect(comment.getByRole("link", { name: "@Ben Tester" })).toBeVisible();
   await expect(comment.getByRole("link", { name: other })).toBeVisible();
+
+  await page.reload();
+  await expect(comment.locator("strong").filter({hasText: "Звук"})).toBeVisible();
+  await expect(comment.locator("u")).toHaveText("прыжка");
 
   // Задача из комментария; комментарий показывает её статус.
   await comment.getByRole("button", { name: "Сделать тикетом" }).click();

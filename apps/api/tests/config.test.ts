@@ -5,6 +5,10 @@ import { describe, expect, test } from "vitest";
 import { loadConfig } from "../src/config.js";
 
 describe("configuration profiles", () => {
+  test.each(["YOURTASK_DATABASE_TYPE", "YOURTASK_SESSION_TYPE"])("rejects an unavailable %s before opening a file", (name) => {
+    expect(() => loadConfig({ NODE_ENV: "test", [name]: "unknown" })).toThrow(name);
+  });
+
   test("test profile needs no environment at all", () => {
     const config = loadConfig({ NODE_ENV: "test" });
     expect(config).toMatchObject({

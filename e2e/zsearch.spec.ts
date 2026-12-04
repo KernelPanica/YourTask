@@ -84,6 +84,9 @@ test("the lead builds «stream = GD or assignee.guild = GD» with chips → swit
 
   // Лид ГД собирает запрос чипами.
   const lead = await asUser(browser, "ben", baseURL);
+  await lead.getByRole("button", { name: /^(Аккаунт|Account):/ }).click();
+  await lead.getByRole("link", { name: /^(Профиль|Profile)$/ }).click();
+  await lead.getByRole("button", { name: "EN", exact: true }).click();
   await lead.goto("/search?space=production");
   await expect(lead.getByRole("button", { name: /Builder/, pressed: true })).toBeVisible();
   for (const field of ["stream", "assignee.guild"]) {
@@ -117,7 +120,7 @@ test("the lead builds «stream = GD or assignee.guild = GD» with chips → swit
   const member = await asUser(browser, "anna", baseURL);
   await member.goto("/search?space=production");
   const shared = member.getByRole("complementary", { name: "Сохранённые фильтры" });
-  await shared.getByRole("button", { name: "Доска лида ГД" }).click();
+  await shared.getByRole("button", { name: "Доска лида ГД", exact: true }).click();
   await expect(member.getByRole("link", { name: new RegExp(`${streamed.key} Поиск: сюжет стрима ГД`) })).toBeVisible();
   await member.getByRole("button", { name: /Текст/ }).click();
   await expect(member.getByLabel("Запрос TQL")).toHaveValue("stream = GD or assignee.guild = GD");
@@ -130,8 +133,8 @@ test("the lead builds «stream = GD or assignee.guild = GD» with chips → swit
   // Ctrl+K: ключ — сразу к тикету.
   await member.keyboard.press("Control+k");
   const palette = member.getByRole("dialog", { name: "Командная строка" });
-  await palette.getByLabel("Ключ, слова или запрос TQL").fill(streamed.key);
+  await palette.getByLabel("Поиск или команда").fill(streamed.key);
   await expect(palette.getByRole("option").first()).toContainText(streamed.key);
-  await palette.getByLabel("Ключ, слова или запрос TQL").press("Enter");
+  await palette.getByLabel("Поиск или команда").press("Enter");
   await expect(member).toHaveURL(new RegExp(`/tickets/${streamed.key}$`));
 });

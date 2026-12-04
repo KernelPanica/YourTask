@@ -21,10 +21,13 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function newTicket(page: Page, title: string, type: string) {
-  await page.goto("/spaces/test");
+  await page.goto("/spaces/test?tab=tickets");
+  await page.getByRole("button", { name: "Создать тикет" }).click();
   await page.getByLabel("Название нового тикета").fill(title);
-  await page.getByLabel("Тип").selectOption({ label: type });
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("combobox", { name: "Тип", exact: true }).click();
+  await page.getByRole("option", { name: type, exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
+  await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
   return (await page.locator(".ticket-header .ticket-key").textContent()) ?? "";
 }
@@ -33,7 +36,8 @@ async function newTicket(page: Page, title: string, type: string) {
 async function quick(page: Page, relation: "+ ребёнок" | "+ родитель", title: string, type: string) {
   const form = page.getByRole("form", { name: relation });
   if (!(await form.isVisible())) await page.getByRole("button", { name: relation }).click();
-  await form.getByLabel("Тип").selectOption({ label: type });
+  await form.getByRole("combobox", { name: "Тип", exact: true }).click();
+  await form.getByRole("option", { name: type, exact: true }).click();
   await form.getByRole("textbox", { name: relation }).fill(title);
   await form.getByRole("textbox", { name: relation }).press("Enter");
   await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
@@ -73,7 +77,7 @@ test("an epic with stories → a level between them → a second parent → a go
   await page.getByRole("button", { name: "Связать" }).click();
   await expect(page.locator(".relation-list").first().getByText("Интерфейс боя")).toBeVisible();
   await page.goto("/spaces/test/tree");
-  await expect(page.getByText("тот же тикет")).toBeVisible();
+  await expect(page.getByText("тот же тикет", { exact: true }).first()).toBeVisible();
 
   // Над эпиком — цель; у «Удара» охват 1.
   await page.goto(`/tickets/${epic}`);
@@ -116,7 +120,7 @@ test("an epic with children → one goes to work → all closed → «close?» f
   await move(second, "Done");
   await page.goto(`/tickets/${epic}`);
   await expect(page.getByText(/Все дети закрыты — закрыть тикет/)).toBeVisible();
-  await expect(page.getByText("2 из 2")).toBeVisible();
+  await expect(page.getByText("2 из 2", { exact: true })).toBeVisible();
   await expect(page.locator(".ticket-header__meta").getByText("In Progress", { exact: true })).toBeVisible();
 
   // ПМ закрывает эпик сам — флаг уходит.

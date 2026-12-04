@@ -1,18 +1,20 @@
-# Taska Rebuild Implementation Plan
+# YourTask Rebuild Implementation Plan
+
+> Архив предыдущей реализации YourTask. Идентификаторы `taska` / `TASKA_*`, Python-команды и старые SDK-контракты ниже сохранены как исторические сведения; они не описывают текущую конфигурацию. Актуальные команды и настройки приведены в [README](../../../README.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Заменить Python MVP полноценной self-hosted Taska на Fastify, React и SQLite с командами, Issue-шаблонами, Kanban/Scrum и однофайловыми плагинами.
+**Goal:** Заменить Python MVP полноценной self-hosted YourTask на Fastify, React и SQLite с командами, Issue-шаблонами, Kanban/Scrum и однофайловыми плагинами.
 
 **Architecture:** Модульный монолит в npm workspaces. Fastify использует общие доменные сервисы и версионируемый plugin SDK; React использует те же контракты и mutations для всех представлений. Один production-контейнер хранит БД, вложения и плагины в `/data`.
 
 **Tech Stack:** TypeScript strict, Node LTS, Fastify, React, Vite, SQLite, better-sqlite3, Drizzle ORM, Zod, TanStack Query, dnd-kit, Phosphor, Vitest, Playwright, Docker Compose.
 
-**Spec:** `docs/superpowers/specs/2026-11-10-taska-rebuild-design.md`
+**Spec:** `docs/superpowers/specs/2026-11-10-yourtask-rebuild-design.md`
 
 ## Global Constraints
 
-- Один контейнер Taska, один Node-процесс, SQLite в `/data`; PostgreSQL, Redis и worker не добавлять.
+- Один контейнер YourTask, один Node-процесс, SQLite в `/data`; PostgreSQL, Redis и worker не добавлять.
 - TypeUI Enterprise: dark theme, modular grids, glass-like panels, subtle gradients, soft shadows, IBM Plex Sans и токены из `DESIGN.md`.
 - Все представления Issue используют один IssueService на сервере и `useIssueMutations` на клиенте.
 - Только стандартные поля в шаблонах; никаких JQL, custom-field builder и публичной регистрации.

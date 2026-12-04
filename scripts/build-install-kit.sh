@@ -15,7 +15,7 @@ mkdir "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
 if [ "${3:-}" != '--no-build' ]; then
   test "$#" -eq 2 || { echo 'Unknown option' >&2; exit 2; }
-  docker build -t "$image" "$root"
+  docker build --build-arg "YWS_PALETTE=${YOURTASK_PALETTE:-${YWS_PALETTE:-olive}}" --build-arg "YWS_COLOR_MODE=${YOURTASK_COLOR_MODE:-${YWS_COLOR_MODE:-adaptive}}" --build-arg "YWS_CACHE_TYPE=${YOURTASK_CACHE_TYPE:-${YWS_CACHE_TYPE:-integrated}}" -t "$image" "$root"
 fi
 docker image inspect "$image" --format '{{.Id}}' > "$output/IMAGE_ID"
 docker save -o "$output/yourtask-image.tar" "$image"

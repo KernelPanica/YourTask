@@ -30,10 +30,13 @@ test("a video and a screenshot are attached and inserted into the description; a
   page,
 }) => {
   await signIn(page, "anna");
-  await page.goto("/spaces/test");
+  await page.goto("/spaces/test?tab=tickets");
+  await page.getByRole("button", { name: "Создать тикет" }).click();
   await page.getByLabel("Название нового тикета").fill("Камера дёргается при переключении");
-  await page.getByLabel("Тип").selectOption({ label: "Баг" });
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("combobox", { name: "Тип", exact: true }).click();
+  await page.getByRole("option", { name: "Баг", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
+  await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Камера дёргается при переключении" })).toBeVisible();
 
   // Большое видео: связь рвётся на второй части — загрузка продолжается с места обрыва.

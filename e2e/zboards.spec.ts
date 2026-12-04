@@ -63,6 +63,98 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("board filter presets fill the draft and select the intended tickets after save", async ({ page }) => {
+  await signIn(page, "admin", "123456");
+  const { items: people } = await api<{ items: { id: string; catalog?: { username?: string } }[] }>(
+    page,
+    "GET",
+    "/api/v1/people",
+  );
+  const watcher = people.find((person) => person.catalog?.username === "anna")!;
+  const team = await api<{ id: string }>(page, "POST", "/api/v1/feature-teams", {
+    name: "Команда проверки шаблонов",
+    key: "PresetTeam",
+    pmId: watcher.id,
+  });
+  const make = async (title: string, spaceId: string, options: { team?: boolean; watched?: boolean } = {}) => {
+    const ticket = await api<{ key: string; version: number }>(page, "POST", "/api/v1/tickets", {
+      spaceId,
+      typeId: "type-task",
+      title,
+    });
+    if (options.team || options.watched) {
+      await api(page, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+        version: ticket.version,
+        ...(options.team ? { values: { team: team.id } } : {}),
+        ...(options.watched ? { people: { watcherIds: [watcher.id] } } : {}),
+      });
+    }
+  };
+  await make("Часть фичекоманды в Производстве", "space-production", { team: true });
+  await make("Тикет без команды в Производстве", "space-production", { watched: true });
+  await make("Часть фичекоманды в Core", "space-core", { team: true, watched: true });
+
+  await page.goto("/boards");
+  const query = page.getByLabel("Фильтр TQL", { exact: true });
+  const createForm = page.locator("form").filter({ has: query });
+  await createForm.getByLabel("Название доски").fill("Проверка TQL-шаблонов");
+  await createForm.getByLabel("Владелец").selectOption("space-production");
+  await createForm.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты фичекоманд в пространстве" });
+  await expect(query).toHaveValue("");
+  await createForm.getByRole("button", { name: "Подставить в фильтр" }).click();
+  await expect(query).toHaveValue(/space\s*=\s*"?production"? and team is not empty/);
+  await createForm.getByRole("button", { name: "Создать доску", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Проверка TQL-шаблонов", exact: true })).toBeVisible();
+  await expect(cardOf(page, "Часть фичекоманды в Производстве")).toBeVisible();
+  await expect(cardOf(page, "Часть фичекоманды в Core")).toHaveCount(0);
+  await expect(cardOf(page, "Тикет без команды в Производстве")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Настроить", exact: true }).click();
+  const settings = page.getByRole("region", { name: "Настроить" }).locator("form").filter({ has: query });
+  await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты пространства" });
+  await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
+  await expect(query).toHaveValue(/^space\s*=\s*"?production"?$/);
+  await expect(settings.getByLabel("Пространство фильтра")).toHaveCount(0);
+  await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты одной фичекоманды" });
+  await settings.getByLabel("Фичекоманда").selectOption(team.id);
+  await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
+  await expect(query).toHaveValue(`space = "production" and team = ${JSON.stringify(team.id)}`);
+  await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Мои незавершённые тикеты" });
+  await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
+  await expect(query).toHaveValue("assignee = me() and statusCategory != done");
+  await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты с выбранным наблюдателем" });
+  await settings.getByLabel("Наблюдатель").selectOption(watcher.id);
+  await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
+  await expect(query).toHaveValue(`space = "production" and watcher = ${JSON.stringify(watcher.id)}`);
+
+  for (const [label, filter] of [
+    ["Тикеты пространства без фичекоманды", "team is empty"],
+    ["Незавершённые без исполнителя", "assignee is empty and statusCategory != done"],
+    ["Просроченные незавершённые", "due < today() and statusCategory != done"],
+  ]) {
+    await settings.getByLabel("Шаблон фильтра").selectOption({ label });
+    await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
+    await expect(query).toHaveValue(`space = "production" and ${filter}`);
+  }
+  await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты команды, включая общие" });
+  await settings.getByLabel("Фичекоманда").selectOption(team.id);
+  await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
+  const teamValue = JSON.stringify(team.id);
+  await expect(query).toHaveValue(`space = "production" and (team = ${teamValue} or involvedTeams = ${teamValue})`);
+
+  await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты под наблюдением ПМа" });
+  const apply = settings.getByRole("button", { name: "Подставить в фильтр" });
+  await expect(apply).toBeDisabled();
+  await settings.getByLabel("ПМ фичекоманды").selectOption(watcher.id);
+  await apply.click();
+  await expect(query).toHaveValue(`space = "production" and watcher = ${JSON.stringify(watcher.id)}`);
+  await expect(cardOf(page, "Часть фичекоманды в Производстве")).toBeVisible();
+  await settings.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(cardOf(page, "Тикет без команды в Производстве")).toBeVisible();
+  await expect(cardOf(page, "Часть фичекоманды в Производстве")).toHaveCount(0);
+  await expect(cardOf(page, "Часть фичекоманды в Core")).toHaveCount(0);
+});
+
 test("a working flow of 16 Frogs tasks: create → move through zones → header detail → finish; another person sees it live", async ({
   page,
   browser,
@@ -124,16 +216,22 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   await page.getByLabel("Фильтр TQL").fill("team = Frogs or involvedTeams = Frogs");
   await page.getByLabel("Владелец").selectOption({ label: "Производство" });
   await page.getByLabel("Дорожки:").selectOption("parent");
-  await page.getByRole("button", { name: "Создать доску" }).click();
+  await page
+    .locator("form")
+    .filter({ has: page.getByLabel("Фильтр TQL") })
+    .getByRole("button", { name: "Создать доску", exact: true })
+    .click();
   await expect(page.getByRole("heading", { name: "Жабы — поток", level: 1 })).toBeVisible();
   const boardUrl = page.url();
 
   // 2. Создание карточки прямо с доски: команда берётся из фильтра, карточка сразу на доске (всего 16 задач).
-  await page.getByRole("button", { name: "Создать", exact: true }).click();
-  await page.getByLabel("Тип", { exact: true }).selectOption({ label: "Стори" });
-  await page.getByLabel("Название", { exact: true }).fill("Переключение персонажа в бою");
-  await page.getByRole("button", { name: "Создать", exact: true }).last().click();
-  await expect(page.getByRole("status").filter({ hasText: "создан и уже на доске" })).toBeVisible();
+  await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).click();
+  const createDialog = page.getByRole("dialog", { name: "Создать в «Бэклог»" });
+  await createDialog.getByRole("combobox", { name: "Тип", exact: true }).click();
+  await createDialog.getByRole("option", { name: "Стори", exact: true }).click();
+  await createDialog.getByLabel("Название", { exact: true }).fill("Переключение персонажа в бою");
+  await createDialog.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "создан на этой доске" })).toBeVisible();
   await expect(cardOf(page, "Переключение персонажа в бою")).toBeVisible();
 
   // Анна открывает ту же доску у себя.
@@ -177,6 +275,8 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   await moving.dragTo(cellOf(moving, "Тест"));
   await expect(cellOf(cardOf(page, "Скрипт смены камеры"), "Тест")).toContainText("Скрипт смены камеры");
   const testing = cardOf(page, "Скрипт смены камеры");
+  const cameraKey = await testing.getByRole("link", { name: /^AOS-\d+$/ }).innerText();
+  await api(annaPage, "POST", `/api/v1/tickets/${cameraKey}/comments`, { body: "Проверено тестировщиком." });
   await testing.dragTo(cellOf(testing, "Готово"));
   await expect(cellOf(cardOf(page, "Скрипт смены камеры"), "Готово")).toContainText("Выполнено");
   await expect(cellOf(cardOf(annaPage, "Скрипт смены камеры"), "Готово")).toContainText("Скрипт смены камеры");

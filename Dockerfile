@@ -1,5 +1,11 @@
+ARG YWS_CACHE_TYPE=integrated
+ARG YWS_PALETTE=olive
+ARG YWS_COLOR_MODE=adaptive
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
+ARG YWS_PALETTE
+ARG YWS_COLOR_MODE
+ARG YWS_CACHE_TYPE
 
 # better-sqlite3 builds a native addon during npm ci.
 RUN apt-get update \
@@ -16,9 +22,21 @@ RUN npm ci
 COPY tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
+COPY tools/install-appearance.mjs tools/install-cache.mjs ./tools/
+COPY tools/cache-redis ./tools/cache-redis
+RUN node tools/install-appearance.mjs --palette "$YWS_PALETTE" --color-mode "$YWS_COLOR_MODE"
+RUN node tools/install-cache.mjs --type "$YWS_CACHE_TYPE"
 RUN npm run build && npm prune --omit=dev
+RUN if [ "$YWS_CACHE_TYPE" = redis ]; then npm ci --prefix tools/cache-redis --omit=dev --ignore-scripts && cp -a tools/cache-redis/node_modules/* node_modules/; fi \
+    && node tools/install-cache.mjs --type "$YWS_CACHE_TYPE"
 
 FROM node:24-bookworm-slim
+ARG YWS_CACHE_TYPE
+LABEL net.yws.cache-type=$YWS_CACHE_TYPE
+ARG YWS_PALETTE
+ARG YWS_COLOR_MODE
+LABEL net.yws.palette=$YWS_PALETTE net.yws.color-mode=$YWS_COLOR_MODE
+LABEL io.ecosystem.build-profile="${YWS_PALETTE}.${YWS_COLOR_MODE}.${YWS_CACHE_TYPE}"
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
@@ -29,6 +47,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gnupg python3 tar \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=build /app/installation-cache.json ./installation-cache.json
+COPY --from=build /app/installation-appearance.json ./installation-appearance.json
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/contracts/package.json ./packages/contracts/package.json

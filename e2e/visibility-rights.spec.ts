@@ -111,7 +111,7 @@ test("the producer hides an epic's content, views as a member from their profile
   await expect(page.getByText("Видно только название")).toBeVisible();
   await expect(page.getByText("Сцена с боссом")).toHaveCount(0);
   // В списке пространства эпик с пометкой, ребёнка нет вовсе.
-  await page.goto("/spaces/production");
+  await page.goto("/spaces/production?tab=tickets");
   await expect(page.getByRole("link", { name: "Секретный эпик" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Сцена с боссом" })).toHaveCount(0);
   // Дирекция при просмотре глазами участника не видна.

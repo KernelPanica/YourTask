@@ -1,5 +1,7 @@
 # Checkpoint 2 — Team collaboration and review
 
+> Архив предыдущей реализации YourTask. Идентификаторы `taska` / `TASKA_*`, Python-команды и старые SDK-контракты ниже сохранены как исторические сведения; они не описывают текущую конфигурацию. Актуальные команды и настройки приведены в [README](../README.md).
+
 Status: implemented; awaiting user acceptance. Includes the explicitly requested
 status management, private progress attachments, and invitation workflow brought
 forward from later stages. Dragging and advanced Kanban remain Checkpoint 3.
@@ -10,7 +12,7 @@ forward from later stages. Dragging and advanced Kanban remain Checkpoint 3.
    `demo-member`, `demo-observer`, and `demo-admin`.
 2. In a private browser window, open `/`, `/projects/`, `/roadmap/`, a task URL,
    or an attachment URL. Only the standalone sign-in screen is available.
-3. As PM, open Projects → Taska → Team. Invite a participant. Copy the link;
+3. As PM, open Projects → YourTask → Team. Invite a participant. Copy the link;
    email is off by default. Accept it in another private browser window.
 4. Create a task. Assign two members, a customer, and a watcher. Search people
    after selecting one: the selection remains. The same person may occupy all

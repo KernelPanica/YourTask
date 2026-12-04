@@ -308,6 +308,15 @@ export function validateConfig(config: AppConfig): AppConfig {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  for (const name of ["YOURTASK_DATABASE_TYPE", "YOURTASK_SESSION_TYPE"]) {
+    const type = env[name] ?? "integrated";
+    if (type !== "integrated" && type !== "sqlite") {
+      throw new ConfigError(name + " must be integrated or sqlite");
+    }
+  }
+  if (env.YOURTASK_DATABASE_URL || env.YOURTASK_SESSION_URL || env.YOURTASK_DATABASE_PATH?.includes("://")) {
+    throw new ConfigError("Integrated storage requires a filesystem path; external database/session URLs are unsupported");
+  }
   const profile = profileFrom(env);
   const databasePath =
     env.YOURTASK_DATABASE_PATH ?? (profile === "test" ? ":memory:" : resolve(repoRoot, "data", "yourtask.db"));

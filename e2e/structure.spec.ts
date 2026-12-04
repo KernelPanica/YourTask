@@ -70,12 +70,14 @@ test("superadmin builds the team structure", async ({ page }) => {
   // Человек в двух командах и ни в одном колодце.
   await nav(page, "Люди");
   await page.getByRole("link", { name: "Пётр Двойной" }).click();
+  await page.getByRole("button", { name: "Редактировать", exact: true }).click();
   const teams = page.getByRole("group", { name: /Фичекоманды/ });
   await teams.getByLabel("Жабы").check();
   await teams.getByLabel("Совы").check();
   await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(page.getByText("Сохранено")).toBeVisible();
   await page.reload();
+  await page.getByRole("button", { name: "Редактировать", exact: true }).click();
   await expect(page.getByRole("group", { name: /Фичекоманды/ }).getByLabel("Жабы")).toBeChecked();
   await expect(page.getByRole("group", { name: /Фичекоманды/ }).getByLabel("Совы")).toBeChecked();
   await expect(page.getByRole("group", { name: /Колодцы/ }).getByRole("checkbox", { checked: true })).toHaveCount(0);

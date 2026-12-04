@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { createPublicCache } from "./cache/public-cache.js";
+import type { Cache } from "./cache/installed-cache.js";
 import type { FastifyPluginAsync } from "fastify";
 import { CURRENT_SITE, SITE_INFO, sortProducts, type SiteProduct } from "@yourtask/contracts";
 import { problemResponses } from "./errors.js";
@@ -15,72 +18,146 @@ type Fetch = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boo
 
 /** Сайт для показа: свой логотип для известных (копии лежат в /sites), подписи RU/EN. */
 function normalize(raw: Partial<SiteProduct> & { id: string }): SiteProduct | null {
-  const info = SITE_INFO[raw.id];
-  const url = raw.url?.trim() ?? "";
+  if (typeof raw.id !== "string" || raw.id.length > 128) return null;
+  const info = Object.hasOwn(SITE_INFO, raw.id) ? SITE_INFO[raw.id] : undefined;
+  const url = typeof raw.url === "string" ? raw.url.trim() : "";
   if (!url) return null;
+  const name = raw.name ?? info?.name ?? raw.id,
+    ru = raw.description?.ru ?? info?.description.ru ?? "",
+    en = raw.description?.en ?? info?.description.en ?? "";
+  if (typeof name !== "string" || typeof ru !== "string" || typeof en !== "string") return null;
   return {
     id: raw.id,
-    name: raw.name ?? info?.name ?? raw.id,
+    name,
     url,
-    logo: info?.logo ?? raw.logo ?? "/sites/yourspace.svg",
-    description: {
-      ru: raw.description?.ru ?? info?.description.ru ?? "",
-      en: raw.description?.en ?? info?.description.en ?? "",
-    },
+    logo: info?.logo ?? (typeof raw.logo === "string" ? raw.logo : "/sites/yourspace.svg"),
+    description: { ru, en },
   };
 }
 
+const STALE_TTL_SECONDS = 24 * 60 * 60;
 export function productDirectory(options: {
   yourspaceUrl: string;
   publicUrl: string;
   fetch?: Fetch;
   now?: () => number;
+  cache?: Cache;
 }) {
-  const fetcher: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
-  const now = options.now ?? Date.now;
-  const self = normalize({ id: CURRENT_SITE, url: `${options.publicUrl.replace(/\/+$/, "")}/` }) as SiteProduct;
+  const fetcher: Fetch = options.fetch ?? ((url, init) => fetch(url, init)),
+    now = options.now ?? Date.now;
+  const self = normalize({ id: CURRENT_SITE, url: `${options.publicUrl.replace(/\/+$/, "")}/` });
+  if (!self) throw Error("Product directory requires a public URL");
   const yourspace = normalize({ id: "yourspace", url: options.yourspaceUrl });
-  let cached: { at: number; list: SiteProduct[] } | null = null;
-  let pending: Promise<SiteProduct[]> | null = null;
-
-  /** Текущий сайт есть всегда, YourSpace — тоже; порядок — по общему правилу. */
+  const scope = JSON.stringify({
+    version: 1,
+    source: options.yourspaceUrl.replace(/\/+$/, ""),
+    publicUrl: options.publicUrl.replace(/\/+$/, ""),
+  });
+  const key = "directory:" + createHash("sha256").update(scope).digest("hex");
+  let cached: { at: number; list: SiteProduct[] } | null = null,
+    pending: Promise<SiteProduct[]> | null = null,
+    controller: AbortController | undefined,
+    closed = false;
   const finish = (list: SiteProduct[]) => {
     const byId = new Map(list.map((item) => [item.id, item]));
     if (yourspace && !byId.has("yourspace")) byId.set("yourspace", yourspace);
     if (!byId.has(CURRENT_SITE)) byId.set(CURRENT_SITE, self);
     return sortProducts([...byId.values()]);
   };
-
-  async function load(): Promise<SiteProduct[]> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  function products(value: unknown) {
+    if (!Array.isArray(value)) throw Error("Invalid product list");
+    return finish(
+      value
+        .filter(
+          (item): item is Partial<SiteProduct> & { id: string } =>
+            !!item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string",
+        )
+        .map(normalize)
+        .filter((item): item is SiteProduct => item !== null),
+    );
+  }
+  async function readCache() {
+    if (!options.cache) return;
     try {
-      const base = options.yourspaceUrl.endsWith("/") ? options.yourspaceUrl : `${options.yourspaceUrl}/`;
-      const response = await fetcher(new URL("api/products", base).href, { signal: controller.signal });
-      if (!response.ok) throw new Error("YourSpace did not answer");
-      const body = (await response.json()) as { products?: (Partial<SiteProduct> & { id: string })[] };
-      const list = (body.products ?? []).filter((item) => typeof item?.id === "string").map(normalize);
-      const result = finish(list.filter((item): item is SiteProduct => item !== null));
-      cached = { at: now(), list: result };
+      const value = await options.cache.get(key);
+      if (!value) return;
+      try {
+        if (Buffer.byteLength(value) > 65536) throw Error();
+        const record = JSON.parse(value) as { version?: unknown; scope?: unknown; at?: unknown; products?: unknown };
+        if (
+          record.version !== 1 ||
+          record.scope !== scope ||
+          typeof record.at !== "number" ||
+          !Number.isFinite(record.at) ||
+          record.at < 0 ||
+          record.at > now() + 60000 ||
+          now() - record.at > STALE_TTL_SECONDS * 1000
+        )
+          throw Error();
+        const list = products(record.products);
+        if (!Array.isArray(record.products) || JSON.stringify(list) !== JSON.stringify(record.products)) throw Error();
+        if (!closed && (!cached || record.at >= cached.at)) cached = { at: record.at, list };
+      } catch {
+        await options.cache.delete(key).catch(() => {});
+      }
+    } catch {
+      /* Cache failures must not hide the upstream or last good list. */
+    }
+  }
+  async function load(): Promise<SiteProduct[]> {
+    controller = new AbortController();
+    const signal = controller.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const upstream = (async () => {
+        const base = options.yourspaceUrl.endsWith("/") ? options.yourspaceUrl : options.yourspaceUrl + "/";
+        const response = await fetcher(new URL("api/products", base).href, { signal });
+        if (!response.ok) throw Error("YourSpace did not answer");
+        const body = await response.json();
+        if (!body || typeof body !== "object") throw Error("Invalid product list");
+        return products((body as { products?: unknown }).products);
+      })();
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller?.abort();
+          reject(Error("Product directory timeout"));
+        }, TIMEOUT_MS);
+      });
+      const result = await Promise.race([upstream, timeout]);
+      if (!closed) {
+        cached = { at: now(), list: result };
+        await options.cache
+          ?.set(key, JSON.stringify({ version: 1, scope, at: cached.at, products: result }), STALE_TTL_SECONDS)
+          .catch(() => {});
+      }
       return result;
     } finally {
       clearTimeout(timer);
+      controller = undefined;
     }
   }
-
   return {
     async list(): Promise<SiteProduct[]> {
-      if (!options.yourspaceUrl) return finish([]);
-      if (cached && now() - cached.at < TTL_MS) return cached.list;
-      pending ??= load().finally(() => {
+      if (!options.yourspaceUrl || closed) return structuredClone(cached?.list ?? finish([]));
+      if (cached && now() - cached.at < TTL_MS) return structuredClone(cached.list);
+      pending ??= (async () => {
+        await readCache();
+        if (closed) return cached?.list ?? finish([]);
+        if (cached && now() - cached.at < TTL_MS) return cached.list;
+        return load();
+      })().finally(() => {
         pending = null;
       });
       try {
-        return await pending;
+        return structuredClone(await pending);
       } catch {
-        // Запасной вариант: последний удачный ответ или хотя бы YourSpace и YourTask.
-        return cached?.list ?? finish([]);
+        return structuredClone(cached?.list ?? finish([]));
       }
+    },
+    async close() {
+      closed = true;
+      controller?.abort();
+      await pending?.catch(() => {});
     },
   };
 }
@@ -107,8 +184,14 @@ export const productRoutes: FastifyPluginAsync<{
   siteUrls: Record<string, string>;
   devStub: boolean;
   fetch?: Fetch;
+  cache?: Cache;
 }> = async (app, options) => {
-  const directory = productDirectory(options);
+  const cache = options.cache ?? (options.yourspaceUrl ? createPublicCache("yourtask-public-products-v1") : undefined);
+  const directory = productDirectory({ ...options, ...(cache ? { cache } : {}) });
+  app.addHook("onClose", async () => {
+    await directory.close();
+    if (!options.cache) await cache?.close().catch(() => {});
+  });
   const response = {
     200: { type: "object", required: ["products"], properties: { products: { type: "array", items: productSchema } } },
     ...problemResponses,

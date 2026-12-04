@@ -20,7 +20,8 @@
     "@yourtask/contracts": "0.1.0",
     "better-sqlite3": "13.0.3",
     "drizzle-orm": "0.45.4",
-    "fastify": "5.12.8"
+    "fastify": "5.12.8",
+    "@yourworkspace/cache": "file:../../vendor/sdk/yourworkspace-cache-1.0.0.tgz"
   },
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0",

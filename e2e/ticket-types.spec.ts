@@ -33,7 +33,7 @@ test("admin builds a type, a template and a scale without a developer", async ({
   // Стартовые типы есть сразу после установки.
   await nav(page, "Типы тикетов");
   for (const name of ["Цель", "Эпик", "Стори", "Задача", "Баг", "Реквест"]) {
-    await expect(page.getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible();
+    await expect(page.locator(".ticket-types-list summary strong").getByText(name, { exact: true })).toBeVisible();
   }
 
   // Своя шкала оценки.
@@ -61,19 +61,23 @@ test("admin builds a type, a template and a scale without a developer", async ({
 
   // Тип «Веха» с цветом, иконкой и своим полем.
   await nav(page, "Типы тикетов");
-  await page.getByLabel("Название").fill("Веха");
   await page.getByRole("button", { name: "Новый тип" }).click();
+  await page.getByRole("dialog").getByLabel("Название").fill("Веха");
+  await page.getByRole("dialog").getByRole("button", { name: "Создать" }).click();
   await expect(page.getByRole("heading", { name: "Веха", level: 1 })).toBeVisible();
-  await page.getByLabel("Цвет").fill("#0ea5e9");
-  await page.getByLabel("Иконка").selectOption("flag-banner");
+  await page.getByLabel("Свой цвет фона").fill("#0ea5e9");
+  await page
+    .locator("label")
+    .filter({ has: page.getByRole("radio", { name: "Знамя" }) })
+    .click();
   const fieldsPicker = page.getByRole("group", { name: /Поля типа/ });
   await fieldsPicker.getByLabel("Платформа релиза").check();
   await fieldsPicker.getByLabel("Срок").check();
   await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(page.getByText("Сохранено")).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel("Иконка")).toHaveValue("flag-banner");
-  await expect(page.getByLabel("Цвет")).toHaveValue("#0ea5e9");
+  await expect(page.getByRole("radio", { name: "Знамя" })).toBeChecked();
+  await expect(page.getByLabel("Свой цвет фона")).toHaveValue("#0ea5e9");
   await expect(page.locator(".order-list li")).toHaveText([/Платформа релиза/, /Срок/]);
 
   // Шаблон вехи.
@@ -90,7 +94,7 @@ test("admin builds a type, a template and a scale without a developer", async ({
 test("story: two templates with previews, M with a day guide, rollup in the chosen scale", async ({ page }) => {
   await signInAsSuperadmin(page);
   await nav(page, "Типы тикетов");
-  await page.getByRole("link", { name: /^Стори/ }).click();
+  await page.locator(".ticket-types-list summary").filter({ hasText: "Стори" }).click();
   await page.getByLabel("Название шаблона").fill("Стори арта");
   await page.getByRole("button", { name: "Новый шаблон" }).click();
   await page.getByLabel("Структура описания").fill("## Референсы\n- \n\n## Что рисуем\n");
@@ -129,6 +133,7 @@ test("story: two templates with previews, M with a day guide, rollup in the chos
 test("parent rules are off by default and switch on per space", async ({ page }) => {
   await signInAsSuperadmin(page);
   await page.getByRole("link", { name: /^Core/ }).click();
+  await page.getByRole("navigation", { name: "Разделы пространства" }).getByRole("link", { name: "Настройки" }).click();
   const toggle = page.getByLabel("Ограничители подчинения");
   await expect(toggle).not.toBeChecked();
   await toggle.check();

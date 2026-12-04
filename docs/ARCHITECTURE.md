@@ -1,6 +1,6 @@
-# Taska architecture — Checkpoint 4
+# YourTask architecture — Checkpoint 4
 
-Sources: [Taska-Roadmap.md](../Taska-Roadmap.md), [DESIGN.md](../DESIGN.md), and the
+Sources: [YourTask-Roadmap.md](../YourTask-Roadmap.md), [DESIGN.md](../DESIGN.md), and the
 agreed Checkpoint 2 additions in [CHECKPOINT-2.md](CHECKPOINT-2.md).
 
 Django sessions, templates, admin, SQLite, WhiteNoise and the existing safe Markdown

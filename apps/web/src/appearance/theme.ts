@@ -1,3 +1,4 @@
+import { selectedColorMode } from "@yourworkspace/tokens/palettes";
 export const THEMES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
 
@@ -6,6 +7,11 @@ const darkQuery = "(prefers-color-scheme: dark)";
 let currentTheme: Theme = "system";
 
 function applyTheme() {
+  if (String(selectedColorMode) !== "adaptive") {
+    currentTheme = selectedColorMode as Theme;
+    document.documentElement.dataset.theme = selectedColorMode;
+    return;
+  }
   document.documentElement.dataset.theme =
     currentTheme === "system" ? (window.matchMedia?.(darkQuery).matches ? "dark" : "light") : currentTheme;
 }
@@ -15,7 +21,7 @@ export function getTheme() {
 }
 
 export function setTheme(theme: Theme) {
-  currentTheme = theme;
+  currentTheme = String(selectedColorMode) === "adaptive" ? theme : selectedColorMode as Theme;
   applyTheme();
   try {
     localStorage.setItem(storageKey, theme);

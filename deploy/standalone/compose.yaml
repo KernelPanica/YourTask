@@ -1,13 +1,47 @@
+# Image-only installation: palette and mode are baked into the selected image.
+# Select a matching versioned YOURTASK_IMAGE; runtime env cannot recolor it.
 name: yourtask-standalone
+x-yourworkspace:
+  caching:
+    type: &cache-type ${YOURTASK_CACHE_TYPE:-${YWS_CACHE_TYPE:-integrated}}
+    url: &cache-url ${YOURTASK_CACHE_URL:-${YWS_CACHE_URL:-}}
+    url_file: &cache-url-file ${YOURTASK_CACHE_URL_FILE:-${YWS_CACHE_URL_FILE:-}}
+  database:
+    type: &database-type ${YOURTASK_DATABASE_TYPE:-integrated}
+    path: &database-path ${YOURTASK_DATABASE_PATH:-/data/yourtask.db}
+  sessions:
+    type: &session-type ${YOURTASK_SESSION_TYPE:-integrated}
+    lifetime_hours: &session-hours ${YOURTASK_SESSION_TTL_HOURS:-168}
+    idle_minutes: &idle-minutes ${YOURTASK_SESSION_IDLE_MINUTES:-30}
 services:
+  # Run only on demand; the Docker socket grants host-level control.
+  updater:
+    profiles: [updater]
+    image: ${YOURWORKSPACE_UPDATER_IMAGE:-yourworkspace-updater:unconfigured}
+    environment:
+      GNUPGHOME: /trust
+      UPDATER_CONFIG: ${UPDATER_PROJECT_DIR:-/nonexistent}/updater.json
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${UPDATER_PROJECT_DIR:-/nonexistent}:${UPDATER_PROJECT_DIR:-/nonexistent}
+      - ${UPDATER_TRUST_DIR:-/nonexistent}:/trust:ro
+    command: ["--help"]
+    restart: "no"
   yourtask:
     image: ${YOURTASK_IMAGE:?Set YOURTASK_IMAGE to the supplied versioned image}
     pull_policy: never
     env_file: .env
     environment:
+      YWS_CACHE_TYPE: *cache-type
+      YWS_CACHE_URL: *cache-url
+      YWS_CACHE_URL_FILE: *cache-url-file
+      YOURTASK_DATABASE_TYPE: *database-type
+      YOURTASK_DATABASE_PATH: *database-path
+      YOURTASK_SESSION_TYPE: *session-type
+      YOURTASK_SESSION_TTL_HOURS: *session-hours
+      YOURTASK_SESSION_IDLE_MINUTES: *idle-minutes
       YOURTASK_PROFILE: production
       YOURTASK_TRUST_PROXY: "true"
-      YOURTASK_DATABASE_PATH: /data/yourtask.db
       YOURTASK_ATTACHMENTS_PATH: /data/attachments
       YOURTASK_SEED_TEST_DATA: "false"
     ports:

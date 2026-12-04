@@ -1,12 +1,14 @@
 # Checkpoint 1 — Issue detail and editing
 
+> Архив предыдущей реализации YourTask. Идентификаторы `taska` / `TASKA_*`, Python-команды и старые SDK-контракты ниже сохранены как исторические сведения; они не описывают текущую конфигурацию. Актуальные команды и настройки приведены в [README](../README.md).
+
 Status: historical Checkpoint 1 demonstration. The current role and status rules
 are documented in [Checkpoint 2](CHECKPOINT-2.md); use a PM for task creation/editing.
 
 ## Demonstration
 
 1. Run `sh dev.sh`; sign in as `demo-member` using `.demo-credentials.json`.
-2. Open Projects → Taska → Create issue. Select Bug, add a title and Markdown
+2. Open Projects → YourTask → Create issue. Select Bug, add a title and Markdown
    description, an integer estimate, priority, comma-separated tags and dates.
 3. Choose Preview description. Confirm formatting is shown and nothing is saved.
 4. Create the issue; note its readable ID, type and status in the header.

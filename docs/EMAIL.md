@@ -1,12 +1,14 @@
 # Optional email
 
-Taska starts with `TASKA_EMAIL_ENABLED=false`. It installs no mail service and
+> Архив предыдущей реализации YourTask. Идентификаторы `taska` / `TASKA_*`, Python-команды и старые SDK-контракты ниже сохранены как исторические сведения; они не описывают текущую конфигурацию. Актуальные команды и настройки приведены в [README](../README.md).
+
+YourTask starts with `TASKA_EMAIL_ENABLED=false`. It installs no mail service and
 makes no SMTP connection. Invitations can be copied and notifications remain in
-Taska. Email is queued only while enabled; enabling it does not email old events.
+YourTask. Email is queued only while enabled; enabling it does not email old events.
 
 ## Use any SMTP service
 
-Set these environment values, then restart Taska:
+Set these environment values, then restart YourTask:
 
 ```dotenv
 TASKA_EMAIL_ENABLED=true
@@ -38,7 +40,7 @@ and back up the database accordingly.
 ## Optional independent SMTP installation
 
 `setup-mail.sh` provisions a **separate** Docker Mailserver stack pinned to 16.0.1.
-Neither `quick-start.sh`, `dev.sh` nor Taska's normal Compose file starts it.
+Neither `quick-start.sh`, `dev.sh` nor YourTask's normal Compose file starts it.
 It sends directly to destination mail servers; no upstream provider is required.
 The implementation follows the upstream [installation guide](https://docker-mailserver.github.io/docker-mailserver/latest/examples/tutorials/basic-installation/)
 and [DNS authentication guide](https://docker-mailserver.github.io/docker-mailserver/latest/config/best-practices/dkim_dmarc_spf/).
@@ -58,7 +60,7 @@ bash setup-mail.sh
 ```
 
 The installer prompts for the account password through the upstream helper. It
-does not print it, put it on the command line, or modify Taska's `.env`. Existing
+does not print it, put it on the command line, or modify YourTask's `.env`. Existing
 accounts are retained on reruns. Non-secret installation settings are stored in
 `.mail.env`; mail/configuration data is in ignored `mail-data/`.
 
@@ -78,7 +80,7 @@ The stack exposes 25 for SMTP and 587 for authenticated TLS submission. Configur
 host/network firewalls and provider port restrictions. Docker-network clients do
 not receive relay trust automatically. IMAP/POP/webmail are not published.
 
-After publishing DNS, configure Taska's SMTP values above. Send a controlled test
+After publishing DNS, configure YourTask's SMTP values above. Send a controlled test
 invitation and check the recipient's SPF/DKIM/DMARC results. Local configuration
 checks cannot verify DNS ownership, provider restrictions, or inbox delivery.
 No live mail server is started during application tests.
@@ -91,5 +93,5 @@ docker compose --env-file .mail.env -f compose.mail.yaml restart mail
 docker compose --env-file .mail.env -f compose.mail.yaml down
 ```
 
-Back up `mail-data/` separately from Taska. Updating this pinned mail image is an
+Back up `mail-data/` separately from YourTask. Updating this pinned mail image is an
 operator action; review its release notes before changing the version.

@@ -51,6 +51,7 @@ test("catalog member: added in YourSpace, assigned in YourTask, deactivated", as
   await expect(admin.getByText("+… 67")).toBeVisible();
   await expect(admin.getByText("123-45-67")).toHaveCount(0);
   await expect(admin.getByText("1998-03-14")).toHaveCount(0);
+  await admin.getByRole("button", { name: "Редактировать", exact: true }).click();
   await admin
     .getByRole("group", { name: /Фичекоманды/ })
     .getByLabel("Совы")
@@ -81,7 +82,7 @@ test("catalog member: added in YourSpace, assigned in YourTask, deactivated", as
   await admin.reload();
   await expect(admin.getByRole("heading", { name: "Захар Новичков" })).toBeVisible();
   await expect(admin.getByText("Деактивирован в каталоге YourSpace")).toBeVisible();
-  await expect(admin.getByRole("group", { name: /Фичекоманды/ }).getByLabel("Совы")).toBeChecked();
+  await expect(admin.locator(".profile-workspace").getByText("Совы", { exact: true })).toBeVisible();
   await admin.getByRole("navigation").getByRole("link", { name: "Фичекоманды", exact: true }).click();
   await admin.getByRole("link", { name: /^Совы/ }).click();
   await expect(admin.getByRole("group", { name: /Состав/ }).getByLabel("Захар Новичков · деактивирован")).toBeChecked();

@@ -4,6 +4,9 @@ import { existsSync } from "node:fs";
 const systemChromium = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find((path) =>
   existsSync(path),
 );
+const port = Number(process.env.YOURTASK_E2E_PORT ?? "3100");
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid YOURTASK_E2E_PORT");
+const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -14,15 +17,15 @@ export default defineConfig({
   workers: 1,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
-    baseURL: "http://127.0.0.1:3100",
+    baseURL,
     headless: true,
     locale: "ru-RU",
     trace: "retain-on-failure",
     launchOptions: systemChromium && !process.env.CI ? { executablePath: systemChromium } : {},
   },
   webServer: {
-    command: "npm run build && node e2e/server.mjs",
-    url: "http://127.0.0.1:3100/health",
+    command: process.env.YOURTASK_E2E_PREBUILT === "1" ? "node e2e/server.mjs" : "npm run build && node e2e/server.mjs",
+    url: `${baseURL}/health`,
     reuseExistingServer: false,
     timeout: 180_000,
     stdout: "pipe",

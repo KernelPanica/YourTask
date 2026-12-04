@@ -1,14 +1,16 @@
-# Taska Team Workspaces Implementation Plan
+# YourTask Team Workspaces Implementation Plan
+
+> Архив предыдущей реализации YourTask. Идентификаторы `taska` / `TASKA_*`, Python-команды и старые SDK-контракты ниже сохранены как исторические сведения; они не описывают текущую конфигурацию. Актуальные команды и настройки приведены в [README](../../../README.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Перевести Taska на рабочие пространства команд с singleton project, полноценной Issue, глобальными шаблонами, настройками и Plugin API v2 и обновить production после локальной и Docker-проверки.
+**Goal:** Перевести YourTask на рабочие пространства команд с singleton project, полноценной Issue, глобальными шаблонами, настройками и Plugin API v2 и обновить production после локальной и Docker-проверки.
 
 **Architecture:** Сохранить Fastify/SQLite и обязательные внутренние project FK, но перенести область авторизации и выборок на Issue.teamId и Sprint.teamId. Использовать один global workflow, общие серверные policy и Issue mutations; React-представления команд потребляют ограниченные страницы данных. Доверенные плагины загружаются раздельно на сервере и клиенте, а API v1 обслуживается адаптером.
 
 **Tech Stack:** TypeScript, Node.js >=22.12.0 (Docker Node 24), npm workspaces, Fastify 5, Drizzle + better-sqlite3, Zod contracts, React 19, React Router 7, TanStack Query/Virtual, TypeUI Enterprise primitives, Vitest/Testing Library, Playwright/axe, Docker Compose.
 
-**Spec:** `docs/superpowers/specs/2026-11-12-taska-team-workspaces-design.md` — читать целиком; раздел «Уточнённые правила после builder check» уточняет предыдущие формулировки, в частности admin/lead → organization admin для глобальных настроек.
+**Spec:** `docs/superpowers/specs/2026-11-12-yourtask-team-workspaces-design.md` — читать целиком; раздел «Уточнённые правила после builder check» уточняет предыдущие формулировки, в частности admin/lead → organization admin для глобальных настроек.
 
 ## Global Constraints
 
@@ -39,7 +41,7 @@
 
 ## File map и общие соглашения
 
-Пути ниже относительно `/home/kernelpanica/Projects/Taska`. Existing-файлы указаны как Modify/Move/Delete; новые — Create. Не вводить параллельный слой Issue mutations или второй workflow engine.
+Пути ниже относительно `/home/kernelpanica/Projects/Ecosystem/YourTask`. Existing-файлы указаны как Modify/Move/Delete; новые — Create. Не вводить параллельный слой Issue mutations или второй workflow engine.
 
 | Граница | Файлы и ответственность |
 | --- | --- |
@@ -212,7 +214,7 @@
 
 **Files:**
 - Create: `e2e/team-workspaces.spec.ts`, `e2e/plugin-v2.spec.ts`, `e2e/budgets.spec.ts`, `deploy/{backup,restore,release}.mjs`, `deploy/team-workspaces-runbook.md`, `apps/api/tests/backup-restore.test.ts`.
-- Modify: `e2e/{taska.spec.ts,server.mjs,verify-bundle.mjs}`, `playwright.config.ts`, `Dockerfile`, `compose.yaml`, `docker-entrypoint.sh`, `.dockerignore`, `.env.example`, `README.md`, `plugins/README.md`, `deploy/taska.nginx.conf`.
+- Modify: `e2e/{taska.spec.ts,server.mjs,verify-bundle.mjs}`, `playwright.config.ts`, `Dockerfile`, `compose.yaml`, `docker-entrypoint.sh`, `.dockerignore`, `.env.example`, `README.md`, `plugins/README.md`, `deploy/yourtask.nginx.conf`.
 
 **Interfaces:**
 - Consumes: все предыдущие endpoints/UI, 10k seed, v1/v2 fixtures, текущий production volume и deployment configuration (обнаружить read-only, не предполагать hostname SSH по публичному URL).

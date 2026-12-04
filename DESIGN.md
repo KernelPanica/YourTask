@@ -1,10 +1,10 @@
-# Taska Design System
+# YourTask Design System
 
 > Dark, tactile, Material-like interface based on the visual principles of TypeUI Essential.
 
 ## 1. Design direction
 
-Taska is a dense project-management application, but it must not feel like an accounting table. The interface should be calm, tactile and immediately readable even when a board contains many cards.
+YourTask is a dense project-management application, but it must not feel like an accounting table. The interface should be calm, tactile and immediately readable even when a board contains many cards.
 
 The visual foundation adapts **TypeUI Essential**:
 
@@ -15,7 +15,7 @@ The visual foundation adapts **TypeUI Essential**:
 - soft layered depth;
 - clear hierarchy between the canvas, navigation, boards, cards and overlays.
 
-Taska changes Essential in three deliberate ways:
+YourTask changes Essential in three deliberate ways:
 
 1. Dark theme is the default and primary theme.
 2. Elevation, state layers and motion follow Material-like interaction principles.
@@ -456,7 +456,7 @@ The issue detail opens from the right on desktop and full-screen on mobile.
 
 ---
 
-## 9. Taska-specific patterns
+## 9. YourTask-specific patterns
 
 ### 9.1 Application navigation
 
@@ -720,7 +720,7 @@ Russian UI examples:
 - `Назначить на себя`;
 - `Переместить в…`;
 - `Не удалось сохранить изменения. Проверьте соединение и повторите попытку.`;
-- `Удалить TASKA-123? Задача исчезнет с досок, но событие останется в журнале аудита.`
+- `Удалить YOURTASK-123? Задача исчезнет с досок, но событие останется в журнале аудита.`
 
 ---
 
