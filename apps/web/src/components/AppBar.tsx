@@ -9,7 +9,7 @@ import { BrandMark, YOURTASK_MARK } from "./Brand";
  * Общая панель сайтов YourSpace (YourSpace docs/site-switcher.md): разметка один в один с эталоном
  * productBar() и поведение appbar.js — Esc, клик и фокус вне меню, ↓ ↑ Home End, aria-expanded.
  */
-const YOURWIKI_MARK = "/sites/yourwiki.svg?v=58397b6784";
+const YOURWIKI_MARK = "/sites/yourwiki.svg?v=36687f7ac3";
 
 const FALLBACK: SiteProduct[] = ["yourspace", CURRENT_SITE].map((id) => ({
   id,

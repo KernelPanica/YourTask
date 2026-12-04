@@ -16,7 +16,7 @@ body {
   min-width: 320px;
   min-height: 100vh;
   margin: 0;
-  background: radial-gradient(ellipse at 8% 0, var(--color-glow), transparent 55%), var(--color-surface);
+  background: var(--color-surface);
   color: var(--color-text);
   font-size: var(--text-base);
   line-height: 1.5;
@@ -2096,7 +2096,7 @@ a.ui-button {
 
 .language-switcher__option.is-active {
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-primary);
 }
 
 .language-switcher__option:focus-visible {
@@ -4183,7 +4183,7 @@ textarea.ui-input {
   --text-3: var(--color-text-muted);
   --accent: var(--color-primary-soft);
   --accent-soft: var(--color-primary-muted);
-  --on-primary: #fff;
+  --on-primary: var(--color-on-primary);
   --t-xs: 0.75rem;
   --t-md: 1rem;
   --shadow-lg: var(--shadow-soft);
@@ -4585,7 +4585,7 @@ button.board-chip--filter:not(.is-on) {
 .board-segment__item.is-on {
   border-color: var(--color-primary);
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-primary);
   font-weight: 600;
 }
 
