@@ -18,6 +18,7 @@ export default defineConfig({
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL,
+    actionTimeout: 12_000,
     headless: true,
     locale: "ru-RU",
     trace: "retain-on-failure",

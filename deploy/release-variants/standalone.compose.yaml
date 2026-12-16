@@ -1,4 +1,7 @@
-# Merge after compose.yaml and run with --no-build.
+# Merge after deploy/standalone/compose.yaml. Select the auth provider in .env
+# or directly here. The integrated identity sidecar uses external OIDC.
 services:
   yourtask:
     image: ${YWS_IMAGE_REF:?Set YWS_IMAGE_REF to the published product image digest}
+    environment:
+      YOURTASK_AUTH_PROVIDER: ${YOURTASK_AUTH_PROVIDER:-external}
