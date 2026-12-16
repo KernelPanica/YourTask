@@ -1,3 +1,4 @@
+import { jsonEach } from "../db/product-sql.js";
 import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
 import { accessService, forbidden } from "../access/service.js";
@@ -10,7 +11,7 @@ const folded = (tag: string) => tag.trim().normalize("NFKC").toLocaleLowerCase("
 function labels(db: Database, viewer: UserRow): string[] {
   const rows = db
     .prepare(
-      `SELECT j.value AS name FROM tickets t, json_each(t.tags) j
+      `SELECT j.value AS name FROM tickets t, ${jsonEach(db)}(t.tags) j
      WHERE t.purged_at IS NULL AND t.tags <> '[]' AND ${visibleSql(viewer, "t.is_test")}
      GROUP BY j.value ORDER BY MIN(t.created_at), j.value`,
     )

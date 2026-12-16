@@ -1,8 +1,8 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { OidcYourSpace } from "../src/auth/oidc-provider.js";
-import { client, createTestApp, FakeCatalog, location, me } from "./helpers.js";
+import { client, createTestApp, csrf, FakeCatalog, location, me } from "./helpers.js";
 
 const issuer = "https://id.yourspace.example";
 
@@ -11,19 +11,31 @@ const stranger = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const KID = "ys-key-1";
 
 /** id_token, подписанный ключом YourSpace (RS256), или чужим ключом — для проверки подписи. */
-function jwt(claims: Record<string, unknown>, key = signing.privateKey) {
+function jwt(claims: Record<string, unknown>, key = signing.privateKey, header: Record<string, unknown> = {}) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const body = `${encode({ alg: "RS256", kid: KID, typ: "JWT" })}.${encode(claims)}`;
+  const body = `${encode({ alg: "RS256", kid: KID, typ: "JWT", ...header })}.${encode(claims)}`;
   return `${body}.${sign("RSA-SHA256", Buffer.from(body), key).toString("base64url")}`;
 }
 
 /** Поддельный YourSpace: discovery, JWKS и token endpoint; claims задаёт тест. */
 function fakeYourSpace(claimsFor: (nonce: string) => Record<string, unknown>, key = signing.privateKey) {
-  const requests: { url: string; body?: string }[] = [];
+  const requests: { url: string; body?: string; cache?: RequestCache }[] = [];
   let lastNonce = "";
+  const signingState = {
+    key,
+    header: {} as Record<string, unknown>,
+    suffix: "",
+    unavailable: false,
+    keys: [{ ...signing.publicKey.export({ format: "jwk" }), kid: KID, alg: "RS256", use: "sig" }],
+  };
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    requests.push({ url, ...(init?.body ? { body: String(init.body) } : {}) });
+    requests.push({
+      url,
+      ...(init?.body ? { body: String(init.body) } : {}),
+      ...(init?.cache ? { cache: init.cache } : {}),
+    });
+    if (signingState.unavailable) return new Response("", { status: 503 });
     if (url.endsWith("/.well-known/openid-configuration")) {
       return Response.json({
         issuer,
@@ -34,14 +46,18 @@ function fakeYourSpace(claimsFor: (nonce: string) => Record<string, unknown>, ke
     }
     if (url === `${issuer}/oauth/jwks`) {
       return Response.json({
-        keys: [{ ...signing.publicKey.export({ format: "jwk" }), kid: KID, alg: "RS256", use: "sig" }],
+        keys: signingState.keys,
       });
     }
-    if (url === `${issuer}/token`) return Response.json({ id_token: jwt(claimsFor(lastNonce), key) });
+    if (url === `${issuer}/token`)
+      return Response.json({
+        id_token: jwt(claimsFor(lastNonce), signingState.key, signingState.header) + signingState.suffix,
+      });
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
   return {
     requests,
+    signingState,
     fetchImpl,
     rememberNonce(authorizeUrl: string) {
       lastNonce = new URL(authorizeUrl).searchParams.get("nonce") ?? "";
@@ -56,8 +72,202 @@ const config = {
   clientSecret: "secret",
   scopes: "openid email profile",
 };
+
+async function oidcCallback(fake: ReturnType<typeof fakeYourSpace>) {
+  const user = client(app);
+  const start = await user.request("GET", "/api/v1/auth/login?returnTo=%2Fboards%3Fdetail%3D2%23lane-1");
+  expect(start.statusCode).toBe(302);
+  fake.rememberNonce(location(start));
+  const done = await user.request(
+    "GET",
+    `/api/v1/auth/callback?code=rotating&state=${new URL(location(start)).searchParams.get("state")}`,
+  );
+  return { user, done };
+}
+function rotationCatalog(subject: string) {
+  const catalog = new FakeCatalog();
+  catalog.put({ id: subject, fullName: "Rotation fixture", contactEmail: "rotation@example.com" });
+  return catalog;
+}
 let app: FastifyInstance;
 afterEach(async () => app?.close());
+
+describe("signing key refresh through the ordinary callback", () => {
+  test("optional typ and kid remain compatible when exactly one signing key is available", async () => {
+    const fake = fakeYourSpace((nonce) => ({
+      iss: issuer,
+      aud: "yourtask",
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce,
+      sub: "optional-headers",
+      email: "rotation@example.com",
+    }));
+    fake.signingState.header = { kid: undefined, typ: undefined };
+    app = await createTestApp(
+      { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+      { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("optional-headers") },
+    );
+    const accepted = await oidcCallback(fake);
+    expect((await me(accepted.user)).statusCode).toBe(200);
+    expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(1);
+  });
+  test.each(["yourspace", "external"] as const)(
+    "%s accepts a rotated key with one fresh issuer read",
+    async (authProvider) => {
+      const fake = fakeYourSpace((nonce) => ({
+        iss: issuer,
+        aud: "yourtask",
+        exp: Math.floor(Date.now() / 1000) + 60,
+        nonce,
+        sub: "rotating-person",
+        ...(authProvider === "yourspace" ? { email: "rotation@example.com" } : {}),
+        amr: ["pwd"],
+      }));
+      app = await createTestApp(
+        { authProvider, yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+        {
+          provider: new OidcYourSpace(config, fake.fetchImpl, authProvider === "external"),
+          catalog: rotationCatalog("rotating-person"),
+        },
+      );
+      const first = await oidcCallback(fake);
+      expect(location(first.done)).toBe("/boards?detail=2#lane-1");
+      expect((await me(first.user)).statusCode).toBe(200);
+      fake.signingState.key = stranger.privateKey;
+      fake.signingState.header = { kid: "rotated-key" };
+      fake.signingState.keys = [
+        { ...stranger.publicKey.export({ format: "jwk" }), kid: "rotated-key", alg: "RS256", use: "sig" },
+      ];
+      const rotated = await oidcCallback(fake);
+      expect(location(rotated.done)).toBe("/boards?detail=2#lane-1");
+      expect((await me(rotated.user)).statusCode).toBe(200);
+      const reads = fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`);
+      expect(reads).toHaveLength(2);
+      expect(reads[1]!.cache).toBe("no-store");
+      const cached = await oidcCallback(fake);
+      expect((await me(cached.user)).statusCode).toBe(200);
+      expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(2);
+      const sessions = app.db.prepare("SELECT count(*) AS n FROM sessions").get();
+      fake.signingState.header = { kid: "persistent-unknown" };
+      const unknown = await oidcCallback(fake);
+      expect(location(unknown.done)).toContain("/login?error=login_failed");
+      expect((await me(unknown.user)).statusCode).toBe(401);
+      expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual(sessions);
+      expect((await me(first.user)).statusCode).toBe(200);
+      expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(3);
+    },
+  );
+
+  test.each([
+    "unknown",
+    "ambiguous",
+    "forged",
+    "expired",
+    "nonce",
+    "issuer",
+    "audience",
+    "audience-type",
+    "subject",
+    "expiry-type",
+    "trailing",
+    "kid-type",
+  ] as const)("%s after cache warm-up cannot create a session", async (fault) => {
+    let claims: Record<string, unknown> = {};
+    const fake = fakeYourSpace((nonce) => ({
+      iss: issuer,
+      aud: "yourtask",
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce,
+      sub: "rotation-failure",
+      email: "rotation@example.com",
+      ...claims,
+    }));
+    app = await createTestApp(
+      { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+      { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("rotation-failure") },
+    );
+    const warm = await oidcCallback(fake);
+    expect((await me(warm.user)).statusCode).toBe(200);
+    const sessions = app.db.prepare("SELECT count(*) AS n FROM sessions").get();
+    fake.signingState.key = stranger.privateKey;
+    fake.signingState.header = { kid: "rotated-key" };
+    fake.signingState.keys = [
+      { ...stranger.publicKey.export({ format: "jwk" }), kid: "rotated-key", alg: "RS256", use: "sig" },
+    ];
+    switch (fault) {
+      case "unknown":
+        fake.signingState.header = { kid: "persistent-unknown" };
+        break;
+      case "ambiguous":
+        fake.signingState.keys.push({ ...fake.signingState.keys[0]! });
+        break;
+      case "forged":
+        fake.signingState.key = signing.privateKey;
+        break;
+      case "expired":
+        claims = { exp: Math.floor(Date.now() / 1000) - 1 };
+        break;
+      case "nonce":
+        claims = { nonce: "another-flow" };
+        break;
+      case "issuer":
+        claims = { iss: "https://foreign.example" };
+        break;
+      case "audience":
+        claims = { aud: "another-client" };
+        break;
+      case "audience-type":
+        claims = { aud: ["yourtask", 123], azp: "yourtask" };
+        break;
+      case "subject":
+        claims = { sub: "" };
+        break;
+      case "expiry-type":
+        claims = { exp: String(Math.floor(Date.now() / 1000) + 60) };
+        break;
+      case "trailing":
+        fake.signingState.suffix = ".extra";
+        break;
+      case "kid-type":
+        fake.signingState.header = { kid: 42 };
+        break;
+    }
+    const failed = await oidcCallback(fake);
+    expect(location(failed.done)).toContain("/login?error=login_failed");
+    expect((await me(failed.user)).statusCode).toBe(401);
+    expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual(sessions);
+    expect((await me(warm.user)).statusCode).toBe(200);
+    const expectedReads = ["trailing", "kid-type"].includes(fault) ? 1 : 2;
+    expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(expectedReads);
+  });
+
+  test("a token without kid rejects an ambiguous key set without an unnecessary refresh", async () => {
+    const fake = fakeYourSpace((nonce) => ({
+      iss: issuer,
+      aud: "yourtask",
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce,
+      sub: "ambiguous",
+      email: "rotation@example.com",
+    }));
+    fake.signingState.header = { kid: undefined };
+    fake.signingState.keys.push({
+      ...stranger.publicKey.export({ format: "jwk" }),
+      kid: "second-key",
+      alg: "RS256",
+      use: "sig",
+    });
+    app = await createTestApp(
+      { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+      { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("ambiguous") },
+    );
+    const failed = await oidcCallback(fake);
+    expect(location(failed.done)).toContain("/login?error=login_failed");
+    expect((await me(failed.user)).statusCode).toBe(401);
+    expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+    expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(1);
+  });
+});
 
 describe("OIDC adapter for YourSpace", () => {
   test("code flow with PKCE maps claims to a YourTask session", async () => {
@@ -312,4 +522,44 @@ test("standard external OIDC accepts a signed sub without email or YourSpace cla
     "/token",
     "/oauth/jwks",
   ]);
+});
+
+
+test("OIDC heartbeat has a fixed grace deadline, and a short outage can recover", async () => {
+  const fake = fakeYourSpace(nonce => ({iss:issuer,aud:"yourtask",exp:Math.floor(Date.now()/1000)+600,nonce,sub:"heartbeat",email:"heartbeat@example.com"}));
+  app = await createTestApp({yourspace:config,seedTestData:false,yourwiki:{mode:"off"}},
+    {provider:new OidcYourSpace(config,fake.fetchImpl),catalog:rotationCatalog("heartbeat")});
+  const {user} = await oidcCallback(fake);
+  let now=Date.now();
+  const clock=vi.spyOn(Date,"now").mockImplementation(()=>now);
+  const heartbeat=()=>user.request("GET","/api/session/heartbeat");
+  const csrfHeader=await csrf(user);
+  const save=()=>user.request("PATCH","/api/v1/me",{locale:"en"},csrfHeader);
+  try {
+    const signedIn=(await heartbeat()).json();
+    expect(signedIn).toMatchObject({state:"ok",sessionId:expect.any(String)});
+    fake.signingState.unavailable=true;
+    const first=await heartbeat();
+    expect(first.statusCode).toBe(503);
+    expect(first.json()).toMatchObject({expiresAt:now+30_000,sessionId:signedIn.sessionId});
+    now+=25_000;
+    expect((await heartbeat()).json().expiresAt).toBe(first.json().expiresAt);
+    const saved=await save();expect(saved.statusCode).toBe(200);expect(saved.json().user.locale).toBe("en");
+    fake.signingState.unavailable=false;
+    expect((await heartbeat()).json()).toMatchObject({state:"ok",sessionId:expect.any(String)});
+    fake.signingState.unavailable=true;
+    expect((await heartbeat()).json().expiresAt).toBe(now+30_000);
+    now+=30_000;
+    fake.signingState.unavailable=false;
+    expect((await heartbeat()).statusCode).toBe(401);
+    expect((await me(user)).statusCode).toBe(401);
+    expect((await save()).statusCode).toBe(401);
+    const {user: newLogin}=await oidcCallback(fake);
+    const cookies=newLogin.jar.header();
+    const marked=(id:string)=>newLogin.request("GET","/api/session/heartbeat",undefined,{cookie:cookies+"; yws_expired_session="+id});
+    const fresh=(await marked(signedIn.sessionId)).json();
+    expect(fresh).toMatchObject({state:"ok",sessionId:expect.any(String)});
+    expect(fresh.sessionId).not.toBe(signedIn.sessionId);
+    expect((await marked(fresh.sessionId)).statusCode).toBe(401);
+  } finally {clock.mockRestore();}
 });

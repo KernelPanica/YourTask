@@ -1,3 +1,4 @@
+import { isPostgresDatabase } from "../db/capabilities.js";
 import { randomUUID } from "node:crypto";
 import type { Locale } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
@@ -98,11 +99,11 @@ export class DevCatalog implements Catalog {
       CREATE TABLE IF NOT EXISTS dev_yourspace_accounts (
         id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, email TEXT, full_name TEXT NOT NULL,
         locale TEXT NOT NULL DEFAULT 'ru', role TEXT NOT NULL DEFAULT 'member', active INTEGER NOT NULL DEFAULT 1,
-        deactivated_at INTEGER, telegram TEXT, phone TEXT, birth_date TEXT, google TEXT, otp TEXT,
-        revision INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
+        deactivated_at BIGINT, telegram TEXT, phone TEXT, birth_date TEXT, google TEXT, otp TEXT,
+        revision INTEGER NOT NULL DEFAULT 1, created_at BIGINT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS dev_yourspace_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, type TEXT NOT NULL, created_at INTEGER NOT NULL
+        id ${isPostgresDatabase(db) ? "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT"}, user_id TEXT NOT NULL, type TEXT NOT NULL, created_at BIGINT NOT NULL
       );
     `);
     this.seed();
@@ -110,26 +111,13 @@ export class DevCatalog implements Catalog {
 
   private seed() {
     const insert = this.db.prepare(
-      `INSERT OR IGNORE INTO dev_yourspace_accounts (id, login, email, full_name, locale, role, telegram, phone, birth_date, google, otp, created_at)
-       VALUES (@id, @login, @email, @fullName, @locale, @role, @telegram, @phone, @birthDate, @google, @otp, @createdAt)`,
+      `INSERT INTO dev_yourspace_accounts (id, login, email, full_name, locale, role, telegram, phone, birth_date, google, otp, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     const now = Date.now();
     this.db.transaction(() => {
       for (const account of [...testAccounts, ...testCatalogPeople]) {
-        const added = insert.run({
-          id: account.subject,
-          login: account.login,
-          email: account.email,
-          fullName: account.name,
-          locale: account.locale,
-          role: account.role,
-          telegram: account.telegram,
-          phone: account.phone,
-          birthDate: account.birthDate,
-          google: account.google,
-          otp: account.otp,
-          createdAt: now,
-        });
+        const added = insert.run(account.subject,account.login,account.email,account.name,account.locale,account.role,account.telegram,account.phone,account.birthDate,account.google,account.otp,now);
         if (added.changes) this.event(account.subject, "created", now);
       }
     })();
@@ -153,7 +141,7 @@ export class DevCatalog implements Catalog {
 
   accounts(): DevAccount[] {
     return (
-      this.db.prepare("SELECT * FROM dev_yourspace_accounts ORDER BY full_name COLLATE NOCASE").all() as AccountRow[]
+      this.db.prepare(`SELECT * FROM dev_yourspace_accounts ORDER BY lower(full_name)`).all() as AccountRow[]
     ).map(toAccount);
   }
 
@@ -221,10 +209,10 @@ export class DevCatalog implements Catalog {
     };
     this.db
       .prepare(
-        `UPDATE dev_yourspace_accounts SET full_name = @full_name, email = @email, telegram = @telegram, phone = @phone,
-         birth_date = @birth_date, revision = revision + 1 WHERE id = @id`,
+        `UPDATE dev_yourspace_accounts SET full_name = ?, email = ?, telegram = ?, phone = ?,
+         birth_date = ?, revision = revision + 1 WHERE id = ?`,
       )
-      .run({ ...next, id });
+      .run(next.full_name,next.email,next.telegram,next.phone,next.birth_date,id);
     this.event(id, "updated");
     this.changed();
   }
@@ -291,7 +279,7 @@ export class DevCatalog implements Catalog {
   async events(after: number) {
     const items = this.db
       .prepare(
-        "SELECT id, user_id AS userId, type, created_at AS createdAt FROM dev_yourspace_events WHERE id > ? ORDER BY id LIMIT 500",
+        `SELECT id, user_id AS "userId", type, created_at AS "createdAt" FROM dev_yourspace_events WHERE id > ? ORDER BY id LIMIT 500`,
       )
       .all(after) as CatalogEvent[];
     return { items, next: items.at(-1)?.id ?? after };

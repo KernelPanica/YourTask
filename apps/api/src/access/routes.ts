@@ -16,7 +16,7 @@ import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, requireSuperadmin, type Auth, type SessionStore, type UserRow } from "../auth/sessions.js";
 import { idParams, isUniqueViolation, nameSchema } from "../directory/common.js";
 import { json, systemKey } from "../ticket-types/common.js";
-import { accessService, forbidden } from "./service.js";
+import { accessService, forbidden, SUPERADMIN_PROFILE } from "./service.js";
 
 /**
  * API прав (R-2.20, R-5.2; YT-08, docs/adr/0014): профили и конструктор, выдачи «кто × где × профиль»,
@@ -123,7 +123,7 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
           `SELECT p.id, p.key, p.name, p.rights, p.is_system,
              (SELECT count(*) FROM access_grants g WHERE g.profile_id = p.id) AS grants
            FROM access_profiles p WHERE ${testScope(viewer, "p.is_test")} AND ${where}
-           ORDER BY p.is_system DESC, p.created_at, p.name COLLATE NOCASE`,
+           ORDER BY p.is_system DESC, p.created_at, lower(p.name)`,
         )
         .all(...params) as ProfileRow[]
     ).map((row) => ({
@@ -166,7 +166,7 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
            LEFT JOIN guilds vgu ON vgu.id = g.field_value
            LEFT JOIN dimension_options vo ON vo.id = g.field_value
            WHERE ${testScope(viewer, "g.is_test")} AND ${where}
-           ORDER BY s.name COLLATE NOCASE, g.created_at`,
+           ORDER BY lower(s.name), g.created_at`,
         )
         .all(...params) as GrantRow[]
     ).map((row) => ({
@@ -191,7 +191,8 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
   function requireGrantRight(request: FastifyRequest, spaceId: string | null): Auth {
     const auth = requireAuth(request);
     if (auth.user.role === "superadmin") return requireSuperadmin(request);
-    if (!spaceId || !access.spaceRights(auth.user, spaceId).has("grant")) throw forbidden("grant");
+    if (auth.session.lensKind) throw new AppError(403, "view_as_read_only", "Leave View as to manage grants");
+    if (!spaceId || !access.delegationRights(auth.user, spaceId).grant?.includes("all")) throw forbidden("grant");
     return auth;
   }
 
@@ -309,6 +310,22 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
 
   // ---- выдачи ----
 
+  // A person's own directory entry does not delegate access to any colleague.
+  function assignable(user: UserRow, spaceId: string | null) {
+    const allowed = user.role === "superadmin" ? null : access.delegationRights(user, spaceId!);
+    return (p: AccessProfile) =>
+      p.id !== SUPERADMIN_PROFILE &&
+      (!allowed ||
+        RIGHTS.every((right) =>
+          (p.rights[right] ?? []).every(
+            (scope) =>
+              (right === "directory" && scope === "own") ||
+              allowed[right]?.includes("all") ||
+              allowed[right]?.includes(scope),
+          ),
+        ));
+  }
+
   app.get(
     "/api/v1/access/grants",
     {
@@ -321,7 +338,14 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
           properties: { spaceId: { type: "string", maxLength: 64 } },
         },
         response: {
-          200: { type: "object", required: ["items"], properties: { items: { type: "array", items: looseObject } } },
+          200: {
+            type: "object",
+            required: ["items"],
+            properties: {
+              assignableProfileIds: { type: "array", items: { type: "string" } },
+              items: { type: "array", items: looseObject },
+            },
+          },
           ...problemResponses,
         },
       },
@@ -330,6 +354,9 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
       const { spaceId } = request.query as { spaceId?: string };
       const { user } = requireGrantRight(request, spaceId ?? null);
       return {
+        assignableProfileIds: profiles(user)
+          .filter(assignable(user, spaceId ?? null))
+          .map((p) => p.id),
         items: spaceId
           ? grants(
               user,
@@ -410,7 +437,17 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
           { field: "place.fieldKey", message: "not found" },
         ]);
       }
-      profile(user, input.profileId);
+      const selectedProfile = profile(user, input.profileId);
+      if (input.profileId === SUPERADMIN_PROFILE) {
+        throw new AppError(
+          400,
+          "validation_failed",
+          "The global superadmin role is managed by YourSpace SSO with MFA, not by profile grants",
+          [{ field: "profileId", message: "reserved for the SSO role; choose a rights profile" }],
+        );
+      }
+      if (!assignable(user, spaceId)(selectedProfile))
+        throw new AppError(403, "forbidden", "You cannot grant rights beyond your own space permissions");
       const id = randomUUID();
       db.transaction(() => {
         db.prepare(
@@ -527,7 +564,9 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
       for (const profileId of profileIds) profile(user, profileId);
       db.transaction(() => {
         db.prepare("DELETE FROM field_masks WHERE field_id = ?").run(id);
-        const insert = db.prepare("INSERT OR IGNORE INTO field_masks (field_id, profile_id) VALUES (?, ?)");
+        const insert = db.prepare(
+          `INSERT INTO field_masks (field_id, profile_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+        );
         for (const profileId of profileIds) insert.run(id, profileId);
         access.log(realUser, "mask.update", { fieldId: id, profileIds });
       })();

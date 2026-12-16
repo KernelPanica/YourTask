@@ -39,7 +39,7 @@ export function ProcessHintsPage() {
           <div className="form-stack">
             <label className="ui-field">
               {ru ? "Категория" : "Category"}
-              <select
+              <select className="ui-select"
                 value={kind}
                 onChange={(e) => {
                   setKind(e.target.value as ProcessTarget["kind"]);
@@ -53,7 +53,7 @@ export function ProcessHintsPage() {
             </label>
             <label className="ui-field">
               {ru ? "Для чего" : "Target"}
-              <select value={selected?.targetId ?? ""} onChange={(e) => setTargetId(e.target.value)}>
+              <select className="ui-select" value={selected?.targetId ?? ""} onChange={(e) => setTargetId(e.target.value)}>
                 {options.map((t) => (
                   <option key={t.targetId} value={t.targetId}>
                     {t.name}
@@ -122,11 +122,11 @@ function HintForm({
       <fieldset className="plain-fieldset form-stack" disabled={!canEdit || save.isPending || remove.isPending}>
         <label className="ui-field">
           {ru ? "Текст на русском" : "Russian text"}
-          <textarea maxLength={4000} value={textRu} onChange={(e) => setTextRu(e.target.value)} />
+          <textarea className="ui-input" maxLength={4000} value={textRu} onChange={(e) => setTextRu(e.target.value)} />
         </label>
         <label className="ui-field">
           {ru ? "Текст на английском" : "English text"}
-          <textarea maxLength={4000} value={textEn} onChange={(e) => setTextEn(e.target.value)} />
+          <textarea className="ui-input" maxLength={4000} value={textEn} onChange={(e) => setTextEn(e.target.value)} />
         </label>
         <Input
           label={ru ? "Ссылка на регламент в YourWiki (необязательно)" : "YourWiki process document URL (optional)"}

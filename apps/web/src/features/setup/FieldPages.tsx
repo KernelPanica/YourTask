@@ -38,7 +38,7 @@ export function FieldsPage() {
       {fields.isError ? <ErrorState error={fields.error} onRetry={() => void fields.refetch()} /> : null}
       {fields.data ? (
         <div className="table-wrap">
-          <table className="data-table">
+          <table className="data-table responsive-records">
             <thead>
               <tr>
                 <th scope="col">{t("common.name")}</th>
@@ -50,15 +50,15 @@ export function FieldsPage() {
             <tbody>
               {fields.data.items.map((field) => (
                 <tr key={field.id}>
-                  <td>
+                  <td data-label={t("common.name")}>
                     <Link to={`/fields/${field.id}`}>{field.name}</Link>
                     {field.system ? <Badge>{t("types.system")}</Badge> : null}
                   </td>
-                  <td>
+                  <td data-label={t("types.key")}>
                     <code>{field.key}</code>
                   </td>
-                  <td>{t(`fields.kind.${field.kind}` as MessageKey)}</td>
-                  <td>{usedBy(field).join(", ") || "—"}</td>
+                  <td data-label={t("fields.kind")}>{t(`fields.kind.${field.kind}` as MessageKey)}</td>
+                  <td data-label={t("types.title")}>{usedBy(field).join(", ") || "—"}</td>
                 </tr>
               ))}
             </tbody>

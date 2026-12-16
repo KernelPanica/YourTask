@@ -1,3 +1,4 @@
+import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import { AGED_SQL } from "../tickets/aging.js";
 import { workload } from "../wip/service.js";
 import { randomUUID } from "node:crypto";
@@ -189,8 +190,8 @@ export function boardService(db: Database, keyPrefix: string) {
   function ensureMine(viewer: UserRow) {
     const now = Date.now();
     db.prepare(
-      `INSERT OR IGNORE INTO boards (id, name, kind, owner_id, query, lanes, sort, done_days, chips, zones, is_test, created_by, created_at, updated_at)
-       VALUES (?, 'Мои задачи', 'mine', ?, ?, 'none', 'due', 14, '["type"]', ?, ?, ?, ?, ?)`,
+      `INSERT INTO boards (id, name, kind, owner_id, query, lanes, sort, done_days, chips, zones, is_test, created_by, created_at, updated_at)
+       VALUES (?, 'Мои задачи', 'mine', ?, ?, 'none', 'due', 14, '["type"]', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
     ).run(
       randomUUID(),
       viewer.id,
@@ -257,7 +258,7 @@ export function boardService(db: Database, keyPrefix: string) {
     const fields = db
       .prepare(
         `SELECT f.key, f.name, d.source FROM ticket_fields f JOIN dimensions d ON d.id = f.dimension_id
-         WHERE f.kind = 'dimension' AND f.key NOT IN ('team', 'stream') ORDER BY f.name COLLATE NOCASE`,
+         WHERE f.kind = 'dimension' AND f.key NOT IN ('team', 'stream') ORDER BY lower(f.name)`,
       )
       .all() as { key: string; name: string; source: "feature_teams" | "guilds" | null }[];
     const labels = new Map<string, string>();
@@ -292,7 +293,7 @@ export function boardService(db: Database, keyPrefix: string) {
     const rows = db
       .prepare(
         `SELECT t.*, s.name AS status_name, s.category AS status_category, s.waiting AS status_waiting, ${AGED_SQL} AS aged
-         FROM json_each(?) j JOIN tickets t ON t.id = j.value JOIN scheme_statuses s ON s.id = t.status_id
+         FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value JOIN scheme_statuses s ON s.id = t.status_id
          ORDER BY j.key`,
       )
       .all(Date.now(), JSON.stringify(full)) as (TicketRow & {
@@ -331,7 +332,7 @@ export function boardService(db: Database, keyPrefix: string) {
     // index otherwise scans the whole space for these parent/child lookups.
     const parentRows = db
       .prepare(
-        `SELECT p.child_id, p.parent_id FROM json_each(?) j
+        `SELECT p.child_id, p.parent_id FROM ${jsonEach(db)}(?) j
          CROSS JOIN ticket_parents p CROSS JOIN tickets t
          WHERE p.child_id = j.value AND t.id = p.parent_id AND t.deleted_at IS NULL ORDER BY p.created_at`,
       )
@@ -341,7 +342,7 @@ export function boardService(db: Database, keyPrefix: string) {
     const parentInfo = new Map(
       (
         db
-          .prepare("SELECT t.id, t.key, t.title FROM json_each(?) j JOIN tickets t ON t.id = j.value")
+          .prepare(`SELECT t.id, t.key, t.title FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value`)
           .all(JSON.stringify(parentIds)) as { id: string; key: string; title: string }[]
       ).map((item) => [item.id, item]),
     );
@@ -365,9 +366,9 @@ export function boardService(db: Database, keyPrefix: string) {
 
     const childRows = db
       .prepare(
-        `SELECT p.parent_id, child.id, child.key, child.title, child.field_values ->> '$.team' AS team_id,
+        `SELECT p.parent_id, child.id, child.key, child.title, ${jsonExtract(db)}(child.field_values, '$.team') AS team_id,
         s.name AS status_name, s.category
-       FROM json_each(?) j CROSS JOIN ticket_parents p
+       FROM ${jsonEach(db)}(?) j CROSS JOIN ticket_parents p
        CROSS JOIN tickets child CROSS JOIN scheme_statuses s
        WHERE p.parent_id = j.value AND child.id = p.child_id AND s.id = child.status_id
          AND child.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects redirect WHERE redirect.source_id = child.id)
@@ -508,7 +509,7 @@ export function boardService(db: Database, keyPrefix: string) {
     const reworkRows = db
       .prepare(
         `SELECT r.ticket_id, r.feature_id, r.decision, r.fix_state, r.rework_rounds
-         FROM ticket_rework r JOIN json_each(?) j ON j.value = r.feature_id
+         FROM ticket_rework r JOIN ${jsonEach(db)}(?) j ON j.value = r.feature_id
          WHERE r.feature_id IS NOT NULL`,
       )
       .all(list) as {
@@ -582,7 +583,7 @@ export function boardService(db: Database, keyPrefix: string) {
       {},
     );
     const members = db
-      .prepare("SELECT t.id, t.key FROM json_each(?) j JOIN tickets t ON t.id = j.value")
+      .prepare(`SELECT t.id, t.key FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value`)
       .all(JSON.stringify(ids)) as { id: string; key: string }[];
     const byKey = new Map(
       members.filter((item) => accs.get(item.id)?.level === "full").map((item) => [item.key, item.id]),
@@ -624,10 +625,10 @@ export function boardService(db: Database, keyPrefix: string) {
     if (anchors.length < 2) return;
     const ranked = db
       .prepare(
-        `SELECT t.id FROM json_each(?) j JOIN tickets t ON t.id = j.value
+        `SELECT t.id FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value
          LEFT JOIN board_ranks r ON r.ticket_id = t.id AND r.board_id = ?
          ORDER BY r.rank ASC NULLS LAST,
-           COALESCE(t.field_values ->> '$.due_date', t.end_date, '9999'), t.number`,
+           COALESCE(${jsonExtract(db)}(t.field_values, '$.due_date'), t.end_date, '9999'), t.number`,
       )
       .all(JSON.stringify(anchors), boardId) as { id: string }[];
     if (ranked.some(({ id }, index) => id !== anchors[index])) {
@@ -642,7 +643,7 @@ export function boardService(db: Database, keyPrefix: string) {
       const rows = db
         .prepare(
           `SELECT * FROM boards WHERE (owner_id = ? OR space_id IS NOT NULL) AND ${visibleSql(viewer)}
-           ORDER BY kind = 'mine' DESC, name COLLATE NOCASE`,
+           ORDER BY kind = 'mine' DESC, lower(name)`,
         )
         .all(viewer.id) as BoardRow[];
       return rows.filter((row) => visible(viewer, row)).map((row) => summary(viewer, row, ctx));
@@ -661,7 +662,10 @@ export function boardService(db: Database, keyPrefix: string) {
       const result = cards(viewer, row, ctx, extra);
       return {
         board: toBoard(viewer, row),
-        wip: workload(db, viewer, row.space_id ?? undefined),
+        // Personal boards can span spaces and do not show member workload.
+        wip: row.space_id
+          ? workload(db, viewer, row.space_id)
+          : { panel: [], banner: [], selfOverloaded: false, teams: [], teamShare: 0, blocked: false },
         prefs: prefsOf(row.id, viewer.id),
         cards: result.cards,
         schemes: result.schemes,
@@ -975,6 +979,9 @@ export function boardService(db: Database, keyPrefix: string) {
             spaceId,
             typeId: input.typeId,
             title: input.title,
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
+            ...(input.endDate !== undefined ? { endDate: input.endDate } : {}),
             ...(input.templateId ? { templateId: input.templateId } : {}),
             ...(input.parentKey ? { parentKey: input.parentKey } : {}),
           },

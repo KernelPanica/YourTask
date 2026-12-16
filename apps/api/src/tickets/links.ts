@@ -1,3 +1,4 @@
+import { rowIdentity } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import type {
@@ -60,7 +61,7 @@ export function linkService(db: Database, tickets: TicketService) {
       db
         .prepare(
           `SELECT t.*, (SELECT count(*) FROM ticket_links l WHERE l.type_id = t.id) AS links FROM link_types t
-           WHERE ${viewer.isTest ? "1 = 1" : "t.is_test = 0"} AND ${where} ORDER BY t.is_system DESC, t.created_at, t.rowid`,
+           WHERE ${viewer.isTest ? "1 = 1" : "t.is_test = 0"} AND ${where} ORDER BY t.is_system DESC, t.created_at, ${rowIdentity(db, "t.")}`,
         )
         .all(...params) as TypeRow[]
     ).map(toType);
@@ -404,7 +405,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
         }
         throw error;
       }
-      db.prepare("INSERT OR IGNORE INTO yourwiki_access_requests (user_id, url, created_at) VALUES (?, ?, ?)").run(
+      db.prepare(`INSERT INTO yourwiki_access_requests (user_id, url, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`).run(
         realUser.id,
         row.url,
         Date.now(),

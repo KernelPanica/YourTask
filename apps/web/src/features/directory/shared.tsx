@@ -1,13 +1,18 @@
 import { ArrowLeft } from "@phosphor-icons/react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import type { Me } from "@yourtask/contracts";
 import { ApiError } from "../../api/client";
 import { useMe } from "../../api/hooks";
 import { Button, Input, Toast } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 
+export function canAdministerTask(me: Me | null | undefined) {
+  return me?.user.role === "superadmin" && me.session.mfa && !me.lens;
+}
+
 export function useIsSuperadmin() {
-  return useMe().data?.user.role === "superadmin";
+  return canAdministerTask(useMe().data);
 }
 
 /** Текст ошибки API по коду + поля из `errors`. */

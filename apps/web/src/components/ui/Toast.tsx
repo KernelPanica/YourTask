@@ -1,3 +1,4 @@
+import { noticeRole } from '../../sdk/interactions';
 import { CheckCircle, Info, Warning, X, XCircle } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 
@@ -24,13 +25,13 @@ export function Toast({
   variant = "info",
 }: ToastProps) {
   const Icon = icons[variant];
-  const urgent = variant === "danger" || variant === "warning";
+  const role = noticeRole(variant === "danger" ? "error" : variant);
 
   return (
     <div
-      aria-live={urgent ? "assertive" : "polite"}
+      aria-atomic="true"
       className={`ui-toast ui-toast--${variant}`}
-      role={urgent ? "alert" : "status"}
+      role={role}
     >
       <Icon aria-hidden="true" className="ui-toast__icon" size={20} weight="fill" />
       <div className="ui-toast__content">

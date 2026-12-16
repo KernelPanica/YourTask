@@ -1,3 +1,4 @@
+import { FilterTemplates } from "./FilterTemplates";
 import { Command, FunnelSimple, MagnifyingGlass, SquaresFour, Ticket as TicketIcon } from "@phosphor-icons/react";
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -282,6 +283,15 @@ export function CommandPalette({ spaceId }: { spaceId?: string | undefined }) {
               ref={input}
               role="combobox"
               value={text}
+            />
+            <FilterTemplates
+              query={text}
+              onApply={(q) => {
+                setText(q);
+                setActiveId(null);
+                setSubmitted(false);
+                input.current?.focus();
+              }}
             />
             {problem ? <TqlProblemView problem={problem} text={query} /> : null}
             {ready && result.error && !problem ? <p role="alert">{errorText(result.error)}</p> : null}

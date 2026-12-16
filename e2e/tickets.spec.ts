@@ -18,6 +18,8 @@ async function signIn(page: Page, login: string, otp?: string) {
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
 }
 
+test.use({ actionTimeout: 10_000 });
+
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => {
     throw error;
@@ -32,34 +34,44 @@ test("admin shows the story scheme and adds a required field on entry to To Do",
   await expect(page.getByRole("heading", { name: "Схема статусов: Стори" })).toBeVisible();
 
   // Категории и буферы из R-5.1.
-  const statuses = page.locator(".scheme-status");
-  await expect(statuses).toHaveCount(14);
-  const card = (name: string) => statuses.filter({ has: page.locator(`input[value="${name}"]`) });
-  await expect(card("Backlog").getByLabel("Категория")).toHaveValue("queue");
-  await expect(card("Creation").getByLabel("Категория")).toHaveValue("in_progress");
-  await expect(card("Done").getByLabel("Категория")).toHaveValue("done");
-  await expect(card("Discovery Done").getByLabel("Ожидание (буфер)")).toBeChecked();
-  await expect(card("Creation Done").getByLabel("Ожидание (буфер)")).toBeChecked();
-  await expect(card("Creation").getByLabel("Ожидание (буфер)")).not.toBeChecked();
+  const sequence = page.getByRole("list", { name: "Последовательность статусов" });
+  await expect(sequence.getByRole("listitem")).toHaveCount(14);
+  const card = page.locator(".scheme-status");
+  const selectStatus = async (name: string) => {
+    await sequence
+      .getByRole("button")
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .click();
+  };
+  await selectStatus("Backlog");
+  await expect(card.getByLabel("Категория")).toHaveValue("queue");
+  await selectStatus("Creation");
+  await expect(card.getByLabel("Категория")).toHaveValue("in_progress");
+  await expect(card.getByLabel("Ожидание (буфер)")).not.toBeChecked();
+  await selectStatus("Done");
+  await expect(card.getByLabel("Категория")).toHaveValue("done");
+  await selectStatus("Discovery Done");
+  await expect(card.getByLabel("Ожидание (буфер)")).toBeChecked();
+  await selectStatus("Creation Done");
+  await expect(card.getByLabel("Ожидание (буфер)")).toBeChecked();
 
-  const toDo = card("To Do").getByRole("group", { name: "To Do: Обязательно на входе" });
+  await selectStatus("To Do");
+  await card.getByRole("button", { name: "Изменить" }).click();
+  const toDo = card.getByRole("group", { name: "To Do: Обязательно на входе" });
   await expect(toDo.getByLabel("Размер")).toBeChecked();
   await toDo.getByLabel("Стрим").check();
   await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(page.getByText("Сохранено")).toBeVisible();
   await page.reload();
-  await expect(
-    page
-      .locator(".scheme-status")
-      .filter({ has: page.locator('input[value="To Do"]') })
-      .getByRole("group", { name: "To Do: Обязательно на входе" })
-      .getByLabel("Стрим"),
-  ).toBeChecked();
+  await selectStatus("To Do");
+  await card.getByRole("button", { name: "Изменить" }).click();
+  await expect(toDo.getByLabel("Стрим")).toBeChecked();
 
   // Статус без категории не сохраняется.
   await page.getByRole("button", { name: "Добавить статус" }).click();
   await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText(/Проверьте введённые данные/)).toBeVisible();
+  await expect(card.getByRole("alert")).toHaveText("Выберите категорию статуса.");
+  await expect(card.getByLabel("Категория")).toHaveAttribute("aria-invalid", "true");
 });
 
 test("PM creates a story from the template, fills it, assigns two people, moves it, cancels another", async ({
@@ -78,7 +90,8 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await page.getByLabel("Название нового тикета").fill("Жаба прыгает через лужу");
   await page.getByRole("combobox", { name: "Тип", exact: true }).click();
   await page.getByRole("option", { name: "Стори", exact: true }).click();
-  await page.getByLabel("Шаблон").selectOption({ label: "Стори" });
+  await page.getByRole("combobox", { name: "Шаблон" }).click();
+  await page.getByRole("option", { name: "Стори", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
   await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Жаба прыгает через лужу" })).toBeVisible();
@@ -95,15 +108,32 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.locator(".ticket-section__head").getByText("1 из 4")).toBeVisible();
 
   // Поля и два исполнителя.
-  const assignees = page.getByRole("group", { name: /Исполнители/ });
+  const property = (name: string) =>
+    page
+      .locator(".ticket-property")
+      .filter({ has: page.locator(".ticket-property__label", { hasText: new RegExp(`^${name}$`) }) });
+  const openProperty = async (name: string) => property(name).locator("summary").click();
+  await openProperty("Исполнители");
+  const assignees = page.getByRole("list", { name: "Исполнители" });
   await assignees.getByLabel("Анна Тестова").check();
   await assignees.getByLabel("Ben Tester").check();
+  await expect(
+    page.locator(".ticket-properties").getByRole("button", { name: "Сохранить", exact: true }),
+  ).toBeInViewport();
+  if (process.env.REVIEW) await page.screenshot({ path: "output/video-review/save.png" });
+  await openProperty("Приоритет");
   await page.getByLabel("Приоритет").selectOption("high");
+  await openProperty("Теги");
   await page.getByRole("textbox", { name: "Теги" }).fill("арт, анимация");
+  await openProperty("Размер");
   await page.getByLabel("Размер").selectOption({ label: "M" });
+  await openProperty("Оценка в днях");
   await page.getByLabel("Оценка в днях, дн.").fill("6");
+  await openProperty("Срок");
   await page.getByLabel("Срок").fill("2026-12-20");
+  await openProperty("Начало");
   await page.getByLabel("Начало").fill("2026-12-10");
+  await openProperty("Окончание");
   await page.getByLabel("Окончание").fill("2026-12-01");
   await expect(page.getByText("Окончание раньше начала — проверьте даты.")).toBeVisible();
   await page.getByLabel("Окончание").fill("2026-12-25");
@@ -112,8 +142,12 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
 
   // После перезагрузки всё на месте.
   await page.reload();
-  await expect(page.getByRole("group", { name: /Исполнители/ }).getByLabel("Анна Тестова")).toBeChecked();
-  await expect(page.getByRole("group", { name: /Исполнители/ }).getByLabel("Ben Tester")).toBeChecked();
+  await openProperty("Исполнители");
+  await expect(assignees.getByLabel("Анна Тестова")).toBeChecked();
+  await expect(assignees.getByLabel("Ben Tester")).toBeChecked();
+  await openProperty("Приоритет");
+  await openProperty("Теги");
+  await openProperty("Оценка в днях");
   await expect(page.getByLabel("Приоритет")).toHaveValue("high");
   await expect(page.getByRole("textbox", { name: "Теги" })).toHaveValue("арт, анимация");
   await expect(page.getByLabel("Оценка в днях, дн.")).toHaveValue("6");
@@ -121,6 +155,7 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.getByRole("checkbox", { name: "Документы по ссылкам прочитаны" })).toBeChecked();
 
   // Discovery также требует связь с целью.
+  await page.locator("summary", { hasText: "Связи" }).click();
   await page.getByRole("button", { name: "+ родитель" }).click();
   const parent = page.getByRole("form", { name: "+ родитель" });
   await parent.getByRole("combobox", { name: "Тип", exact: true }).click();
@@ -130,6 +165,7 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.locator(".relation-list").getByText("Цель жабы")).toBeVisible();
 
   // Статус: Discovery требует исполнителя, срок и связь с целью.
+  await page.locator("summary", { hasText: "Статус: Backlog" }).click();
   await page.getByLabel("Перевести в").selectOption({ label: "Discovery" });
   await page.getByRole("button", { name: "Перевести" }).click();
   await expect(page.locator(".ticket-header").getByText("Discovery", { exact: true })).toBeVisible();
@@ -153,13 +189,14 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.getByRole("heading", { level: 1, name: "Лишняя стори" })).toBeVisible();
   const second = (await page.locator(".ticket-header .ticket-key").textContent()) ?? "";
   expect(Number(second.split("-")[1])).toBe(Number(key.split("-")[1]) + 2);
+  await page.locator("summary", { hasText: "Статус: Backlog" }).click();
   await page.getByLabel("Причина отмены").fill("Дублирует жабу");
   await page.getByRole("button", { name: "Отменить тикет" }).click();
   await expect(page.getByText("Отменён: Дублирует жабу")).toBeVisible();
   await expect(page.getByText("Исход: Отменено")).toBeVisible();
 
   // В архив и обратно — со статусом Done.
-  await page.getByLabel("Причина архива").selectOption("done");
+  await page.getByLabel("Причина архивации").selectOption("done");
   await page.getByRole("button", { name: "В архив" }).click();
   await expect(page.getByText(/В архиве: выполнено/)).toBeVisible();
   await page.locator(".back-link").click();
@@ -170,6 +207,7 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.getByRole("link", { name: "Лишняя стори" })).toHaveCount(0);
   await page.getByLabel("Показать архив").check();
   await page.getByRole("link", { name: "Лишняя стори" }).click();
+  await page.locator("summary", { hasText: "Статус:" }).click();
   await page.getByRole("button", { name: "Вернуть из архива" }).click();
   await expect(page.locator(".ticket-header").getByText("Done", { exact: true })).toBeVisible();
 

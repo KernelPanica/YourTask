@@ -163,6 +163,8 @@ export interface TicketSummary {
 }
 
 export interface TicketCreateInput {
+  /** Omit to keep the selected template description. */
+  description?: string;
   wipOverride?: { reason: string };
   spaceId: string;
   typeId: string;

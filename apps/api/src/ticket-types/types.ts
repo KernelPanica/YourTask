@@ -1,3 +1,4 @@
+import { rowIdentity } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -223,20 +224,20 @@ export function typeService(db: Database) {
     const marks = placeholders(ids);
     const typeFields = db
       .prepare(
-        `SELECT tf.type_id AS typeId, tf.field_id AS fieldId FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
+        `SELECT tf.type_id AS "typeId", tf.field_id AS "fieldId" FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
          WHERE tf.type_id IN (${marks}) AND ${visibleSql(viewer, "f.is_test")} ORDER BY tf.position`,
       )
       .all(...ids) as { typeId: string; fieldId: string }[];
     const parents = db
       .prepare(
-        `SELECT p.type_id AS typeId, p.parent_type_id AS parentId FROM ticket_type_parents p JOIN ticket_types t ON t.id = p.parent_type_id
-         WHERE p.type_id IN (${marks}) AND ${visibleSql(viewer, "t.is_test")} ORDER BY t.name COLLATE NOCASE`,
+        `SELECT p.type_id AS "typeId", p.parent_type_id AS "parentId" FROM ticket_type_parents p JOIN ticket_types t ON t.id = p.parent_type_id
+         WHERE p.type_id IN (${marks}) AND ${visibleSql(viewer, "t.is_test")} ORDER BY lower(t.name)`,
       )
       .all(...ids) as { typeId: string; parentId: string }[];
     const templates = db
       .prepare(
-        `SELECT id, type_id AS typeId, name FROM ticket_templates WHERE type_id IN (${marks}) AND ${visibleSql(viewer)}
-         ORDER BY position, name COLLATE NOCASE`,
+        `SELECT id, type_id AS "typeId", name FROM ticket_templates WHERE type_id IN (${marks}) AND ${visibleSql(viewer)}
+         ORDER BY position, lower(name)`,
       )
       .all(...ids) as { id: string; typeId: string; name: string }[];
     return rows.map((row) => ({
@@ -395,7 +396,7 @@ export function typeService(db: Database) {
       return hydrate(
         viewer,
         db
-          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, created_at, rowid`)
+          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, created_at, ${rowIdentity(db)}`)
           .all() as TypeRow[],
       );
     },
@@ -492,9 +493,7 @@ export function typeService(db: Database) {
       service.get(viewer, typeId);
       return (
         db
-          .prepare(
-            `${templateSelect} WHERE type_id = ? AND ${visibleSql(viewer)} ORDER BY position, name COLLATE NOCASE`,
-          )
+          .prepare(`${templateSelect} WHERE type_id = ? AND ${visibleSql(viewer)} ORDER BY position, lower(name)`)
           .all(typeId) as TemplateRow[]
       ).map((row) => hydrateTemplate(row));
     },

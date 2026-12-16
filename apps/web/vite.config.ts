@@ -13,7 +13,7 @@ export default defineConfig({
   resolve: { conditions: ["development"] },
   server: {
     port: 5173,
-    proxy: { "/api": api, "/health": api, "/dev/yourspace": api },
+    proxy: { "^/API/?(?:\\?|$)": api, "/api": api, "/health": api, "/dev/yourspace": api },
   },
   test: {
     environment: "jsdom",

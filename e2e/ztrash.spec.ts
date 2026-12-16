@@ -58,6 +58,7 @@ test("deleting an epic → «keep the children» → restoring it from the trash
   const { epic, camera, sound } = await epicWithChildren(page, "Прототип боя");
 
   await page.goto(`/tickets/${epic.key}`);
+  await page.getByLabel("Действия с тикетом").click();
   await page.getByRole("button", { name: "В корзину" }).click();
   const dialog = page.getByRole("dialog", { name: "Что сделать с детьми?" });
   await expect(dialog.getByRole("radio", { name: /Оставить без этой связи/ })).toBeChecked();

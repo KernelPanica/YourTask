@@ -5,6 +5,10 @@ import { TEST_PASSWORD } from "../src/testing/accounts.js";
 import { CatalogError, type Catalog, type CatalogEvent, type CatalogProfileData } from "../src/catalog/catalog.js";
 
 export async function createTestApp(config: Partial<AppConfig> = {}, options: Omit<CreateAppOptions, "config"> = {}) {
+  if (process.env.TEST_POSTGRES_SUITE_URL && !options.databaseProbe) {
+    const {createPostgresTestApp}=await import("./postgres-fixture.js");
+    return createPostgresTestApp(process.env.TEST_POSTGRES_SUITE_URL,{webRoot:"/nonexistent",...options,config:testConfig(config)});
+  }
   return createApp({ webRoot: "/nonexistent", ...options, config: testConfig(config) });
 }
 

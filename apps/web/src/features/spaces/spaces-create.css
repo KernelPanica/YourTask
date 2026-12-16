@@ -1,3 +1,16 @@
+.space-group-directory {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-block-end: var(--space-3);
+}
+
+.space-group-directory a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 32px;
+}
+
 .space-create-card {
   align-items: center;
   justify-content: center;

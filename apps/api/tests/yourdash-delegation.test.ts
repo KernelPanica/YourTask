@@ -97,7 +97,7 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
     app.db.prepare("UPDATE users SET is_test = 0 WHERE yourspace_subject IN ('ys-test-admin', 'ys-test-ben')").run();
     const { user: admin } = await signIn(app, { login: "admin" });
     const { user: ben } = await signIn(app, { login: "ben" });
-    const create = async (title: string, spaceId: string) => {
+    const create = async (title: string, spaceId: string, dates: { startDate?: string; endDate?: string } = {}) => {
       const result = await admin.request(
         "POST",
         "/api/v1/tickets",
@@ -105,9 +105,23 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
         await csrf(admin),
       );
       expect(result.statusCode, result.body).toBe(201);
-      return result.json<Ticket>();
+      const ticket = result.json<Ticket>();
+      if (Object.keys(dates).length) {
+        const dated = await admin.request(
+          "PATCH",
+          `/api/v1/tickets/${ticket.key}`,
+          { version: ticket.version, ...dates },
+          await csrf(admin),
+        );
+        expect(dated.statusCode, dated.body).toBe(200);
+        return dated.json<Ticket>();
+      }
+      return ticket;
     };
-    const visible = await create("DashAudit visible", "space-core");
+    const visible = await create("DashAudit visible", "space-core", {
+      startDate: "2026-12-01",
+      endDate: "2026-12-12",
+    });
     const hidden = await create("DashAudit restricted", "space-direction");
     const titleOnly = await create("DashAudit title only", "space-core");
     const changed = await admin.request(
@@ -132,8 +146,17 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
     expect(result.headers["cache-control"]).toBe("no-store");
     const normalSearch = await ben.request("GET", "/api/v1/search?q=DashAudit");
     expect(result.json().total).toEqual(normalSearch.json().total);
-    expect(result.json().items).toEqual(normalSearch.json().items);
+    expect(result.json().items.map(({ timeline, ...item }: { timeline?: unknown; [key: string]: unknown }) => item)).toEqual(normalSearch.json().items);
     expect(result.json().items.map((item: { key: string }) => item.key)).toContain(visible.key);
+    const visibleListItem = result.json().items.find((item: { key: string }) => item.key === visible.key);
+    expect(visibleListItem.timeline).toMatchObject({
+      statusName: expect.any(String),
+      startDate: "2026-12-01",
+      endDate: "2026-12-12",
+      observedStart: null,
+      observedEnd: null,
+      historyIncomplete: false,
+    });
     const detail = await dash(`tickets/${visible.key}`);
     expect(detail.statusCode).toBe(200);
     expect(detail.json()).toEqual((await ben.request("GET", `/api/v1/tickets/${visible.key}`)).json());
@@ -150,6 +173,40 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
       expect(masked.json()).toMatchObject({ code: "ticket_title_only" });
       expect(masked.json()).not.toHaveProperty("items");
     }
+    const activity = await dash("activity-tickets?q=DashAudit&limit=20&offset=0");
+    expect(activity.statusCode, activity.body).toBe(200);
+    expect(activity.headers["cache-control"]).toBe("no-store");
+    expect(activity.json().total).toBe(normalSearch.json().total);
+    const projected = activity.json().items.find((item: {key:string}) => item.key === visible.key);
+    const normalTicket = detail.json();
+    expect(projected.detail).toEqual({
+      key: normalTicket.key,
+      title: normalTicket.title,
+      typeId: normalTicket.typeId,
+      statusId: normalTicket.statusId,
+      startDate: normalTicket.startDate,
+      endDate: normalTicket.endDate,
+      outcome: normalTicket.outcome,
+      cancelReason: Boolean(normalTicket.cancelReason),
+      updatedAt: normalTicket.updatedAt,
+      historyIncomplete: false,
+      people: { assignees: normalTicket.people.assignees.map(({id}:{id:string}) => ({id})) },
+    });
+    const normalJournal = (await ben.request("GET", `/api/v1/tickets/${visible.key}/history`)).json();
+    expect(projected.history.items).toEqual(normalJournal.items.map((entry: {id:number;at:string;field:string;to:null|{raw:unknown}}) => ({
+        id: entry.id, at: entry.at, field: entry.field,
+        ...(entry.field === "people.assignees" ? {to:entry.to === null ? null : {raw:entry.to.raw}} : {}),
+      })));
+    const normalStatus = (await ben.request("GET", `/api/v1/tickets/${visible.key}/status-history`)).json();
+    expect(projected.status).toEqual({items:normalStatus.items});
+    const allActivity = await dash("activity-tickets?q=&limit=20&offset=0");
+    expect(allActivity.json().items.find((item: {key:string}) => item.key === titleOnly.key)).toEqual({key:titleOnly.key,titleOnly:true});
+    expect(activity.body).not.toContain(hidden.key);
+    expect(projected.detail).not.toHaveProperty("description");
+    expect(projected.detail).not.toHaveProperty("values");
+    expect((await dash("activity-tickets?q=&limit=1&offset=1")).json().items).toHaveLength(1);
+    expect((await dash("activity-tickets?q=DashAudit&limit=21")).statusCode).toBe(400);
+    expect((await dash("activity-tickets?q=DashAudit", assertion({sub:"ys-test-ben"}))).statusCode).toBe(401);
     expect((await dash("tickets?q=DashAudit", assertion({ sub: "ys-test-ben" }))).statusCode).toBe(401);
     expect((await app.inject({ url: endpoint, headers: { authorization: valid } })).statusCode).toBe(401);
     app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE yourspace_subject = ?").run("ys-test-ben");

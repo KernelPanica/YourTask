@@ -21,7 +21,7 @@ export function isUniqueViolation(error: unknown) {
   return (
     error instanceof Error &&
     "code" in error &&
-    String((error as { code: unknown }).code) === "SQLITE_CONSTRAINT_UNIQUE"
+    ["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(String((error as { code: unknown }).code))
   );
 }
 

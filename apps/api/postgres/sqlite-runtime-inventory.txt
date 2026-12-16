@@ -1,0 +1,54 @@
+# Remaining dialect audit candidates (conditional SQLite paths must be inspected, not blindly ported).
+apps/api/src/access/routes.ts:126:           ORDER BY p.is_system DESC, p.created_at, p.name COLLATE NOCASE`,
+apps/api/src/access/routes.ts:169:           ORDER BY s.name COLLATE NOCASE, g.created_at`,
+apps/api/src/access/routes.ts:530:        const insert = db.prepare("INSERT OR IGNORE INTO field_masks (field_id, profile_id) VALUES (?, ?)");
+apps/api/src/app.ts:354:      db.prepare("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('identity_issuer', ?)").run(issuer);
+apps/api/src/app.ts:356:        `INSERT OR IGNORE INTO identity_bindings (issuer, subject, user_id)
+apps/api/src/backup/service.ts:64:  await db.backup(database, {
+apps/api/src/catalog/dev-catalog.ts:113:      `INSERT OR IGNORE INTO dev_yourspace_accounts (id, login, email, full_name, locale, role, telegram, phone, birth_date, google, otp, created_at)
+apps/api/src/catalog/dev-catalog.ts:156:      this.db.prepare("SELECT * FROM dev_yourspace_accounts ORDER BY full_name COLLATE NOCASE").all() as AccountRow[]
+apps/api/src/catalog/sync.ts:420:         ORDER BY CASE catalog_match WHEN 'unresolved' THEN 0 ELSE 1 END, name COLLATE NOCASE`,
+apps/api/src/catalog/sync.ts:514:          `INSERT OR IGNORE INTO ${table} (${column}, user_id, created_at) SELECT ${column}, ?, created_at FROM ${table} WHERE user_id = ?`,
+apps/api/src/db/index.ts:18:  db.pragma("journal_mode = WAL");
+apps/api/src/db/index.ts:19:  db.pragma("foreign_keys = ON");
+apps/api/src/db/index.ts:20:  db.pragma("busy_timeout = 5000");
+apps/api/src/db/index.ts:34:  db.pragma("foreign_keys = OFF");
+apps/api/src/db/index.ts:37:    const violations = db.pragma("foreign_key_check") as unknown[];
+apps/api/src/db/index.ts:42:    db.pragma("foreign_keys = ON");
+apps/api/src/db/product-sql.ts:5:export const jsonEach = (db: Database) => (isPostgresDatabase(db) ? "yourtask_json_each" : "json_each");
+apps/api/src/db/product-sql.ts:6:export const jsonExtract = (db: Database) => (isPostgresDatabase(db) ? "yourtask_json_value" : "json_extract");
+apps/api/src/db/product-sql.ts:8:/** Preserve SQLite insertion order where repositories historically used rowid. */
+apps/api/src/db/product-sql.ts:9:export const rowIdentity = (db: Database, prefix = "") => `${prefix}${isPostgresDatabase(db) ? "id" : "rowid"}`;
+apps/api/src/import/cli.ts:105:        await source.backup(targetPath);
+apps/api/src/import/taiga-writer.ts:279:              `SELECT max(json_extract(metadata, '$.startDate') IS NOT NULL) AS "ownsStart",
+apps/api/src/import/taiga-writer.ts:280:                    max(json_extract(metadata, '$.endDate') IS NOT NULL) AS "ownsEnd"
+apps/api/src/import/taiga-writer.ts:348:                  "INSERT OR IGNORE INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, ?, ?)",
+apps/api/src/import/taiga-writer.ts:361:            db.prepare("INSERT OR IGNORE INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)").run(old, alias);
+apps/api/src/import/taiga-writer.ts:421:                "INSERT OR IGNORE INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, ?, ?)",
+apps/api/src/import/taiga-writer.ts:461:          db.prepare("INSERT OR IGNORE INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?) ").run(id, alias);
+apps/api/src/integrations/yourdash-people.ts:42:      )) ORDER BY u.name COLLATE NOCASE, u.id`,
+apps/api/src/integrations/yourdash-people.ts:60:        ORDER BY name COLLATE NOCASE, id`,
+apps/api/src/integrations/yourspace-profile-org.ts:26:     ORDER BY g.name COLLATE NOCASE, g.id`,
+apps/api/src/integrations/yourwiki.ts:136:      "INSERT OR IGNORE INTO dev_yourwiki_documents (id, title, state, open_to_all, original_url, updated_at) VALUES (?, ?, 'active', ?, ?, ?)",
+apps/api/src/integrations/yourwiki.ts:148:      "INSERT OR IGNORE INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, ?)",
+apps/api/src/integrations/yourwiki.ts:293:      db.prepare("INSERT OR IGNORE INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0)").run(
+apps/api/src/spaces/templates.ts:209:        .prepare(`SELECT * FROM space_templates WHERE ${visibleSql(user)} ORDER BY name COLLATE NOCASE, id`)
+apps/api/src/tags/service.ts:13:      `SELECT j.value AS name FROM tickets t, json_each(t.tags) j
+apps/api/src/testing/seed.ts:21:      "INSERT OR IGNORE INTO spaces (id, slug, name, is_test, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+apps/api/src/testing/seed.ts:26:      `INSERT OR IGNORE INTO users (id, yourspace_subject, email, name, role, locale, is_test, catalog_match, created_at, updated_at)
+apps/api/src/testing/seed.ts:50:        `INSERT OR IGNORE INTO access_grants (id, subject_kind, subject_id, space_id, profile_id, is_test, created_at)
+apps/api/src/testing/seed.ts:83:            `INSERT OR IGNORE INTO ${group.members} (${group.column}, user_id, created_at) VALUES (?, ?, ?)`,
+apps/api/src/tickets/links.ts:63:           WHERE ${viewer.isTest ? "1 = 1" : "t.is_test = 0"} AND ${where} ORDER BY t.is_system DESC, t.created_at, t.rowid`,
+apps/api/src/tickets/links.ts:407:      db.prepare("INSERT OR IGNORE INTO yourwiki_access_requests (user_id, url, created_at) VALUES (?, ?, ?)").run(
+apps/api/src/tickets/operations.ts:207:            "INSERT OR IGNORE INTO ticket_people (ticket_id, user_id, role, position) SELECT ?, user_id, role, position FROM ticket_people WHERE ticket_id = ? AND role = 'watcher'",
+apps/api/src/tickets/operations.ts:230:              "INSERT OR IGNORE INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+apps/api/src/tickets/operations.ts:234:            "INSERT OR IGNORE INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, 'link-duplicates', ?, ?, ?, ?)",
+apps/api/src/tickets/text-search.ts:11:      sql: "SELECT id FROM tickets WHERE rowid IN (SELECT rowid FROM ticket_text WHERE ticket_text MATCH ?) UNION SELECT ticket_id FROM comment_text WHERE comment_text MATCH ?",
+apps/api/src/tickets/text-search.ts:36:        "SELECT t.* FROM ticket_text f JOIN tickets t ON t.rowid=f.rowid WHERE ticket_text MATCH ? AND " +
+apps/api/src/tickets/tql.ts:113:  const localChanges = postgres ? undefined : db.prepare("SELECT total_changes()").pluck();
+apps/api/src/tickets/tql.ts:237:    /** Поле с несколькими значениями через json_each: «=» значит «среди значений есть». */
+apps/api/src/tickets/tql.ts:988:        // data_version detects other connections; total_changes detects writes via this connection.
+apps/api/src/tickets/tql.ts:990:        const revision = `${db.pragma("data_version", { simple: true })}:${localChanges!.get()}`;
+apps/api/src/tql/subscriptions.ts:41:    `INSERT OR IGNORE INTO filter_subscription_matches (subscription_id, ticket_id)
+apps/api/src/tql/subscriptions.ts:42:     SELECT ?, value FROM json_each(?)`,
+apps/api/src/tql/subscriptions.ts:109:                  `SELECT value AS id FROM json_each(?) candidate

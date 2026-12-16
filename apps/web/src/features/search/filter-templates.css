@@ -1,0 +1,24 @@
+.filter-templates,
+.filter-templates__save {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  grid-column: 1/-1;
+}
+.filter-templates > .ui-field,
+.filter-templates__save > .ui-field {
+  min-width: 0;
+  flex: 1 1 10rem;
+}
+.filter-templates select {
+  text-overflow: ellipsis;
+}
+.filter-templates__save,
+.filter-templates > small,
+.board-filter--refine > .filter-templates {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}

@@ -1,3 +1,4 @@
+import { directorySearch } from './sdk-directory-search.js';
 import { recordSecurityEvent } from "../security/audit.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -113,8 +114,8 @@ export function peopleService(db: Database, catalog: CatalogSync) {
     const marks = ids.map(() => "?").join(",");
     const rows = db
       .prepare(
-        `SELECT m.user_id AS userId, g.id, g.name FROM ${members} m JOIN ${table} g ON g.id = m.${column}
-         WHERE m.user_id IN (${marks}) AND ${visibleSql(viewer, "g.is_test")} ORDER BY g.name COLLATE NOCASE`,
+        `SELECT m.user_id AS "userId", g.id, g.name FROM ${members} m JOIN ${table} g ON g.id = m.${column}
+         WHERE m.user_id IN (${marks}) AND ${visibleSql(viewer, "g.is_test")} ORDER BY lower(g.name)`,
       )
       .all(...ids) as (GroupRef & { userId: string })[];
     const map = new Map<string, GroupRef[]>();
@@ -173,36 +174,33 @@ export function peopleService(db: Database, catalog: CatalogSync) {
         `DELETE FROM ${set.members} WHERE user_id = ? AND ${set.column} IN (SELECT id FROM ${set.table} WHERE ${visibleSql(viewer)})`,
       ).run(userId);
       const insert = db.prepare(
-        `INSERT OR IGNORE INTO ${set.members} (${set.column}, user_id, created_at) VALUES (?, ?, ?)`,
+        `INSERT INTO ${set.members} (${set.column}, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
       );
       for (const id of ids) insert.run(id, userId, now);
     }
   }
 
   const select =
-    "SELECT u.id, u.name, u.email, u.locale, u.role, u.wip_limit, u.yourspace_subject, u.deactivated_at, p.telegram, p.username FROM users u LEFT JOIN catalog_profiles p ON p.user_id = u.id";
+    `SELECT u.id, u.name, u.email, u.locale, u.role, u.wip_limit, u.yourspace_subject, u.deactivated_at, p.full_name AS "fullName", p.nickname, p.username FROM users u LEFT JOIN catalog_profiles p ON p.user_id = u.id`;
 
   const service = {
     /** По умолчанию — только активные: их можно назначать. Деактивированные — по includeDeactivated. */
     list(viewer: UserRow, query?: string, includeDeactivated = false) {
       // SQLite lower() не понижает кириллицу, поэтому ищем в JS (справочник небольшой).
-      const search = query?.trim().toLocaleLowerCase("ru");
+      const matches = directorySearch(query);
       const rows = (
         db
           .prepare(
             `${select} WHERE ${visibleSql(viewer, "u.is_test")} ${includeDeactivated ? "" : "AND u.deactivated_at IS NULL"}
-             ORDER BY u.name COLLATE NOCASE LIMIT 5000`,
+             ORDER BY lower(u.name) LIMIT 5000`,
           )
-          .all() as (PersonRow & { telegram: string | null; username: string | null })[]
-      ).filter(
-        (row) =>
-          !search ||
-          [row.name, row.email, row.telegram, row.username]
-            .filter(Boolean)
-            .join("\n")
-            .toLocaleLowerCase("ru")
-            .includes(search),
-      );
+          .all() as (PersonRow & { fullName: string | null; nickname: string | null; username: string | null })[]
+      ).filter(row => matches({
+        displayName: row.name,
+        fullName: row.fullName,
+        nickname: row.nickname,
+        username: row.username,
+      }));
       return hydrate(viewer, rows.slice(0, 1000));
     },
     get(viewer: UserRow, id: string): Person {

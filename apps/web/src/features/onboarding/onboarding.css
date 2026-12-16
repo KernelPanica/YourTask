@@ -10,3 +10,17 @@
 .onboarding-settings h2 {
   margin-block-end: var(--space-3);
 }
+
+.first-visit-tour {
+  width: min(42rem, calc(100vw - 2rem));
+}
+.first-visit-tour__copy {
+  line-height: 1.65;
+}
+.first-visit-tour__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}

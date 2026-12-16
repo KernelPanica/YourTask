@@ -279,24 +279,13 @@ export function schemeService(db: Database) {
         );
         const upsert = db.prepare(
           `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, outcomes, requirements, responsible_roles, freeze_requirements, position)
-           VALUES (@id, @schemeId, @name, @category, @waiting, @outcomes, @requirements, @roles, @freeze, @position)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category, waiting = excluded.waiting,
              outcomes = excluded.outcomes, requirements = excluded.requirements, responsible_roles = excluded.responsible_roles,
              freeze_requirements = excluded.freeze_requirements, position = excluded.position`,
         );
         saved.forEach((status, position) =>
-          upsert.run({
-            id: status.id,
-            schemeId,
-            name: status.name,
-            category: status.category,
-            waiting: Number(status.waiting),
-            outcomes: JSON.stringify(status.outcomes),
-            requirements: JSON.stringify(status.requirements),
-            roles: JSON.stringify(status.responsibleRoles),
-            freeze: Number(status.freezeRequirements),
-            position,
-          }),
+          upsert.run(status.id,schemeId,status.name,status.category,Number(status.waiting),JSON.stringify(status.outcomes),JSON.stringify(status.requirements),JSON.stringify(status.responsibleRoles),Number(status.freezeRequirements),position),
         );
         remapTickets(typeId, spaceId, before.statuses, saved);
         for (const id of existing) if (!kept.has(id)) db.prepare("DELETE FROM scheme_statuses WHERE id = ?").run(id);

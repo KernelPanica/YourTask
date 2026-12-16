@@ -1,3 +1,5 @@
+import { isPostgresDatabase } from "../db/capabilities.js";
+import { jsonEach } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
@@ -38,8 +40,8 @@ export function filterSubscriptions(db: Database, tql: TqlService) {
     return ids.filter((id) => accs.get(id)?.level === "full");
   };
   const remember = db.prepare(
-    `INSERT OR IGNORE INTO filter_subscription_matches (subscription_id, ticket_id)
-     SELECT ?, value FROM json_each(?)`,
+    `INSERT INTO filter_subscription_matches (subscription_id, ticket_id)
+     SELECT ?, value FROM ${jsonEach(db)}(?) WHERE 1=1 ON CONFLICT DO NOTHING`,
   );
   function seed(row: SubscriptionRow, filter: SavedFilter, ids: string[]) {
     // Queued messages reference the old identity: rotating it also invalidates pending mail for the old query.
@@ -94,6 +96,8 @@ export function filterSubscriptions(db: Database, tql: TqlService) {
         afterId = row.id;
         try {
           db.transaction(() => {
+            // Competing worker processes must establish one durable match baseline.
+            if (isPostgresDatabase(db) && !db.prepare("SELECT id FROM filter_subscriptions WHERE id = ? FOR UPDATE").get(row.id)) return;
             const viewer = drizzle.select().from(users).where(eq(users.id, row.user_id)).get() as UserRow | undefined;
             if (!viewer || viewer.deactivatedAt !== null) return;
             const filter = visibleFilter(viewer, row.filter_id);
@@ -106,7 +110,7 @@ export function filterSubscriptions(db: Database, tql: TqlService) {
             const added = (
               db
                 .prepare(
-                  `SELECT value AS id FROM json_each(?) candidate
+                  `SELECT value AS id FROM ${jsonEach(db)}(?) candidate
                WHERE NOT EXISTS (SELECT 1 FROM filter_subscription_matches seen
                  WHERE seen.subscription_id = ? AND seen.ticket_id = candidate.value)
                LIMIT 500`,

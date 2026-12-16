@@ -5,11 +5,12 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { createTestApp, csrf, signIn, client, type Client } from "./helpers.js";
 
+const siteUrls = { yourwiki: "https://wiki.example.test/" };
 let app: FastifyInstance;
 let admin: Client;
 let databaseDir: string | undefined;
 beforeEach(async () => {
-  app = await createTestApp();
+  app = await createTestApp({ siteUrls });
   admin = (await signIn(app, { login: "admin" })).user;
 });
 afterEach(async () => {
@@ -50,6 +51,7 @@ test("server checks editor rights, CSRF, and unknown targets", async () => {
 
 test("rejects unsafe URLs and empty guidance; accepts optional link and one language", async () => {
   for (const url of [
+    "https://other.example.test/process",
     "http://wiki.example.test/process",
     "/wiki/doc",
     "javascript:alert(1)",
@@ -100,11 +102,57 @@ test("guidance survives application restart and migration is idempotent", async 
   await app.close();
   databaseDir = mkdtempSync(join(tmpdir(), "yourtask-process-"));
   const databasePath = join(databaseDir, "app.sqlite");
-  app = await createTestApp({ databasePath });
+  app = await createTestApp({ databasePath, siteUrls });
   admin = (await signIn(app, { login: "admin" })).user;
   expect((await save(admin)).statusCode).toBe(200);
   await app.close();
-  app = await createTestApp({ databasePath });
+  app = await createTestApp({ databasePath, siteUrls });
   const reader = (await signIn(app, { login: "anna" })).user;
   expect((await reader.request("GET", path)).json().items).toEqual([expect.objectContaining(body)]);
+});
+
+test("uses the public Wiki installation mount and hides old links after reconfiguration", async () => {
+  await app.close();
+  app = await createTestApp({
+    siteUrls: { yourwiki: "https://portal.example.test/wiki" },
+  });
+  admin = (await signIn(app, { login: "admin" })).user;
+  for (const url of [
+    "https://api.example.test/wiki/a",
+    "https://wiki.example.test/process",
+    "https://portal.example.test/wiki-other/a",
+    "https://portal.example.test/wiki/../a",
+  ]) {
+    expect((await save(admin, undefined, { ...body, regulationUrl: url })).statusCode).toBe(400);
+  }
+  const link = "https://portal.example.test/wiki/documents/42?mode=read#rules";
+  expect((await save(admin, undefined, { ...body, regulationUrl: link })).json().regulationUrl).toBe(link);
+  app.db.prepare("UPDATE process_hints SET regulation_url=?").run("https://old.example.test/a");
+  const hint = (await admin.request("GET", path)).json().items[0];
+  expect(hint.regulationUrl).toBeNull();
+  expect(hint.textEn).toBe(body.textEn);
+});
+
+test("installation without a public Wiki address can save guidance without a link", async () => {
+  await app.close();
+  app = await createTestApp({ yourwiki: { mode: "off" }, siteUrls: {} });
+  admin = (await signIn(app, { login: "admin" })).user;
+  expect((await save(admin)).statusCode).toBe(400);
+  expect((await save(admin, undefined, { ...body, regulationUrl: "" })).statusCode).toBe(200);
+});
+
+test("pinning remains independent of the configured regulation site", async () => {
+  const { id } = app.db.prepare("SELECT id FROM spaces WHERE is_test=1 LIMIT 1").get() as { id: string };
+  const path = "/api/v1/spaces/" + id + "/pinned-links";
+  const headers = await csrf(admin);
+  for (const url of [
+    "https://other.example.test/rules",
+    "http://intranet.example.test/manual",
+    "/boards/42?sort=id#top",
+  ]) {
+    const result = await admin.request("POST", path, { title: "Reference", url }, headers);
+    expect(result.statusCode).toBe(201);
+    expect(result.json().url).toBe(url);
+  }
+  expect((await admin.request("POST", path, { title: "Empty", url: "" }, headers)).statusCode).toBe(400);
 });

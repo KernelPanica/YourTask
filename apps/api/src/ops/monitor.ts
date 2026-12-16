@@ -1,6 +1,7 @@
 import { statfs } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { FastifyPluginAsync } from "fastify";
+import { maintenanceJob } from "../maintenance.js";
 import { requireSuperadmin } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
 
@@ -81,7 +82,7 @@ export function operationMonitor(options: MonitorOptions) {
       try {
         const counts = options.db
           .prepare(
-            `SELECT count(*) AS pending, coalesce(sum(attempts >= 10),0) AS failed,
+            `SELECT count(*) AS pending, count(CASE WHEN attempts >= 10 THEN 1 END) AS failed,
                     min(CASE WHEN channel = 'email' THEN coalesce(next_attempt_at, created_at)
                              ELSE created_at END) AS oldest
              FROM event_queue WHERE delivered_at IS NULL`,
@@ -153,18 +154,17 @@ export const monitorRoutes: FastifyPluginAsync<MonitorOptions & { enabled: boole
   let latest = "";
   const sample = () => {
     if (active) return;
-    active = monitor
-      .sample()
-      .then(async (snapshot) => {
-        const current = snapshot.issues.join(",");
-        if (current !== latest) {
-          latest = current;
-          if (current)
-            app.log.warn({ issues: snapshot.issues, queue: snapshot.queue, disk: snapshot.disk }, "Operations alert");
-          else app.log.info("Operations signals recovered");
-        }
-        await monitor.notify(snapshot);
-      })
+    active = maintenanceJob(options.db, async () => {
+      const snapshot = await monitor.sample();
+      const current = snapshot.issues.join(",");
+      if (current !== latest) {
+        latest = current;
+        if (current)
+          app.log.warn({ issues: snapshot.issues, queue: snapshot.queue, disk: snapshot.disk }, "Operations alert");
+        else app.log.info("Operations signals recovered");
+      }
+      await monitor.notify(snapshot);
+    })
       .catch(() => app.log.error("Operations check or alert delivery failed"))
       .finally(() => {
         active = undefined;

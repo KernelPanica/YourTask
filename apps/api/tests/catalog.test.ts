@@ -191,14 +191,18 @@ describe("people come from the YourSpace catalog", () => {
     const anna = await findPerson(admin, "anna");
     // Даже суперадмин видит в YourTask маску; без маски — только в профиле YourSpace (R-2.2).
     expect(anna?.catalog?.masked).toEqual({
-      phone: "+… 22",
+      phone: "…",
       extraEmail: null,
       birthDate: "…",
       comments: null,
       unavailabilityRisk: null,
     });
     const pm = (await signIn(app, { login: "ben" })).user; // ПМ команды «Лисы»
+    // Existing installs can already contain the previous mask in cached profiles.
+    app.db.prepare("UPDATE catalog_profiles SET masks = ? WHERE user_id = ?")
+      .run(JSON.stringify({ ...anna!.catalog!.masked, phone: "+… 22" }), anna!.id);
     const asPm = await get<Person>(pm, `/api/v1/people/${anna?.id}`);
+    expect(asPm.catalog?.masked.phone).toBe("…");
     expect(JSON.stringify(asPm)).not.toContain("900 000-11-22");
     expect(JSON.stringify(asPm)).not.toContain("1995-04-12");
   });
@@ -224,7 +228,7 @@ describe("people come from the YourSpace catalog", () => {
     const admin = (await signIn(app, { login: "admin" })).user;
     const person = await findPerson(admin, "Сырой");
     expect(person?.catalog?.masked).toEqual({
-      phone: "+… 89",
+      phone: "…",
       extraEmail: "s…@example.com",
       birthDate: "…",
       comments: "…",

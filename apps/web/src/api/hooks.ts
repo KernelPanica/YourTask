@@ -235,11 +235,16 @@ function useDirectoryMutation<TInput, TResult>(method: string, path: (input: TIn
 }
 
 /** Активные люди — их можно назначать; с includeDeactivated — все, включая ушедших. */
-export const usePeople = (includeDeactivated = false) =>
-  useList<Person>(
-    [...directoryKeys.people, includeDeactivated ? "all" : "active"],
-    includeDeactivated ? "/api/v1/people?includeDeactivated=true" : "/api/v1/people",
+export function usePeople(includeDeactivated = false, query = "") {
+  const params = new URLSearchParams();
+  if (includeDeactivated) params.set("includeDeactivated", "true");
+  if (query.trim()) params.set("q", query.trim());
+  const search = params.toString();
+  return useList<Person>(
+    [...directoryKeys.people, includeDeactivated ? "all" : "active", query.trim()],
+    "/api/v1/people" + (search ? "?" + search : ""),
   );
+}
 export const usePerson = (id: string) =>
   useItem<Person>(directoryKeys.people, `/api/v1/people/${encodeURIComponent(id)}`);
 export const useUpdatePerson = () =>
@@ -382,7 +387,10 @@ export const useScheme = (typeId: string, spaceId: string | null) =>
   useQuery({
     queryKey: [...directoryKeys.schemes, typeId, spaceId ?? "default"],
     queryFn: ({ signal }) =>
-      api<StatusScheme>(`/api/v1/ticket-types/${typeId}/scheme${spaceId ? `?spaceId=${spaceId}` : ""}`, { signal }),
+      api<StatusScheme>(
+        `/api/v1/ticket-types/${typeId}/scheme${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`,
+        { signal },
+      ),
     enabled: Boolean(typeId),
   });
 export const useSaveScheme = () =>
@@ -577,11 +585,17 @@ export const useProfiles = (enabled = true) =>
     queryFn: ({ signal }) => api<Page<AccessProfile>>("/api/v1/access/profiles", { signal }),
     enabled,
   });
-export const useGrants = (spaceId?: string) =>
+export const useGrants = (spaceId?: string, enabled = true) =>
   useQuery({
     queryKey: accessKeys.grants(spaceId),
+    enabled,
     queryFn: ({ signal }) =>
-      api<Page<AccessGrant>>(`/api/v1/access/grants${spaceId ? `?spaceId=${spaceId}` : ""}`, { signal }),
+      api<Page<AccessGrant> & { assignableProfileIds?: string[] }>(
+        `/api/v1/access/grants${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`,
+        {
+          signal,
+        },
+      ),
   });
 export const useMasks = () =>
   useQuery({

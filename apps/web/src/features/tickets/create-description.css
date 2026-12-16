@@ -1,0 +1,52 @@
+.create-description {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+  grid-template-columns: minmax(0, 1fr);
+}
+.create-description__toggle {
+  display: grid;
+  gap: var(--space-1);
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  color: var(--color-text-secondary);
+}
+.create-description__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  font-size: var(--text-sm);
+}
+.create-description__preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+}
+.create-description__toggle:hover .create-description__preview {
+  border-color: var(--color-primary);
+}
+.create-description .ticket-markdown-field > .ui-field__label {
+  display: none;
+}
+.create-description .github-md-source,
+.create-description .github-md-source .cm-editor,
+.create-description .github-md-source .cm-content {
+  min-height: 7rem;
+}
+.create-description .github-md-source .cm-editor,
+.create-description .markdown-preview {
+  max-height: 35dvh;
+  overflow: auto;
+}

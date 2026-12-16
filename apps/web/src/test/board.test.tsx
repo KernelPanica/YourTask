@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, test } from "vitest";
 import {
   DEFAULT_BOARD_PREFS,
   starterZones,
@@ -134,6 +134,100 @@ async function drag(key: string, columnLabel: string) {
 }
 
 describe("board", () => {
+  afterEach(() => {
+    cleanup();
+    delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
+    delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
+  });
+  test.each([true, false])("absence date period is sent with explicit placement (mapped=%s)", async (mapped) => {
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value() {
+        this.setAttribute("open", "");
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true,
+      value() {
+        this.removeAttribute("open");
+      },
+    });
+    const view = boardView([]);
+    if (mapped) view.board.zones[0]!.statuses.push("Запланировано");
+    const calls = api(view, {
+      "GET /api/v1/spaces": () => ({
+        status: 200,
+        body: { items: [{ id: "space-production", name: "Производство", rights: ["view", "create"] }] },
+      }),
+      "GET /api/v1/ticket-types": () => ({
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "type-absence",
+              key: "Absence",
+              name: "Отсутствие",
+              color: "#123456",
+              icon: "calendar",
+              outcomes: [],
+              templates: [],
+            },
+          ],
+        },
+      }),
+      "GET /api/v1/ticket-types/type-absence/scheme?spaceId=space-production": () => ({
+        status: 200,
+        body: { statuses: [st("status-absence-planned", "Запланировано", "queue")] },
+      }),
+      "POST /api/v1/boards/b-frogs/tickets": () => ({
+        status: 201,
+        body: { ticket: { key: "AOS-999" }, onBoard: true },
+      }),
+    });
+    renderApp("/boards/b-frogs");
+    fireEvent.click((await screen.findAllByRole("button", { name: /^Создать в/ }))[0]!);
+    const dialog = await screen.findByRole("dialog");
+    const submit = within(dialog).getByRole("button", { name: "Создать" });
+    expect(submit).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("Первый день отсутствия"), { target: { value: "2027-01-03" } });
+    fireEvent.change(within(dialog).getByLabelText("Последний день отсутствия"), { target: { value: "2027-01-02" } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("Последний день отсутствия"), { target: { value: "2027-01-05" } });
+    if (!mapped) {
+      expect(submit).toBeDisabled();
+      fireEvent.click(await within(dialog).findByRole("checkbox", { name: /Создать в начальном статусе/ }));
+    }
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.submit(submit.closest("form")!);
+    await waitFor(() => expect(calls.some(({ method }) => method === "POST")).toBe(true));
+    const body = JSON.parse(String(calls.find(({ method }) => method === "POST")!.init?.body));
+    expect(body).toMatchObject({ typeId: "type-absence", startDate: "2027-01-03", endDate: "2027-01-05" });
+    if (mapped) expect(body).toMatchObject({ zoneId: view.board.zones[0]!.id, statusId: "status-absence-planned" });
+    else {
+      expect(body).not.toHaveProperty("zoneId");
+      expect(body).not.toHaveProperty("statusId");
+    }
+  });
+
+  test("person preview keeps navigation and disables board writes even for an editable board", async () => {
+    const calls = api(boardView([card("AOS-610", "Просмотр")]), {
+      "GET /api/v1/me": () => ({
+        status: 200,
+        body: { ...meFixture(), lens: { kind: "person", id: "p", name: "Анна", show: false } },
+      }),
+      "GET /api/v1/spaces": () => ({
+        status: 200,
+        body: { items: [{ id: "space-production", rights: ["create", "bulk", "boards_space"] }] },
+      }),
+    });
+    renderApp("/boards/b-frogs");
+    const article = await screen.findByRole("article", { name: "AOS-610 Просмотр" });
+    expect(article).toHaveAttribute("draggable", "false");
+    expect(within(article).queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Настроить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Создать в/ })).toBeNull();
+    expect(calls.some((call) => call.method !== "GET")).toBe(false);
+  });
   test.each(["compact", "normal", "detailed"] as const)(
     "shows server aging text and icon at %s density",
     async (density) => {
@@ -198,6 +292,58 @@ describe("board", () => {
         "Анна Тестова: перегруз 5 / 2",
       ),
     ).toBeVisible();
+  });
+
+  test("hides member workload on personal boards and links to the ticket's space workflow", async () => {
+    const assigned = card("AOS-610", "Личный обзор");
+    const view = boardView([assigned]);
+    view.board.owner = { kind: "person", userId: "u1" };
+    const load = {
+      person: assigned.assignees[0]!,
+      load: 5,
+      norm: 2,
+      level: "over" as const,
+      audience: { pms: [], leads: [] },
+      teams: [],
+    };
+    view.wip = { panel: [load], banner: [load], selfOverloaded: true, teams: [], teamShare: 34, blocked: false };
+    api(view);
+    renderApp("/boards/b-frogs");
+    const ticket = await screen.findByRole("article", { name: "AOS-610 Личный обзор" });
+    expect(screen.queryByRole("region", { name: "Перегруз участников" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Загрузка участников")).not.toBeInTheDocument();
+    expect(within(ticket).queryByText("Анна Тестова: перегруз 5 / 2")).not.toBeInTheDocument();
+    const workflows = screen.getByRole("navigation", { name: "Схемы статусов тикетов" });
+    expect(await within(workflows).findByRole("link", { name: "Стори · AOS-610" })).toHaveAttribute(
+      "href",
+      "/types/type-story/scheme?space=space-production",
+    );
+  });
+
+  test("shows space workflows before the first card without edit permissions", async () => {
+    const view = boardView([]);
+    view.board.canEdit = false;
+    api(view);
+    renderApp("/boards/b-frogs");
+    const workflows = await screen.findByRole("navigation", { name: "Схемы статусов тикетов" });
+    expect(within(workflows).getByRole("link", { name: "Стори · Производство" })).toHaveAttribute(
+      "href",
+      "/types/type-story/scheme?space=space-production",
+    );
+    expect(within(workflows).getByRole("link", { name: "Баг · Производство" })).toHaveAttribute(
+      "href",
+      "/types/type-bug/scheme?space=space-production",
+    );
+    expect(screen.queryByRole("button", { name: "Настроить" })).not.toBeInTheDocument();
+  });
+
+  test("does not infer workflows for an empty personal board", async () => {
+    const view = boardView([]);
+    view.board.owner = { kind: "person", userId: "u1" };
+    api(view);
+    renderApp("/boards/b-frogs");
+    await screen.findByRole("heading", { level: 1, name: "Жабы" });
+    expect(screen.queryByRole("navigation", { name: "Схемы статусов тикетов" })).not.toBeInTheDocument();
   });
 
   test("asks for and sends an administrator's reason after a rejected WIP move", async () => {
@@ -669,5 +815,34 @@ describe("lanes, chips and the board link", () => {
     const saved = calls.filter((call) => call.method === "PUT" && call.path.endsWith("/prefs")).at(-1);
     expect(JSON.parse(String(saved?.init?.body))).toMatchObject({ chipsOff: ["team:t-frogs"], lanes: "stream" });
     expect(screen.queryByRole("article", { name: /^AOS-436 / })).toBeNull();
+  });
+
+  test("a private TQL template saves on Enter without submitting the board, then restores its query", async () => {
+    const items: { id: string; name: string; query: string }[] = [];
+    const calls = api(lead(leadCards()), {
+      "GET /api/v1/filters": () => ({ status: 200, body: { items } }),
+      "POST /api/v1/filters": (init) => {
+        const item = { id: "my-template", ...JSON.parse(String(init?.body)) };
+        items.push(item);
+        return { status: 201, body: item };
+      },
+    });
+    renderApp("/boards/b-frogs");
+    const field = await screen.findByLabelText("Уточнить:");
+    fireEvent.change(field, { target: { value: "priority = Urgent" } });
+    const button = screen.getByRole("button", { name: "Сохранить фильтр" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    const name = screen.getByLabelText("Сохранить как");
+    fireEvent.change(name, { target: { value: " Срочные " } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await screen.findByRole("option", { name: "Срочные" });
+    expect(items).toEqual([
+      { id: "my-template", name: "Срочные", query: "priority = Urgent", shared: false, spaceId: null },
+    ]);
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Сохранённые фильтры"), { target: { value: "saved:my-template" } });
+    expect(field).toHaveValue("priority = Urgent");
+    expect(calls.some((c) => c.path.includes("b-frogs?q="))).toBe(false);
   });
 });

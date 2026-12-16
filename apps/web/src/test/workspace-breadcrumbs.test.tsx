@@ -38,3 +38,21 @@ test("workspace breadcrumbs keep router links, labels and native modified clicks
   await userEvent.click(home);
   expect(await screen.findByRole("heading", { name: "Workspace index" })).toBeVisible();
 });
+
+test("mobile board workspace disclosure controls the existing navigation", async () => {
+  render(
+    <I18nProvider locale="en">
+      <MemoryRouter>
+        <SpaceWorkspaceNav compact space={space} activeTab="boards" />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+  const toggle = screen.getByRole("button", { name: space.name });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const tabs = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+  expect(tabs.querySelector('[aria-current="page"]')).toHaveAttribute("href", "/spaces/core?tab=boards");
+  await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+});

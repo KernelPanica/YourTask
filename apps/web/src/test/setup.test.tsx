@@ -153,6 +153,100 @@ describe("ticket setup", () => {
     expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(1);
   });
 
+  test("status sequence selects one editor, retains edits and order, and reveals an invalid unselected status", async () => {
+    const schemePath = "/api/v1/ticket-types/type-story/scheme";
+    const status = (id: string, name: string) => ({
+      id,
+      name,
+      category: "queue",
+      waiting: false,
+      outcomes: [],
+      requirements: [],
+      responsibleRoles: [],
+      freezeRequirements: false,
+    });
+    const scheme = {
+      typeId: story.id,
+      spaceId: null,
+      inherited: false,
+      strictOrder: false,
+      wipLimit: null,
+      statuses: [status("first", "Очередь"), status("second", "Работа")],
+    };
+    const calls = api({ [`GET ${schemePath}`]: () => ({ status: 200, body: scheme }) });
+    const user = userEvent.setup();
+    renderApp("/types/type-story/scheme");
+    const sequence = within(await screen.findByRole("list", { name: "Последовательность статусов" }));
+    expect(screen.getAllByLabelText("Статус")).toHaveLength(1);
+    expect(screen.getByLabelText("Статус")).toHaveValue("Очередь");
+    await user.click(sequence.getByRole("button", { name: /Работа/ }));
+    await user.clear(screen.getByLabelText("Статус"));
+    await user.type(screen.getByLabelText("Статус"), "В работе");
+    await user.selectOptions(screen.getByLabelText("Категория"), "");
+    await user.click(screen.getByRole("button", { name: /Выше: В работе/ }));
+    expect(sequence.getAllByRole("button")[0]).toHaveTextContent("В работе");
+    await user.click(sequence.getByRole("button", { name: /Очередь/ }));
+    await user.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(screen.getByLabelText("Статус")).toHaveValue("В работе");
+    expect(screen.getByLabelText("Категория")).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent("Выберите категорию статуса");
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: /Убрать статус В работе/ }));
+    expect(screen.getByLabelText("Статус")).toHaveValue("Очередь");
+    expect(sequence.getAllByRole("button")).toHaveLength(1);
+  });
+
+  test("inherited scheme stays selectable and shows only active requirements without disabled edit fields", async () => {
+    const schemePath = "/api/v1/ticket-types/type-story/scheme?spaceId=space-one";
+    const scheme = {
+      typeId: story.id,
+      spaceId: "space-one",
+      inherited: true,
+      strictOrder: true,
+      wipLimit: 3,
+      statuses: [
+        {
+          id: "first",
+          name: "Очередь",
+          category: "queue",
+          waiting: false,
+          outcomes: [],
+          requirements: [{ kind: "description" }],
+          responsibleRoles: [],
+          freezeRequirements: false,
+        },
+        {
+          id: "last",
+          name: "Готово",
+          category: "done",
+          waiting: false,
+          outcomes: ["done"],
+          requirements: [{ kind: "people", role: "tester" }],
+          responsibleRoles: ["tester"],
+          freezeRequirements: true,
+        },
+      ],
+    };
+    const calls = api({ [`GET ${schemePath}`]: () => ({ status: 200, body: scheme }) });
+    const user = userEvent.setup();
+    renderApp("/types/type-story/scheme?space=space-one");
+    const sequence = within(await screen.findByRole("list", { name: "Последовательность статусов" }));
+    const details = within(screen.getByRole("list", { name: "Настройки статуса" }));
+    expect(details.getByText("Описание")).toBeInTheDocument();
+    expect(details.queryByText("Чек-лист заполнен")).not.toBeInTheDocument();
+    expect(details.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(details.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+    const last = sequence.getByRole("button", { name: /Готово/ });
+    last.focus();
+    await user.keyboard("{Enter}");
+    expect(last).toHaveAttribute("aria-pressed", "true");
+    expect(details.getByRole("heading", { name: "Готово" })).toBeInTheDocument();
+    expect(details.queryByText("Описание")).not.toBeInTheDocument();
+    expect(details.getByText("Выполнено")).toBeInTheDocument();
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(0);
+  });
+
   test("story preview: both estimates visible, M shows the converter guide, rollup follows the chosen scale", async () => {
     api();
     renderApp("/templates/template-story");

@@ -1,3 +1,4 @@
+import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import type { SharedTeam } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
@@ -16,7 +17,7 @@ export function involvedTeamIds(db: Database, ticketId: string): string[] {
     : [];
   const children = db
     .prepare(
-      "SELECT t.field_values ->> '$.team' AS team FROM ticket_parents p JOIN tickets t ON t.id = p.child_id WHERE p.parent_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id)",
+      `SELECT ${jsonExtract(db)}(t.field_values, '$.team') AS team FROM ticket_parents p JOIN tickets t ON t.id = p.child_id WHERE p.parent_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id)`,
     )
     .all(ticketId) as { team: string | null }[];
   return [...new Set([...manual, ...children.flatMap(({ team }) => (team ? [team] : []))])];
@@ -32,7 +33,7 @@ export function sharedTeams(db: Database, viewer: UserRow, ticketId: string): Sh
     : [];
   const children = db
     .prepare(
-      `SELECT t.id, t.field_values ->> '$.team' AS team FROM ticket_parents p JOIN tickets t ON t.id = p.child_id
+      `SELECT t.id, ${jsonExtract(db)}(t.field_values, '$.team') AS team FROM ticket_parents p JOIN tickets t ON t.id = p.child_id
       WHERE p.parent_id = ? AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")}
         AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id)`,
     )
@@ -55,7 +56,7 @@ export function sharedTeams(db: Database, viewer: UserRow, ticketId: string): Sh
   ];
   return db
     .prepare(
-      `SELECT id, name FROM feature_teams WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(viewer)} ORDER BY name`,
+      `SELECT id, name FROM feature_teams WHERE id IN (SELECT value FROM ${jsonEach(db)}(?)) AND ${visibleSql(viewer)} ORDER BY name`,
     )
     .all(JSON.stringify(ids)) as SharedTeam[];
 }
@@ -78,7 +79,7 @@ export function notifyShared(
   const recipients = (
     db
       .prepare(
-        "SELECT DISTINCT pm_id AS id FROM feature_teams WHERE id IN (SELECT value FROM json_each(?)) AND pm_id IS NOT NULL",
+        `SELECT DISTINCT pm_id AS id FROM feature_teams WHERE id IN (SELECT value FROM ${jsonEach(db)}(?)) AND pm_id IS NOT NULL`,
       )
       .all(JSON.stringify(ids)) as { id: string }[]
   ).map(({ id }) => id);

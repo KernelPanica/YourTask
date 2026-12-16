@@ -9,21 +9,24 @@ import { api } from "./client";
 import { boardKeys } from "./boards";
 import { keys } from "./hooks";
 
-const boardTemplateKeys = {
+export const boardTemplateKeys = {
   all: ["board-templates"] as const,
   list: (spaceId?: string) => ["board-templates", spaceId ?? "all"] as const,
 };
-const spaceTemplateKeys = { all: ["space-templates"] as const };
+export const spaceTemplateKeys = { all: ["space-templates"] as const };
 
-export function useBoardTemplates(spaceId?: string) {
+type TemplateListOptions = { manualRefresh?: boolean; enabled?: boolean };
+
+export function useBoardTemplates(spaceId?: string, options: TemplateListOptions = {}) {
   return useQuery({
     queryKey: boardTemplateKeys.list(spaceId),
+    ...(options.manualRefresh ? { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } : {}),
     queryFn: ({ signal }) =>
       api<{ items: BoardTemplateSummary[] }>(
         `/api/v1/board-templates${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`,
         { signal },
       ),
-    enabled: Boolean(spaceId),
+    enabled: options.enabled ?? Boolean(spaceId),
   });
 }
 
@@ -42,6 +45,7 @@ export function useSaveBoardTemplate(boardId: string) {
 export function useUpdateBoardTemplate(spaceId: string) {
   const client = useQueryClient();
   return useMutation({
+    retry: false,
     mutationFn: (input: { id: string; version: number; sourceBoardId: string }) =>
       api<BoardTemplateSummary>(`/api/v1/board-templates/${encodeURIComponent(input.id)}`, {
         method: "PATCH",
@@ -54,6 +58,7 @@ export function useUpdateBoardTemplate(spaceId: string) {
 export function useDeleteBoardTemplate(spaceId: string) {
   const client = useQueryClient();
   return useMutation({
+    retry: false,
     mutationFn: (id: string) => api<void>(`/api/v1/board-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
     onSuccess: () => client.invalidateQueries({ queryKey: boardTemplateKeys.list(spaceId) }),
   });
@@ -65,7 +70,7 @@ export function useInstantiateBoardTemplate() {
     mutationFn: (input: {
       id: string;
       name: string;
-      spaceId: string;
+      spaceId?: string | null;
       requestId: string;
       version: number;
       parameterId?: string;
@@ -84,9 +89,10 @@ export function useInstantiateBoardTemplate() {
   });
 }
 
-export function useSpaceTemplates(enabled: boolean) {
+export function useSpaceTemplates(enabled: boolean, options: TemplateListOptions = {}) {
   return useQuery({
     queryKey: spaceTemplateKeys.all,
+    ...(options.manualRefresh ? { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } : {}),
     queryFn: ({ signal }) => api<{ items: SpaceTemplateSummary[] }>("/api/v1/space-templates", { signal }),
     enabled,
   });
@@ -107,6 +113,7 @@ export function useSaveSpaceTemplate(spaceId: string) {
 export function useUpdateSpaceTemplate() {
   const client = useQueryClient();
   return useMutation({
+    retry: false,
     mutationFn: (input: { id: string; version: number; sourceSpaceId: string }) =>
       api<SpaceTemplateSummary>(`/api/v1/space-templates/${encodeURIComponent(input.id)}`, {
         method: "PATCH",
@@ -119,6 +126,7 @@ export function useUpdateSpaceTemplate() {
 export function useDeleteSpaceTemplate() {
   const client = useQueryClient();
   return useMutation({
+    retry: false,
     mutationFn: (id: string) => api<void>(`/api/v1/space-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
     onSuccess: () => client.invalidateQueries({ queryKey: spaceTemplateKeys.all }),
   });

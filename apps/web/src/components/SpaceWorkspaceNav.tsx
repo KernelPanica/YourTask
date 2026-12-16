@@ -1,6 +1,15 @@
 import { Breadcrumbs } from "@yourworkspace/ui";
-import { PushPin, Kanban, LinkSimple, ListBullets, SquaresFour, TreeStructure, Wrench } from "@phosphor-icons/react";
-import { useEffect, useRef } from "react";
+import {
+  CaretDown,
+  PushPin,
+  Kanban,
+  LinkSimple,
+  ListBullets,
+  SquaresFour,
+  TreeStructure,
+  Wrench,
+} from "@phosphor-icons/react";
+import { useEffect, useRef, useState, useId } from "react";
 import { Link } from "react-router-dom";
 import type { Space } from "@yourtask/contracts";
 import { Badge } from "./ui";
@@ -18,8 +27,18 @@ const TABS = [
   { id: "settings", key: "spaceNav.settings", icon: Wrench },
 ] as const;
 
-export function SpaceWorkspaceNav({ space, activeTab }: { space: Space; activeTab: SpaceTab }) {
+export function SpaceWorkspaceNav({
+  space,
+  activeTab,
+  compact = false,
+}: {
+  space: Space;
+  activeTab: SpaceTab;
+  compact?: boolean;
+}) {
   const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const tabsId = useId();
   const tabs = useRef<HTMLElement>(null);
   useEffect(() => {
     const navigation = tabs.current;
@@ -42,19 +61,35 @@ export function SpaceWorkspaceNav({ space, activeTab }: { space: Space; activeTa
   const href = (tab: SpaceTab) => (tab === "overview" ? base : tab === "tree" ? `${base}/tree` : `${base}?tab=${tab}`);
 
   return (
-    <section aria-label={t("spaceNav.label")} className="space-workspace">
+    <section
+      aria-label={t("spaceNav.label")}
+      className={compact ? "space-workspace space-workspace--board" : "space-workspace"}
+    >
+      {compact && (
+        <button
+          type="button"
+          className="space-workspace__toggle"
+          aria-expanded={expanded}
+          aria-controls={tabsId}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span>{space.name}</span> <CaretDown size={14} aria-hidden="true" />
+        </button>
+      )}
       <div className="space-workspace__heading">
         <Breadcrumbs
-          className="space-workspace__crumbs" label={t("spaces.title")} trailingSeparator
-          items={[{id:"spaces",label:t("spaces.title"),href:"/"}]}
-          renderLink={item => <Link to={item.href}>{item.label}</Link>}
+          className="space-workspace__crumbs"
+          label={t("spaces.title")}
+          trailingSeparator
+          items={[{ id: "spaces", label: t("spaces.title"), href: "/" }]}
+          renderLink={(item) => <Link to={item.href}>{item.label}</Link>}
         />
         <div className="space-workspace__title">
           <h1>{space.name}</h1>
           {space.role ? <Badge>{t(`spaces.role.${space.role}`)}</Badge> : null}
         </div>
       </div>
-      <nav aria-label={t("spaceNav.label")} className="space-workspace__tabs" ref={tabs}>
+      <nav id={tabsId} aria-label={t("spaceNav.label")} className="space-workspace__tabs" ref={tabs}>
         {TABS.map(({ id, key, icon: Icon }) => (
           <Link
             aria-current={activeTab === id ? "page" : undefined}

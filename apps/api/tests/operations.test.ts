@@ -62,6 +62,25 @@ test("a scheduled email is only considered stalled after its delivery time", asy
   }
 });
 
+test("monitor counts only undelivered jobs that exhausted their attempts", async () => {
+  const app = await createTestApp();
+  try {
+    const now = Date.now();
+    app.db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-count','Ops',1,1)").run();
+    const insert = app.db.prepare(
+      "INSERT INTO event_queue (id,channel,user_id,kind,payload,created_at,attempts,delivered_at) VALUES (?,'test','ops-count','test','{}',?,?,?)",
+    );
+    insert.run("ops-ready", now, 9, null);
+    insert.run("ops-exhausted", now, 10, null);
+    insert.run("ops-delivered", now, 10, now);
+    const sample = await operationMonitor({ db: app.db, paths: {} }).sample(now);
+    expect(sample.queue).toEqual({ pending: 2, failed: 1, oldestSeconds: 0 });
+    expect(sample.issues).not.toContain("database");
+  } finally {
+    await app.close();
+  }
+});
+
 test("only a superadmin can read monitoring state; space export audits and streams attachment bytes", async () => {
   const attachmentsPath = await mkdtemp(join(tmpdir(), "yourtask-export-"));
   const app = await createTestApp({ attachmentsPath });

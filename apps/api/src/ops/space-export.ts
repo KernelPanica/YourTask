@@ -45,7 +45,7 @@ export const spaceExportRoutes: FastifyPluginAsync<ExportOptions> = async (app, 
       if (auth.session.lensKind || !tickets.access.spaceRights(viewer, id, context).has("export"))
         throw forbidden("export");
       const space = db
-        .prepare("SELECT id, slug, name, enforce_subordination AS enforceSubordination FROM spaces WHERE id = ?")
+        .prepare(`SELECT id, slug, name, enforce_subordination AS "enforceSubordination" FROM spaces WHERE id = ?`)
         .get(id) as { id: string; slug: string; name: string; enforceSubordination: number };
       tickets.access.log(auth.realUser, "export.space", { spaceId: id, format: "ndjson" });
 
@@ -58,7 +58,7 @@ export const spaceExportRoutes: FastifyPluginAsync<ExportOptions> = async (app, 
         .prepare(`SELECT id FROM boards WHERE space_id = ? AND ${visibleSql(viewer)} ORDER BY id`)
         .all(id) as { id: string }[];
       const commentRows = db.prepare(
-        `SELECT id, author_id AS authorId, author_name AS authorName, body, created_at AS createdAt, edited_at AS editedAt
+        `SELECT id, author_id AS "authorId", author_name AS "authorName", body, created_at AS "createdAt", edited_at AS "editedAt"
        FROM ticket_comments WHERE ticket_id = ? AND deleted_at IS NULL AND ${visibleSql(viewer)} ORDER BY created_at, id`,
       );
       const files = db.prepare(

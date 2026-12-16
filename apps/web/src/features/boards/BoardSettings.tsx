@@ -1,6 +1,10 @@
+import { FilterTemplates } from "../search/FilterTemplates";
+import { useQueries } from "@tanstack/react-query";
+import type { StatusScheme } from "@yourtask/contracts";
+import { api } from "../../api/client";
 import { Plus, Trash as TrashIcon } from "@phosphor-icons/react";
-import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   BOARD_CHIPS,
   BOARD_LANES,
@@ -12,20 +16,29 @@ import {
   type BoardZoneInput,
 } from "@yourtask/contracts";
 import { useDeleteBoard, useSetZones, useUpdateBoard, type LoadedBoard } from "../../api/boards";
-import { useFields } from "../../api/hooks";
-import { Button, Card, Select, TextField as Input } from "@yourworkspace/ui";
+import { directoryKeys, useFields, useTicketTypes } from "../../api/hooks";
+import { Banner, Button, Card, Disclosure, Dialog, Select, Tabs, TextField as Input } from "@yourworkspace/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { useErrorText } from "../directory/shared";
 import { BoardTemplatePanel } from "./BoardTemplatePanel";
 import { BoardQueryPresets } from "./BoardQueryPresets";
+import "./board-settings-feedback.css";
 import { WipBoardSettings } from "./WipBoardSettings";
 
 /**
  * Настройка доски — у владельца (личная) или с правом «Настраивать доски пространства»:
  * фильтр, раскладка, сортировка, срок для завершённых, чипы и дерево зон (R-2.18, R-2.19).
  */
-export function BoardSettings({ data, onClose }: { data: LoadedBoard; onClose(): void }) {
-  const { t } = useI18n();
+export function BoardSettings({
+  data,
+  onClose,
+  registerCloseGuard,
+}: {
+  data: LoadedBoard;
+  onClose(): void;
+  registerCloseGuard?(handler: (() => void) | null): void;
+}) {
+  const { t, locale } = useI18n();
   const errorText = useErrorText();
   const navigate = useNavigate();
   const { board } = data;
@@ -45,260 +58,639 @@ export function BoardSettings({ data, onClose }: { data: LoadedBoard; onClose():
   const dimensionFields = (fields.data?.items ?? []).filter(
     (field) => field.kind === "dimension" && !["team", "stream", "involvedTeams", "coordinator"].includes(field.key),
   );
-  const [zones, setZones] = useState<(BoardZoneInput & { statusText: string })[]>(
-    board.zones.map((zone) => ({ ...zone, statusText: zone.statuses.join(", ") })),
-  );
-  const [saved, setSaved] = useState(false);
+  const [zones, setZones] = useState<BoardZoneInput[]>(() => board.zones.map((zone) => ({ ...zone })));
+  const [section, setSection] = useState("general");
+  const [expandedZone, setExpandedZone] = useState<string | null>(null);
+  const [statusSearch, setStatusSearch] = useState("");
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [closeError, setCloseError] = useState<unknown>(null);
+  const types = useTicketTypes();
+  const ownerSpaceId = board.owner.kind === "space" ? board.owner.spaceId : null;
+  const workflowCards = [...new Map(data.cards.map((card) => [`${card.typeId}:${card.spaceId}`, card])).values()];
+  const workflows = workflowCards.length
+    ? workflowCards.map((card) => ({ typeId: card.typeId, spaceId: card.spaceId }))
+    : (types.data?.items ?? []).map((type) => ({ typeId: type.id, spaceId: ownerSpaceId }));
+  const schemeQueries = useQueries({
+    queries: workflows
+      .filter(({ typeId, spaceId }) => !data.schemes?.[typeId + ":" + spaceId])
+      .map(({ typeId, spaceId }) => ({
+        enabled: section === "zones",
+        queryKey: [...directoryKeys.schemes, typeId, spaceId ?? "default"],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          api<StatusScheme>(
+            `/api/v1/ticket-types/${encodeURIComponent(typeId)}/scheme${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`,
+            { signal },
+          ),
+      })),
+  });
+  const statusNames = [
+    ...new Set([
+      ...Object.values(data.schemes ?? {}).flatMap((items) => items.map((item) => item.name)),
+      ...schemeQueries.flatMap((query) => query.data?.statuses.map((status) => status.name) ?? []),
+    ]),
+  ];
+  const unmapped = statusNames.filter((status) => !zones.some((zone) => zone.statuses.includes(status)));
+  const [saved, setSaved] = useState<"general" | "zones" | null>(null);
+  const generalDirty = useRef(false);
+  const zonesDirty = useRef(false);
+  const busy = update.isPending || zonesSave.isPending || remove.isPending;
+  const applyGeneral = (next: typeof board) => {
+    setName(next.name);
+    setQuery(next.query);
+    setLanes(next.lanes);
+    setSort(next.sort);
+    setDoneDays(String(next.doneDays));
+    setChips(next.chips);
+    setTqlLanes(next.tqlLanes);
+    setTqlChips(next.tqlChips);
+  };
+  const applyZones = (next: typeof board) => {
+    setZones(next.zones.map((zone) => ({ ...zone })));
+  };
+  useEffect(() => {
+    // Refresh clean sections only; another action may refetch while a draft is open.
+    if (!generalDirty.current && !update.isPending) applyGeneral(board);
+    if (!zonesDirty.current && !zonesSave.isPending) applyZones(board);
+  }, [board]);
+  const editGeneral = () => {
+    generalDirty.current = true;
+    setSaved(null);
+  };
+  const editZones = () => {
+    zonesDirty.current = true;
+    setSaved(null);
+  };
+  const deleteBoard = () => {
+    if (busy) return;
+    setSaved(null);
+    remove.reset();
+    remove.mutate(undefined, { onSuccess: () => navigate("/boards") });
+  };
+  const requestClose = () => {
+    if (busy) return;
+    if (generalDirty.current || zonesDirty.current) setConfirmClose(true);
+    else onClose();
+  };
+  useEffect(() => {
+    registerCloseGuard?.(requestClose);
+    return () => registerCloseGuard?.(null);
+  });
+  const zonePayload = () => zones.map((zone) => ({ ...zone, wipLimit: zone.wipLimit || null }));
+  const saveAndClose = async () => {
+    setCloseError(null);
+    try {
+      if (generalDirty.current) {
+        if (!name.trim()) {
+          setCloseError(new Error(locale === "ru" ? "Укажите название доски" : "Enter a board name"));
+          return;
+        }
+        const next = await update.mutateAsync({
+          name,
+          query,
+          lanes,
+          sort,
+          doneDays: Number(doneDays) || 0,
+          chips,
+          tqlLanes,
+          tqlChips,
+        });
+        applyGeneral(next);
+        generalDirty.current = false;
+      }
+      if (zonesDirty.current) {
+        const next = await zonesSave.mutateAsync(zonePayload());
+        applyZones(next);
+        zonesDirty.current = false;
+      }
+      onClose();
+    } catch (error) {
+      setCloseError(error);
+    }
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setSaved(false);
+    if (busy) return;
+    setSaved(null);
+    remove.reset();
     update.mutate(
       { name, query, lanes, sort, doneDays: Number(doneDays) || 0, chips, tqlLanes, tqlChips },
-      { onSuccess: () => setSaved(true) },
+      {
+        onSuccess: (next) => {
+          applyGeneral(next);
+          generalDirty.current = false;
+          setSaved("general");
+        },
+      },
     );
   };
   const saveZones = () => {
-    setSaved(false);
-    zonesSave.mutate(
-      zones.map(({ statusText, ...zone }) => ({
-        ...zone,
-        statuses: statusText
-          .split(",")
-          .map((item) => item.trim())
-          .filter(Boolean),
-        wipLimit: zone.wipLimit || null,
-      })),
-      { onSuccess: () => setSaved(true) },
-    );
+    if (busy) return;
+    setSaved(null);
+    zonesSave.mutate(zonePayload(), {
+      onSuccess: (next) => {
+        applyZones(next);
+        zonesDirty.current = false;
+        setSaved("zones");
+      },
+    });
   };
-  const patchZone = (index: number, patch: Partial<(typeof zones)[number]>) =>
+  const patchZone = (index: number, patch: Partial<(typeof zones)[number]>) => {
+    editZones();
     setZones(zones.map((zone, at) => (at === index ? { ...zone, ...patch } : zone)));
+  };
 
   return (
-    <>
-      <Card aria-label={t("board.settings")} className="board-settings">
-        <form className="board-settings__form" onSubmit={submit}>
-          <Input label={t("board.name")} onChange={(event) => setName(event.target.value)} required value={name} />
-          <Input
-            {...(update.isError ? { error: errorText(update.error) } : {})}
-            hint={t("board.queryHint")}
-            label={t("board.query")}
-            onChange={(event) => setQuery(event.target.value)}
-            value={query}
+    <Card aria-label={t("board.settings")} className="board-settings">
+      <Dialog
+        open={confirmClose}
+        onClose={() => setConfirmClose(false)}
+        closeDisabled={busy}
+        title={locale === "ru" ? "Сохранить изменения?" : "Save changes?"}
+        actions={
+          <>
+            <Button disabled={busy} onClick={() => void saveAndClose()}>
+              {locale === "ru" ? "Сохранить и закрыть" : "Save and close"}
+            </Button>
+            <Button disabled={busy} variant="danger" onClick={onClose}>
+              {locale === "ru" ? "Отказаться от изменений" : "Discard changes"}
+            </Button>
+            <Button disabled={busy} variant="ghost" onClick={() => setConfirmClose(false)}>
+              {locale === "ru" ? "Вернуться к редактированию" : "Keep editing"}
+            </Button>
+          </>
+        }
+      >
+        <p>
+          {locale === "ru"
+            ? "Есть несохранённые изменения настроек или зон."
+            : "Settings or zones have unsaved changes."}
+        </p>
+        {closeError ? (
+          <Banner
+            tone="error"
+            title={
+              closeError instanceof Error && !("problem" in closeError) ? closeError.message : errorText(closeError)
+            }
           />
-          <BoardQueryPresets
-            ownerSpaceId={board.owner.kind === "space" ? board.owner.spaceId : undefined}
-            onApply={(presetQuery) => {
-              setSaved(false);
-              setQuery(presetQuery);
-            }}
+        ) : null}
+      </Dialog>
+      <Dialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        closeDisabled={busy}
+        title={locale === "ru" ? `Удалить доску «${board.name}»?` : `Delete board “${board.name}”?`}
+        actions={
+          <>
+            {!remove.isError && (
+              <Button disabled={busy} variant="danger" onClick={deleteBoard}>
+                {locale === "ru" ? "Подтвердить удаление" : "Confirm deletion"}
+              </Button>
+            )}
+            <Button disabled={busy} variant="ghost" onClick={() => setConfirmDelete(false)}>
+              {locale === "ru" ? "Отмена" : "Cancel"}
+            </Button>
+          </>
+        }
+      >
+        <p>
+          {locale === "ru"
+            ? "Доска, её зоны и настройки будут удалены. Карточки останутся. Отменить удаление нельзя."
+            : "The board, its zones and settings will be deleted. Tickets remain. Deletion cannot be undone."}
+        </p>
+        {remove.isError ? (
+          <Banner
+            tone="error"
+            title={errorText(remove.error)}
+            actions={
+              <Button disabled={busy} variant="danger" onClick={deleteBoard}>
+                {locale === "ru" ? "Повторить удаление" : "Retry deletion"}
+              </Button>
+            }
           />
-          <Select
-            label={t("board.lanes")}
-            onChange={(event) => setLanes(event.target.value as BoardLanes)}
-            value={lanes}
-          >
-            {BOARD_LANES.map((mode) => (
-              <option key={mode} value={mode}>
-                {t(`board.lanes.${mode}` as MessageKey)}
-              </option>
-            ))}
-            {dimensionFields.map((field) => (
-              <option key={field.key} value={`field:${field.key}`}>
-                {t("board.lanes.byField", { name: field.name })}
-              </option>
-            ))}
-          </Select>
-          <Select label={t("board.sort")} onChange={(event) => setSort(event.target.value as BoardSort)} value={sort}>
-            {BOARD_SORTS.map((mode) => (
-              <option key={mode} value={mode}>
-                {t(`board.sort.${mode}` as MessageKey)}
-              </option>
-            ))}
-          </Select>
-          <Input
-            hint={t("board.doneDaysHint")}
-            label={t("board.doneDays")}
-            min={0}
-            onChange={(event) => setDoneDays(event.target.value)}
-            type="number"
-            value={doneDays}
-          />
-          <fieldset className="board-settings__chips">
-            <legend>{t("board.chipsLegend")}</legend>
-            {BOARD_CHIPS.map((chip) => (
-              <label key={chip}>
-                <input
-                  checked={chips.includes(chip)}
-                  onChange={(event) =>
-                    setChips(event.target.checked ? [...chips, chip] : chips.filter((item) => item !== chip))
-                  }
-                  type="checkbox"
-                />
-                {t(`board.chips.${chip}` as MessageKey)}
-              </label>
-            ))}
-            {dimensionFields.map((field) => {
-              const chip = `field:${field.key}` as BoardChip;
-              return (
-                <label key={chip}>
-                  <input
-                    checked={chips.includes(chip)}
-                    onChange={(event) =>
-                      setChips(event.target.checked ? [...chips, chip] : chips.filter((item) => item !== chip))
-                    }
-                    type="checkbox"
+        ) : null}
+      </Dialog>
+      <Tabs
+        label={t("board.settings")}
+        value={section}
+        onChange={setSection}
+        items={[
+          {
+            id: "general",
+            label: locale === "en" ? "General" : "Основное",
+            content: (
+              <form
+                id={`board-settings-${board.id}`}
+                className="board-settings__feedback"
+                onSubmit={submit}
+                onChangeCapture={editGeneral}
+              >
+                <fieldset className="board-settings__fields board-settings__form" disabled={busy} aria-busy={busy}>
+                  <Input
+                    label={t("board.name")}
+                    onChange={(event) => setName(event.target.value)}
+                    required
+                    value={name}
                   />
-                  {field.name}
-                </label>
-              );
-            })}
-          </fieldset>
-          <FilterList label={t("board.tqlLanes")} onChange={setTqlLanes} value={tqlLanes} />
-          <FilterList label={t("board.tqlChips")} onChange={setTqlChips} value={tqlChips} />
-          <div className="board-settings__actions">
-            <Button loading={update.isPending} type="submit">
+                  <p className="board-settings__owner">
+                    {board.owner.kind === "space" ? board.owner.spaceName : t("boards.personal")}
+                  </p>
+                  <Disclosure className="board-options" label={locale === "ru" ? "Фильтр карточек" : "Card filter"}>
+                    <Input
+                      {...(update.isError ? { error: errorText(update.error) } : {})}
+                      hint={t(query.trim() ? "board.queryHint" : "boards.allVisible")}
+                      label={t("board.query")}
+                      onChange={(event) => setQuery(event.target.value)}
+                      value={query}
+                    />
+                    <BoardQueryPresets
+                      currentQuery={query}
+                      ownerSpaceId={board.owner.kind === "space" ? board.owner.spaceId : undefined}
+                      onApply={(presetQuery) => {
+                        editGeneral();
+                        setQuery(presetQuery);
+                      }}
+                    />
+                  </Disclosure>
+                  <Disclosure
+                    className="board-options"
+                    label={locale === "ru" ? "Отображение и сортировка" : "Display and sorting"}
+                  >
+                    <Select
+                      {...(lanes === "involvedTeams" ? { hint: t("board.lanes.involvedTeamsHint") } : {})}
+                      label={t("board.lanes")}
+                      onChange={(event) => setLanes(event.target.value as BoardLanes)}
+                      value={lanes}
+                    >
+                      {BOARD_LANES.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {t(`board.lanes.${mode}` as MessageKey)}
+                        </option>
+                      ))}
+                      {dimensionFields.map((field) => (
+                        <option key={field.key} value={`field:${field.key}`}>
+                          {t("board.lanes.byField", { name: field.name })}
+                        </option>
+                      ))}
+                    </Select>
+                    <Select
+                      label={t("board.sort")}
+                      onChange={(event) => setSort(event.target.value as BoardSort)}
+                      value={sort}
+                    >
+                      {BOARD_SORTS.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {t(`board.sort.${mode}` as MessageKey)}
+                        </option>
+                      ))}
+                    </Select>
+                    <Input
+                      hint={t("board.doneDaysHint")}
+                      label={t("board.doneDays")}
+                      min={0}
+                      onChange={(event) => setDoneDays(event.target.value)}
+                      type="number"
+                      value={doneDays}
+                    />
+                  </Disclosure>
+                  <Disclosure className="board-options" label={t("board.chipsLegend")}>
+                    <fieldset className="board-settings__chips">
+                      <legend>{t("board.chipsLegend")}</legend>
+                      {BOARD_CHIPS.map((chip) => (
+                        <label key={chip}>
+                          <input
+                            checked={chips.includes(chip)}
+                            onChange={(event) =>
+                              setChips(event.target.checked ? [...chips, chip] : chips.filter((item) => item !== chip))
+                            }
+                            type="checkbox"
+                          />
+                          {t(`board.chips.${chip}` as MessageKey)}
+                        </label>
+                      ))}
+                      {dimensionFields.map((field) => {
+                        const chip = `field:${field.key}` as BoardChip;
+                        return (
+                          <label key={chip}>
+                            <input
+                              checked={chips.includes(chip)}
+                              onChange={(event) =>
+                                setChips(
+                                  event.target.checked ? [...chips, chip] : chips.filter((item) => item !== chip),
+                                )
+                              }
+                              type="checkbox"
+                            />
+                            {field.name}
+                          </label>
+                        );
+                      })}
+                    </fieldset>
+                  </Disclosure>
+                  <details className="board-settings__advanced board-options">
+                    <summary>{locale === "ru" ? "Свои фильтры и дорожки TQL" : "Lane and chip filters"}</summary>
+                    <FilterList
+                      label={t("board.tqlLanes")}
+                      onChange={(next) => {
+                        editGeneral();
+                        setTqlLanes(next);
+                      }}
+                      value={tqlLanes}
+                    />
+                    <FilterList
+                      label={t("board.tqlChips")}
+                      onChange={(next) => {
+                        editGeneral();
+                        setTqlChips(next);
+                      }}
+                      value={tqlChips}
+                    />
+                  </details>
+                </fieldset>
+
+                {board.kind !== "mine" ? (
+                  <details className="board-settings__danger">
+                    <summary>{locale === "ru" ? "Удаление доски" : "Board deletion"}</summary>
+                    <Button
+                      disabled={busy}
+                      variant="danger"
+                      onClick={() => {
+                        setSaved(null);
+                        remove.reset();
+                        setConfirmDelete(true);
+                      }}
+                    >
+                      {t("board.delete")}
+                    </Button>
+                  </details>
+                ) : null}
+              </form>
+            ),
+          },
+          {
+            id: "zones",
+            label: t("board.zones"),
+            content: (
+              <div className="board-zones-editor">
+                <fieldset className="board-settings__fields" disabled={busy} aria-busy={busy}>
+                  <p className="board-hint">
+                    {locale === "ru"
+                      ? "Раскройте колонку, чтобы изменить статусы и лимит карточек."
+                      : "Open a column to edit statuses and card limits."}
+                  </p>
+                  {unmapped.length ? (
+                    <Banner
+                      tone="warning"
+                      title={locale === "ru" ? "Статусы без колонки" : "Statuses without a column"}
+                      description={unmapped.join(", ")}
+                    />
+                  ) : null}
+                  {types.isError || schemeQueries.some((query) => query.isError) ? (
+                    <Banner
+                      tone="error"
+                      title={errorText(types.error ?? schemeQueries.find((query) => query.isError)?.error)}
+                      actions={
+                        <Button
+                          onClick={() => {
+                            void types.refetch();
+                            schemeQueries.forEach((query) => void query.refetch());
+                          }}
+                        >
+                          {locale === "ru" ? "Повторить загрузку схем" : "Retry schemes"}
+                        </Button>
+                      }
+                    />
+                  ) : null}
+                  <div className="board-settings__schemes">
+                    {workflows.map((card) => (
+                      <Link
+                        key={`${card.typeId}:${card.spaceId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        to={`/types/${encodeURIComponent(card.typeId)}/scheme${card.spaceId ? "?space=" + encodeURIComponent(card.spaceId) : ""}`}
+                      >
+                        {locale === "ru" ? "Схема" : "Scheme"}:{" "}
+                        {types.data?.items.find((type) => type.id === card.typeId)?.name ?? card.typeId}
+                        {card.spaceId && board.owner.kind === "space" && board.owner.spaceId === card.spaceId
+                          ? ` · ${board.owner.spaceName}`
+                          : ""}
+                      </Link>
+                    ))}
+                    {!workflows.length ? (
+                      <p className="board-hint">
+                        {locale === "ru"
+                          ? "Нет карточек для определения применимой схемы. Существующие статусы сохранены."
+                          : "No tickets identify an applicable scheme. Existing statuses are preserved."}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="board-settings__zone-list">
+                    {zones.map((zone, index) => (
+                      <section className="board-settings__zone" key={zone.id}>
+                        <button
+                          type="button"
+                          className="board-settings__zone-summary"
+                          aria-expanded={expandedZone === zone.id}
+                          onClick={() => {
+                            setExpandedZone(expandedZone === zone.id ? null : zone.id);
+                            setStatusSearch("");
+                          }}
+                        >
+                          <strong>{zone.name}</strong>
+                          <span>
+                            {zone.statuses.join(", ") ||
+                              (zones.some((child) => child.parentId === zone.id)
+                                ? locale === "ru"
+                                  ? "Группа колонок"
+                                  : "Column group"
+                                : locale === "ru"
+                                  ? "Без статусов"
+                                  : "No statuses")}
+                          </span>
+                          {zone.wipLimit ? (
+                            <span>
+                              {locale === "ru" ? "Лимит" : "Limit"}: {zone.wipLimit}
+                            </span>
+                          ) : null}
+                        </button>
+                        {expandedZone === zone.id ? (
+                          <div className="board-settings__zone-fields">
+                            <Input
+                              label={t("board.zoneName")}
+                              value={zone.name}
+                              onChange={(event) => patchZone(index, { name: event.target.value })}
+                            />
+                            <Select
+                              label={t("board.zoneParent")}
+                              value={zone.parentId ?? ""}
+                              onChange={(event) => patchZone(index, { parentId: event.target.value || null })}
+                            >
+                              <option value="">{t("board.zoneRoot")}</option>
+                              {zones
+                                .filter((item) => item.id !== zone.id)
+                                .map((item) => (
+                                  <option key={item.id} value={item.id}>
+                                    {item.name}
+                                  </option>
+                                ))}
+                            </Select>
+                            <fieldset className="board-settings__statuses">
+                              <legend>{t("board.zoneStatuses")}</legend>
+                              <Input
+                                label={locale === "ru" ? "Поиск статуса" : "Search statuses"}
+                                value={statusSearch}
+                                onChange={(event) => setStatusSearch(event.target.value)}
+                              />
+                              {[...new Set([...statusNames, ...zone.statuses])]
+                                .filter((status) =>
+                                  status.toLocaleLowerCase().includes(statusSearch.toLocaleLowerCase()),
+                                )
+                                .map((status) => (
+                                  <label key={status}>
+                                    <input
+                                      type="checkbox"
+                                      checked={zone.statuses.includes(status)}
+                                      onChange={(event) =>
+                                        patchZone(index, {
+                                          statuses: event.target.checked
+                                            ? [...zone.statuses, status]
+                                            : zone.statuses.filter((item) => item !== status),
+                                        })
+                                      }
+                                    />
+                                    {status}
+                                    {!statusNames.includes(status)
+                                      ? locale === "ru"
+                                        ? " (вне схемы)"
+                                        : " (outside scheme)"
+                                      : ""}
+                                  </label>
+                                ))}
+                            </fieldset>
+                            <Input
+                              label={t("board.zoneWip")}
+                              min={1}
+                              type="number"
+                              value={zone.wipLimit ?? ""}
+                              onChange={(event) => patchZone(index, { wipLimit: Number(event.target.value) || null })}
+                            />
+                            <Button
+                              variant="ghost"
+                              className="board-zone-remove"
+                              aria-label={t("board.zoneRemove", { zone: zone.name })}
+                              onClick={() => {
+                                editZones();
+                                setZones(
+                                  zones
+                                    .filter((_, at) => at !== index)
+                                    .map((item) =>
+                                      item.parentId === zone.id ? { ...item, parentId: zone.parentId } : item,
+                                    ),
+                                );
+                              }}
+                            >
+                              {t("common.delete")}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </section>
+                    ))}
+                  </div>
+                  <div className="board-settings__actions">
+                    <Button
+                      onClick={() => {
+                        editZones();
+                        const id = `zone-${Date.now().toString(36)}`;
+                        setExpandedZone(id);
+                        setZones([
+                          ...zones,
+                          {
+                            id,
+                            name: t("board.zoneNew"),
+                            parentId: null,
+                            statuses: [],
+
+                            wipLimit: null,
+                          },
+                        ]);
+                      }}
+                      variant="secondary"
+                    >
+                      <Plus aria-hidden="true" size={16} />
+                      {t("board.zoneAdd")}
+                    </Button>
+                  </div>
+                </fieldset>
+              </div>
+            ),
+          },
+          ...(data.wip
+            ? [
+                {
+                  id: "workload",
+                  label: locale === "en" ? "Limits" : "Лимиты",
+                  content: <WipBoardSettings data={data} />,
+                },
+              ]
+            : []),
+          ...(board.owner.kind === "space"
+            ? [
+                {
+                  id: "templates",
+                  label: locale === "en" ? "Template" : "Шаблон",
+                  content: (
+                    <BoardTemplatePanel
+                      boardId={board.id}
+                      canEdit={board.canEdit}
+                      spaceId={board.owner.kind === "space" ? board.owner.spaceId : undefined}
+                    />
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+      <footer className="board-settings__footer">
+        {section === "general" && update.isError ? (
+          <Banner tone="error" title={errorText(update.error)} />
+        ) : section === "general" && saved === "general" ? (
+          <Banner tone="success" title={t("board.saved")} />
+        ) : null}
+        {section === "zones" && zonesSave.isError ? (
+          <Banner
+            tone="error"
+            title={errorText(zonesSave.error)}
+            description={(zonesSave.error as { problem?: { errors?: { message: string }[] } }).problem?.errors
+              ?.map((item) => item.message)
+              .join("; ")}
+          />
+        ) : section === "zones" && saved === "zones" ? (
+          <Banner tone="success" title={t("board.saved")} />
+        ) : null}
+        <div className="board-settings__actions">
+          {section === "general" ? (
+            <Button
+              disabled={busy}
+              loading={update.isPending}
+              onClick={() => {
+                const form = document.getElementById(`board-settings-${board.id}`) as HTMLFormElement | null;
+                form?.requestSubmit();
+              }}
+            >
               {t("common.save")}
             </Button>
-            <Button onClick={onClose} variant="ghost">
-              {t("board.close")}
-            </Button>
-            {board.kind !== "mine" ? (
-              <Button
-                loading={remove.isPending}
-                onClick={() => remove.mutate(undefined, { onSuccess: () => navigate("/boards") })}
-                variant="danger"
-              >
-                {t("board.delete")}
-              </Button>
-            ) : null}
-            {saved ? <span role="status">{t("board.saved")}</span> : null}
-          </div>
-        </form>
-
-        <WipBoardSettings data={data} />
-        <div className="board-zones-editor">
-          <h2>{t("board.zones")}</h2>
-          <p className="board-hint">{t("board.zonesHint")}</p>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{t("board.zoneName")}</th>
-                <th scope="col">{t("board.zoneParent")}</th>
-                <th scope="col">{t("board.zoneStatuses")}</th>
-                <th scope="col">{t("board.zoneWip")}</th>
-                <th scope="col">
-                  <span className="vh">{t("common.delete")}</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {zones.map((zone, index) => (
-                <tr key={zone.id}>
-                  <td>
-                    <input
-                      aria-label={t("board.zoneName")}
-                      className="ui-input"
-                      onChange={(event) => patchZone(index, { name: event.target.value })}
-                      value={zone.name}
-                    />
-                  </td>
-                  <td>
-                    <select
-                      aria-label={t("board.zoneParent")}
-                      className="board-select"
-                      onChange={(event) => patchZone(index, { parentId: event.target.value || null })}
-                      value={zone.parentId ?? ""}
-                    >
-                      <option value="">{t("board.zoneRoot")}</option>
-                      {zones
-                        .filter((item) => item.id !== zone.id)
-                        .map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.name}
-                          </option>
-                        ))}
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      aria-label={t("board.zoneStatuses")}
-                      className="ui-input"
-                      onChange={(event) => patchZone(index, { statusText: event.target.value })}
-                      value={zone.statusText}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      aria-label={t("board.zoneWip")}
-                      className="ui-input board-zones-editor__wip"
-                      min={1}
-                      onChange={(event) => patchZone(index, { wipLimit: Number(event.target.value) || null })}
-                      type="number"
-                      value={zone.wipLimit ?? ""}
-                    />
-                  </td>
-                  <td>
-                    <button
-                      aria-label={t("board.zoneRemove", { zone: zone.name })}
-                      className="ui-icon-button"
-                      onClick={() =>
-                        setZones(
-                          zones
-                            .filter((_, at) => at !== index)
-                            .map((item) => (item.parentId === zone.id ? { ...item, parentId: zone.parentId } : item)),
-                        )
-                      }
-                      type="button"
-                    >
-                      <TrashIcon aria-hidden="true" size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {zonesSave.isError ? (
-            <p className="ui-field__error" role="alert">
-              {errorText(zonesSave.error)}{" "}
-              {(zonesSave.error as { problem?: { errors?: { message: string }[] } }).problem?.errors
-                ?.map((item) => item.message)
-                .join("; ")}
-            </p>
-          ) : null}
-          <div className="board-settings__actions">
-            <Button
-              onClick={() =>
-                setZones([
-                  ...zones,
-                  {
-                    id: `zone-${Date.now().toString(36)}`,
-                    name: t("board.zoneNew"),
-                    parentId: null,
-                    statuses: [],
-                    statusText: "",
-                    wipLimit: null,
-                  },
-                ])
-              }
-              variant="secondary"
-            >
-              <Plus aria-hidden="true" size={16} />
-              {t("board.zoneAdd")}
-            </Button>
-            <Button loading={zonesSave.isPending} onClick={saveZones}>
+          ) : section === "zones" ? (
+            <Button disabled={busy} loading={zonesSave.isPending} onClick={saveZones}>
               {t("board.zonesSave")}
             </Button>
-          </div>
+          ) : null}
+          <Button disabled={busy} onClick={requestClose} variant="ghost">
+            {t("board.close")}
+          </Button>
         </div>
-      </Card>
-      <BoardTemplatePanel
-        boardId={board.id}
-        canEdit={board.canEdit}
-        spaceId={board.owner.kind === "space" ? board.owner.spaceId : undefined}
-      />
-    </>
+      </footer>
+    </Card>
   );
 }
 
@@ -342,6 +734,10 @@ function FilterList({
           >
             <TrashIcon aria-hidden="true" size={16} />
           </button>
+          <FilterTemplates
+            query={item.query}
+            onApply={(query, filter) => patch(index, { query, name: item.name.trim() ? item.name : filter.name })}
+          />
         </div>
       ))}
       <Button

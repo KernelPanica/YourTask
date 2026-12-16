@@ -76,10 +76,10 @@ export function groupService(db: Database, kind: GroupKind) {
     const marks = ids.map(() => "?").join(",");
     const members = db
       .prepare(
-        `SELECT m.${groupColumn} AS groupId, u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated FROM ${membersTable} m
+        `SELECT m.${groupColumn} AS "groupId", u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated FROM ${membersTable} m
          JOIN users u ON u.id = m.user_id
          WHERE m.${groupColumn} IN (${marks}) AND ${visibleSql(viewer, "u.is_test")}
-         ORDER BY u.name COLLATE NOCASE`,
+         ORDER BY lower(u.name)`,
       )
       .all(...ids) as (PersonRefRow & { groupId: string })[];
     const heads = new Map(
@@ -106,7 +106,7 @@ export function groupService(db: Database, kind: GroupKind) {
     list(viewer: UserRow) {
       return hydrate(
         viewer,
-        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY name COLLATE NOCASE`).all() as GroupRow[],
+        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY lower(name)`).all() as GroupRow[],
       );
     },
     get(viewer: UserRow, id: string) {
@@ -179,7 +179,7 @@ export function groupService(db: Database, kind: GroupKind) {
 
   function setMembers(groupId: string, userIds: readonly string[], now: number) {
     const insert = db.prepare(
-      `INSERT OR IGNORE INTO ${membersTable} (${groupColumn}, user_id, created_at) VALUES (?, ?, ?)`,
+      `INSERT INTO ${membersTable} (${groupColumn}, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     for (const userId of userIds) insert.run(groupId, userId, now);
   }

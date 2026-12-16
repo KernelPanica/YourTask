@@ -1,7 +1,10 @@
 import { ArrowDown, ArrowUp, Trash } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
+import "./scheme-page.css";
 import { useParams, useSearchParams } from "react-router-dom";
 import {
+  canTransition,
   RESPONSIBLE_ROLES,
   STATUS_CATEGORIES,
   type EntryRequirement,
@@ -20,7 +23,8 @@ import { TypeMark } from "./shared";
 
 type Draft = Omit<WorkflowStatusInput, "category"> & { draftId: string; category: StatusCategory | "" };
 
-function missingStatusField(status: Draft): "category" | "outcomes" | undefined {
+function missingStatusField(status: Draft): "name" | "category" | "outcomes" | undefined {
+  if (!status.name.trim()) return "name";
   if (!status.category) return "category";
   if (status.category === "done" && !status.outcomes.length) return "outcomes";
   return undefined;
@@ -64,14 +68,12 @@ export function SchemePage() {
   const spaces = useSpaces();
   return (
     <section className="page">
-      <PageHeader
-        back={`/types/${id}`}
-        description={t("scheme.description")}
-        title={t("scheme.title", { type: type.data?.name ?? "" })}
-      />
+      <div className="scheme-page-heading">
+        <PageHeader back={`/types/${id}`} title={t("scheme.title", { type: type.data?.name ?? "" })} />
+        {type.data ? <TypeMark color={type.data.color} icon={type.data.icon} iconColor={type.data.iconColor} /> : null}
+      </div>
       <ReadOnlyNote />
       <div className="scheme-toolbar">
-        {type.data ? <TypeMark color={type.data.color} icon={type.data.icon} iconColor={type.data.iconColor} /> : null}
         <Select
           label={t("scheme.space")}
           onChange={(e) => setParams(e.target.value ? { space: e.target.value } : {})}
@@ -114,7 +116,49 @@ function SchemeEditor({
   scheme: StatusScheme;
   type: TicketType;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const copy =
+    locale === "ru"
+      ? {
+          sequence: "Последовательность статусов",
+          details: "Настройки статуса",
+          select: "Выберите статус, чтобы посмотреть условия перехода.",
+          empty: "Нет обязательных условий",
+          noRoles: "Ответственные не заданы",
+          noStatuses: "Добавьте первый статус схемы.",
+          strict: "Строгий порядок",
+          flexible: "Свободный порядок",
+          unlimited: "Без WIP-лимита",
+          invalid: "Требует заполнения",
+          nameRequired: "Введите название статуса",
+          back: "К списку статусов",
+          edit: "Изменить",
+          hide: "Скрыть условия",
+          required: "Для перехода нужны:",
+          transitions: "Разрешённые переходы:",
+          noTransitions: "Нет других статусов",
+          unnamed: "Без названия",
+        }
+      : {
+          sequence: "Status sequence",
+          details: "Status settings",
+          select: "Select a status to see its transition requirements.",
+          empty: "No entry requirements",
+          noRoles: "No responsible roles",
+          noStatuses: "Add the first status to your scheme.",
+          strict: "Strict order",
+          flexible: "Flexible order",
+          unlimited: "No WIP limit",
+          invalid: "Needs attention",
+          nameRequired: "Enter a status name",
+          back: "Back to statuses",
+          edit: "Edit",
+          hide: "Hide requirements",
+          required: "Required to enter:",
+          transitions: "Allowed transitions:",
+          noTransitions: "No other statuses",
+          unnamed: "Unnamed status",
+        };
   const isSuperadmin = useIsSuperadmin();
   const fields = useFields();
   const save = useSaveScheme();
@@ -123,12 +167,38 @@ function SchemeEditor({
   const [strictOrder, setStrictOrder] = useState(scheme.strictOrder);
   const [wipLimit, setWipLimit] = useState(scheme.wipLimit?.toString() ?? "");
   const [statuses, setStatuses] = useState(() => toDrafts(scheme));
+  const [selectedId, setSelectedId] = useState(scheme.statuses[0]?.id ?? "");
+  const [mobileDetails, setMobileDetails] = useState(false);
+  const [requirementsOpen, setRequirementsOpen] = useState<string | null>(null);
+  const sequenceRef = useRef<HTMLOListElement>(null);
+  const detailRef = useRef<HTMLOListElement>(null);
+  const selectStatus = (draftId: string) => {
+    flushSync(() => {
+      setSelectedId(draftId);
+      setMobileDetails(true);
+      setRequirementsOpen(null);
+    });
+    if (window.matchMedia?.("(max-width: 700px)").matches) detailRef.current?.focus();
+  };
   const [saved, setSaved] = useState(false);
   const [validationAttempted, setValidationAttempted] = useState(false);
+  const dirty = useRef(false);
+  const applyScheme = (next: StatusScheme) => {
+    setStrictOrder(next.strictOrder);
+    setWipLimit(next.wipLimit?.toString() ?? "");
+    setStatuses(toDrafts(next));
+    setSelectedId((current) =>
+      next.statuses.some((status) => status.id === current) ? current : (next.statuses[0]?.id ?? ""),
+    );
+  };
+  const markDirty = () => {
+    dirty.current = true;
+    setSaved(false);
+  };
   useEffect(() => {
-    setStrictOrder(scheme.strictOrder);
-    setWipLimit(scheme.wipLimit?.toString() ?? "");
-    setStatuses(toDrafts(scheme));
+    // Background refetches must not replace an unsaved draft or an in-flight save.
+    if (dirty.current || save.isPending || reset.isPending) return;
+    applyScheme(scheme);
   }, [scheme]);
 
   const typeFields = useMemo(
@@ -165,6 +235,7 @@ function SchemeEditor({
   const patch = (index: number, change: Partial<Draft>) =>
     setStatuses(statuses.map((status, position) => (position === index ? { ...status, ...change } : status)));
   const move = (index: number, delta: number) => {
+    markDirty();
     const next = [...statuses];
     const [item] = next.splice(index, 1);
     next.splice(index + delta, 0, item as Draft);
@@ -193,7 +264,11 @@ function SchemeEditor({
     const invalid = statuses[invalidIndex];
     if (invalid) {
       save.reset();
-      setValidationAttempted(true);
+      flushSync(() => {
+        setValidationAttempted(true);
+        setSelectedId(invalid.draftId);
+        setMobileDetails(true);
+      });
       event.currentTarget
         .querySelector<HTMLElement>(
           `[data-scheme-status="${invalidIndex}"] [data-scheme-field="${missingStatusField(invalid)}"]`,
@@ -204,7 +279,9 @@ function SchemeEditor({
     save.mutate(
       { typeId: type.id, body: body() },
       {
-        onSuccess: () => {
+        onSuccess: (next) => {
+          applyScheme(next);
+          dirty.current = false;
           setValidationAttempted(false);
           setSaved(true);
         },
@@ -224,7 +301,7 @@ function SchemeEditor({
     />
   );
   return (
-    <Card className="scheme-editor">
+    <Card className="scheme-editor scheme-compact">
       {scheme.inherited ? (
         <div className="converter__inherited">
           <p>{t("scheme.inherited")}</p>
@@ -240,244 +317,465 @@ function SchemeEditor({
           {notice}
         </div>
       ) : null}
-      <form className="form-stack" onSubmit={submit}>
-        <fieldset className="form-stack" disabled={!editable}>
-          <label className="checkbox-inline">
-            <input checked={strictOrder} onChange={(e) => setStrictOrder(e.target.checked)} type="checkbox" />
-            {t("scheme.strictOrder")}
-          </label>
-          <p className="ui-field__hint">{t("scheme.strictOrderHint")}</p>
-          <Input
-            label={t("scheme.wipLimit")}
-            hint={t("scheme.wipLimitHint")}
-            type="number"
-            min={1}
-            max={1000}
-            step={1}
-            value={wipLimit}
-            onChange={(event) => setWipLimit(event.target.value)}
-          />
-          <ol className="scheme-list">
-            {statuses.map((status, index) => (
-              <li
-                className={`scheme-status scheme-status--${status.category || "none"}`}
-                data-scheme-status={index}
-                key={status.draftId}
+      <form onSubmit={submit} onChangeCapture={markDirty}>
+        <fieldset
+          className="scheme-editor__fields form-stack"
+          disabled={save.isPending || reset.isPending}
+          aria-busy={save.isPending || reset.isPending}
+        >
+          {editable ? (
+            <div className="scheme-settings">
+              <label className="checkbox-inline">
+                <input checked={strictOrder} onChange={(e) => setStrictOrder(e.target.checked)} type="checkbox" />
+                {t("scheme.strictOrder")}
+              </label>
+              <p className="ui-field__hint">{t("scheme.strictOrderHint")}</p>
+              <Input
+                label={t("scheme.wipLimit")}
+                hint={t("scheme.wipLimitHint")}
+                type="number"
+                min={1}
+                max={1000}
+                step={1}
+                value={wipLimit}
+                onChange={(event) => setWipLimit(event.target.value)}
+              />
+            </div>
+          ) : (
+            <div className="scheme-overview">
+              <Badge>{strictOrder ? copy.strict : copy.flexible}</Badge>
+              <Badge>{wipLimit ? `${t("scheme.wipLimit")}: ${wipLimit}` : copy.unlimited}</Badge>
+            </div>
+          )}
+          <div className={`scheme-workspace${mobileDetails ? " scheme-workspace--details" : ""}`}>
+            <div className="scheme-sidebar">
+              <div className="scheme-sequence-heading">
+                <h2>{copy.sequence}</h2>
+                <span>{statuses.length}</span>
+              </div>
+              <p className="ui-field__hint">{copy.select}</p>
+              <ol className="scheme-sequence" aria-label={copy.sequence} ref={sequenceRef}>
+                {statuses.map((status, index) => (
+                  <li key={status.draftId}>
+                    <button
+                      type="button"
+                      className={`scheme-step scheme-step--${status.category || "none"}`}
+                      aria-pressed={status.draftId === selectedId}
+                      aria-controls="scheme-selected-status"
+                      onClick={() => selectStatus(status.draftId)}
+                    >
+                      <span className="scheme-step__number">{index + 1}</span>
+                      <span className="scheme-step__text">
+                        <strong>{status.name || copy.unnamed}</strong>
+                        <span>
+                          {status.category
+                            ? t(`scheme.category.${status.category}` as MessageKey)
+                            : t("scheme.category.none")}
+                          {status.waiting ? ` · ${t("scheme.badgeWaiting")}` : ""}
+                        </span>
+                        {validationAttempted && missingStatusField(status) ? (
+                          <span className="ui-field__error">{copy.invalid}</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              {!statuses.length ? <p className="ui-field__hint">{copy.noStatuses}</p> : null}
+            </div>
+            <div className="scheme-detail">
+              <Button
+                className="scheme-mobile-back"
+                variant="secondary"
+                onClick={() => {
+                  flushSync(() => setMobileDetails(false));
+                  sequenceRef.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+                }}
               >
-                <div className="scheme-status__head">
-                  <span className="scheme-status__index">{index + 1}</span>
-                  <Input
-                    label={t("scheme.name")}
-                    maxLength={60}
-                    onChange={(e) => patch(index, { name: e.target.value })}
-                    required
-                    value={status.name}
-                  />
-                  <Select
-                    data-scheme-field="category"
-                    error={validationAttempted && !status.category ? t("scheme.categoryRequired") : undefined}
-                    label={t("scheme.category")}
-                    onChange={(e) => patch(index, { category: e.target.value as StatusCategory })}
-                    value={status.category}
-                  >
-                    <option value="">{t("scheme.category.none")}</option>
-                    {STATUS_CATEGORIES.map((category) => (
-                      <option key={category} value={category}>
-                        {t(`scheme.category.${category}` as MessageKey)}
-                      </option>
-                    ))}
-                  </Select>
-                  <span className="order-list__actions">
-                    <button
-                      aria-label={t("types.moveUp", { name: status.name })}
-                      className="ui-icon-button"
-                      disabled={index === 0}
-                      onClick={() => move(index, -1)}
-                      type="button"
+                {copy.back}
+              </Button>
+              <ol
+                className="scheme-list"
+                id="scheme-selected-status"
+                aria-label={copy.details}
+                ref={detailRef}
+                tabIndex={-1}
+              >
+                {statuses.map((status, index) =>
+                  status.draftId === selectedId ? (
+                    <li
+                      className={`scheme-status scheme-status--${status.category || "none"}`}
+                      data-scheme-status={index}
+                      key={status.draftId}
                     >
-                      <ArrowUp aria-hidden="true" size={16} />
-                    </button>
-                    <button
-                      aria-label={t("types.moveDown", { name: status.name })}
-                      className="ui-icon-button"
-                      disabled={index === statuses.length - 1}
-                      onClick={() => move(index, 1)}
-                      type="button"
-                    >
-                      <ArrowDown aria-hidden="true" size={16} />
-                    </button>
-                    <button
-                      aria-label={t("scheme.remove", { name: status.name })}
-                      className="ui-icon-button"
-                      onClick={() => setStatuses(statuses.filter((_, position) => position !== index))}
-                      type="button"
-                    >
-                      <Trash aria-hidden="true" size={16} />
-                    </button>
-                  </span>
-                </div>
-                <div className="scheme-status__body">
-                  <label className="checkbox-inline">
-                    <input
-                      checked={status.waiting}
-                      onChange={(e) => patch(index, { waiting: e.target.checked })}
-                      type="checkbox"
-                    />
-                    {t("scheme.waiting")}
-                  </label>
-                  <label className="checkbox-inline">
-                    <input
-                      checked={status.freezeRequirements}
-                      onChange={(e) => patch(index, { freezeRequirements: e.target.checked })}
-                      type="checkbox"
-                    />
-                    {t("scheme.freeze")}
-                  </label>
-                  {status.category === "done" ? (
-                    <fieldset
-                      aria-describedby={
-                        validationAttempted && !status.outcomes.length
-                          ? `scheme-outcomes-error-${status.draftId}`
-                          : undefined
-                      }
-                      aria-invalid={validationAttempted && !status.outcomes.length ? true : undefined}
-                      aria-label={`${status.name}: ${t("scheme.outcomes")}`}
-                      className="chips"
-                      data-scheme-field="outcomes"
-                      tabIndex={-1}
-                    >
-                      <legend className="ui-field__label">{t("scheme.outcomes")}</legend>
-                      {type.outcomes.map((outcome) => (
-                        <label className="checkbox-inline" key={outcome.key}>
-                          <input
-                            checked={status.outcomes.includes(outcome.key)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                patch(index, { outcomes: [...status.outcomes, outcome.key] });
-                              } else {
-                                patch(index, {
-                                  outcomes: status.outcomes.filter((key) => key !== outcome.key),
-                                  requirements: status.requirements.filter(
-                                    (requirement) =>
-                                      requirement.kind !== "comment" || requirement.outcome !== outcome.key,
-                                  ),
-                                });
-                              }
-                            }}
-                            type="checkbox"
-                          />
-                          {outcome.label}
-                        </label>
-                      ))}
-                      {validationAttempted && !status.outcomes.length ? (
-                        <p className="ui-field__error" id={`scheme-outcomes-error-${status.draftId}`} role="alert">
-                          {t("scheme.outcomeRequired")}
+                      {editable ? (
+                        <>
+                          <div className="scheme-status__head">
+                            <span className="scheme-status__index">{index + 1}</span>
+                            <Input
+                              data-scheme-field="name"
+                              error={validationAttempted && !status.name.trim() ? copy.nameRequired : undefined}
+                              label={t("scheme.name")}
+                              maxLength={60}
+                              onChange={(e) => patch(index, { name: e.target.value })}
+                              aria-required="true"
+                              value={status.name}
+                            />
+                            <Select
+                              data-scheme-field="category"
+                              error={validationAttempted && !status.category ? t("scheme.categoryRequired") : undefined}
+                              label={t("scheme.category")}
+                              onChange={(e) => patch(index, { category: e.target.value as StatusCategory })}
+                              value={status.category}
+                            >
+                              <option value="">{t("scheme.category.none")}</option>
+                              {STATUS_CATEGORIES.map((category) => (
+                                <option key={category} value={category}>
+                                  {t(`scheme.category.${category}` as MessageKey)}
+                                </option>
+                              ))}
+                            </Select>
+                            <span className="order-list__actions">
+                              <button
+                                aria-label={t("types.moveUp", { name: status.name })}
+                                className="ui-icon-button"
+                                disabled={index === 0}
+                                onClick={() => move(index, -1)}
+                                type="button"
+                              >
+                                <ArrowUp aria-hidden="true" size={16} />
+                              </button>
+                              <button
+                                aria-label={t("types.moveDown", { name: status.name })}
+                                className="ui-icon-button"
+                                disabled={index === statuses.length - 1}
+                                onClick={() => move(index, 1)}
+                                type="button"
+                              >
+                                <ArrowDown aria-hidden="true" size={16} />
+                              </button>
+                              <button
+                                aria-label={t("scheme.remove", { name: status.name })}
+                                className="ui-icon-button"
+                                onClick={() => {
+                                  markDirty();
+                                  setStatuses(statuses.filter((_, position) => position !== index));
+                                  setSelectedId(statuses[index + 1]?.draftId ?? statuses[index - 1]?.draftId ?? "");
+                                }}
+                                type="button"
+                              >
+                                <Trash aria-hidden="true" size={16} />
+                              </button>
+                            </span>
+                          </div>
+                          <p className="scheme-transitions">
+                            <strong>{copy.transitions}</strong>{" "}
+                            {statuses
+                              .filter((target) =>
+                                canTransition(
+                                  {
+                                    strictOrder,
+                                    statuses: statuses.map((item) => ({
+                                      ...item,
+                                      id: item.draftId,
+                                      category: item.category || "queue",
+                                    })),
+                                  },
+                                  status.draftId,
+                                  target.draftId,
+                                ),
+                              )
+                              .map((target) => target.name || copy.unnamed)
+                              .join(" · ") || copy.noTransitions}
+                          </p>
+                          <div className="scheme-status__body">
+                            <label className="checkbox-inline">
+                              <input
+                                checked={status.waiting}
+                                onChange={(e) => patch(index, { waiting: e.target.checked })}
+                                type="checkbox"
+                              />
+                              {t("scheme.waiting")}
+                            </label>
+                            <label className="checkbox-inline">
+                              <input
+                                checked={status.freezeRequirements}
+                                onChange={(e) => patch(index, { freezeRequirements: e.target.checked })}
+                                type="checkbox"
+                              />
+                              {t("scheme.freeze")}
+                            </label>
+                            {status.category === "done" ? (
+                              <fieldset
+                                aria-describedby={
+                                  validationAttempted && !status.outcomes.length
+                                    ? `scheme-outcomes-error-${status.draftId}`
+                                    : undefined
+                                }
+                                aria-invalid={validationAttempted && !status.outcomes.length ? true : undefined}
+                                aria-label={`${status.name}: ${t("scheme.outcomes")}`}
+                                className="chips"
+                                data-scheme-field="outcomes"
+                                tabIndex={-1}
+                              >
+                                <legend className="ui-field__label">{t("scheme.outcomes")}</legend>
+                                {type.outcomes.map((outcome) => (
+                                  <label className="checkbox-inline" key={outcome.key}>
+                                    <input
+                                      checked={status.outcomes.includes(outcome.key)}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          patch(index, { outcomes: [...status.outcomes, outcome.key] });
+                                        } else {
+                                          patch(index, {
+                                            outcomes: status.outcomes.filter((key) => key !== outcome.key),
+                                            requirements: status.requirements.filter(
+                                              (requirement) =>
+                                                requirement.kind !== "comment" || requirement.outcome !== outcome.key,
+                                            ),
+                                          });
+                                        }
+                                      }}
+                                      type="checkbox"
+                                    />
+                                    {outcome.label}
+                                  </label>
+                                ))}
+                                {validationAttempted && !status.outcomes.length ? (
+                                  <p
+                                    className="ui-field__error"
+                                    id={`scheme-outcomes-error-${status.draftId}`}
+                                    role="alert"
+                                  >
+                                    {t("scheme.outcomeRequired")}
+                                  </p>
+                                ) : null}
+                              </fieldset>
+                            ) : null}
+                            <div className="scheme-requirements-summary">
+                              <p>
+                                {status.requirements.length
+                                  ? `${copy.required} ${status.requirements
+                                      .map((requirement) => {
+                                        const option = requirementOptions.find(
+                                          (item) => item.id === requirementId(requirement),
+                                        );
+                                        if (option) return option.label;
+                                        if (requirement.kind === "field") return requirement.fieldKey;
+                                        if (requirement.kind === "comment")
+                                          return t("scheme.req.commentForOutcome", {
+                                            comment: t(
+                                              requirement.role === "tester"
+                                                ? "scheme.req.commentTester"
+                                                : "scheme.req.commentAssignees",
+                                            ),
+                                            outcome:
+                                              type.outcomes.find((item) => item.key === requirement.outcome)?.label ??
+                                              requirement.outcome ??
+                                              "",
+                                          });
+                                        return requirement.kind;
+                                      })
+                                      .join(", ")}`
+                                  : copy.empty}
+                              </p>
+                              <Button
+                                variant="secondary"
+                                aria-expanded={requirementsOpen === status.draftId}
+                                aria-controls={`scheme-requirements-${status.draftId}`}
+                                onClick={() =>
+                                  setRequirementsOpen(requirementsOpen === status.draftId ? null : status.draftId)
+                                }
+                              >
+                                {requirementsOpen === status.draftId ? copy.hide : copy.edit}
+                              </Button>
+                            </div>
+                            <div
+                              className="scheme-conditions"
+                              id={`scheme-requirements-${status.draftId}`}
+                              hidden={requirementsOpen !== status.draftId}
+                            >
+                              <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.requirements")}`}>
+                                <legend className="ui-field__label">{t("scheme.requirements")}</legend>
+                                {[
+                                  ...requirementOptions,
+                                  ...type.outcomes
+                                    .filter(
+                                      (outcome) => status.outcomes.includes(outcome.key) && outcome.key !== "cancelled",
+                                    )
+                                    .flatMap((outcome) =>
+                                      (["assignees", "tester"] as const).map((role) => ({
+                                        id: `comment:${role}:${outcome.key}`,
+                                        label: t("scheme.req.commentForOutcome", {
+                                          comment: t(
+                                            role === "assignees"
+                                              ? "scheme.req.commentAssignees"
+                                              : "scheme.req.commentTester",
+                                          ),
+                                          outcome: outcome.label,
+                                        }),
+                                      })),
+                                    ),
+                                ].map((option) => {
+                                  const ids = status.requirements.map(requirementId);
+                                  return (
+                                    <label className="checkbox-inline" key={option.id}>
+                                      <input
+                                        checked={ids.includes(option.id)}
+                                        onChange={(e) =>
+                                          patch(index, {
+                                            requirements: e.target.checked
+                                              ? [...status.requirements, fromId(option.id)]
+                                              : status.requirements.filter((item) => requirementId(item) !== option.id),
+                                          })
+                                        }
+                                        type="checkbox"
+                                      />
+                                      {option.label}
+                                    </label>
+                                  );
+                                })}
+                              </fieldset>
+                              <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.roles")}`}>
+                                <legend className="ui-field__label">{t("scheme.roles")}</legend>
+                                {RESPONSIBLE_ROLES.map((role) => (
+                                  <label className="checkbox-inline" key={role}>
+                                    <input
+                                      checked={status.responsibleRoles.includes(role)}
+                                      onChange={(e) =>
+                                        patch(index, {
+                                          responsibleRoles: e.target.checked
+                                            ? [...status.responsibleRoles, role]
+                                            : status.responsibleRoles.filter((item) => item !== role),
+                                        })
+                                      }
+                                      type="checkbox"
+                                    />
+                                    {t(`scheme.role.${role}`)}
+                                  </label>
+                                ))}
+                              </fieldset>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="scheme-readonly">
+                          <div className="scheme-readonly__heading">
+                            <span className="scheme-step__number">{index + 1}</span>
+                            <h3>{status.name}</h3>
+                          </div>
+                          {status.freezeRequirements ? <Badge>{t("scheme.freeze")}</Badge> : null}
+                          <section>
+                            <h4>{t("scheme.requirements")}</h4>
+                            {status.requirements.length ? (
+                              <ul>
+                                {status.requirements.map((requirement) => {
+                                  const option = requirementOptions.find(
+                                    (item) => item.id === requirementId(requirement),
+                                  );
+                                  const label =
+                                    option?.label ??
+                                    (requirement.kind === "field"
+                                      ? requirement.fieldKey
+                                      : requirement.kind === "comment"
+                                        ? t("scheme.req.commentForOutcome", {
+                                            comment: t(
+                                              requirement.role === "tester"
+                                                ? "scheme.req.commentTester"
+                                                : "scheme.req.commentAssignees",
+                                            ),
+                                            outcome:
+                                              type.outcomes.find((item) => item.key === requirement.outcome)?.label ??
+                                              requirement.outcome ??
+                                              "",
+                                          })
+                                        : requirement.kind);
+                                  return <li key={requirementId(requirement)}>{label}</li>;
+                                })}
+                              </ul>
+                            ) : (
+                              <p>{copy.empty}</p>
+                            )}
+                          </section>
+                          {status.category === "done" && status.outcomes.length ? (
+                            <section>
+                              <h4>{t("scheme.outcomes")}</h4>
+                              <div className="scheme-readonly__badges">
+                                {status.outcomes.map((key) => (
+                                  <Badge key={key}>
+                                    {type.outcomes.find((outcome) => outcome.key === key)?.label ?? key}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </section>
+                          ) : null}
+                          <section>
+                            <h4>{t("scheme.roles")}</h4>
+                            <p>
+                              {status.responsibleRoles.length
+                                ? status.responsibleRoles.map((role) => t(`scheme.role.${role}`)).join(", ")
+                                : copy.noRoles}
+                            </p>
+                          </section>
+                        </div>
+                      )}
+                      {editable ? (
+                        <p className="scheme-status__summary">
+                          {status.category ? (
+                            <Badge>{t(`scheme.category.${status.category}` as MessageKey)}</Badge>
+                          ) : null}
+                          {status.waiting ? <Badge variant="warning">{t("scheme.badgeWaiting")}</Badge> : null}
                         </p>
                       ) : null}
-                    </fieldset>
-                  ) : null}
-                  <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.requirements")}`}>
-                    <legend className="ui-field__label">{t("scheme.requirements")}</legend>
-                    {[
-                      ...requirementOptions,
-                      ...type.outcomes
-                        .filter((outcome) => status.outcomes.includes(outcome.key) && outcome.key !== "cancelled")
-                        .flatMap((outcome) =>
-                          (["assignees", "tester"] as const).map((role) => ({
-                            id: `comment:${role}:${outcome.key}`,
-                            label: t("scheme.req.commentForOutcome", {
-                              comment: t(
-                                role === "assignees" ? "scheme.req.commentAssignees" : "scheme.req.commentTester",
-                              ),
-                              outcome: outcome.label,
-                            }),
-                          })),
-                        ),
-                    ].map((option) => {
-                      const ids = status.requirements.map(requirementId);
-                      return (
-                        <label className="checkbox-inline" key={option.id}>
-                          <input
-                            checked={ids.includes(option.id)}
-                            onChange={(e) =>
-                              patch(index, {
-                                requirements: e.target.checked
-                                  ? [...status.requirements, fromId(option.id)]
-                                  : status.requirements.filter((item) => requirementId(item) !== option.id),
-                              })
-                            }
-                            type="checkbox"
-                          />
-                          {option.label}
-                        </label>
-                      );
-                    })}
-                  </fieldset>
-                  <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.roles")}`}>
-                    <legend className="ui-field__label">{t("scheme.roles")}</legend>
-                    {RESPONSIBLE_ROLES.map((role) => (
-                      <label className="checkbox-inline" key={role}>
-                        <input
-                          checked={status.responsibleRoles.includes(role)}
-                          onChange={(e) =>
-                            patch(index, {
-                              responsibleRoles: e.target.checked
-                                ? [...status.responsibleRoles, role]
-                                : status.responsibleRoles.filter((item) => item !== role),
-                            })
-                          }
-                          type="checkbox"
-                        />
-                        {t(`scheme.role.${role}`)}
-                      </label>
-                    ))}
-                  </fieldset>
-                </div>
-                <p className="scheme-status__summary">
-                  {status.category ? <Badge>{t(`scheme.category.${status.category}` as MessageKey)}</Badge> : null}
-                  {status.waiting ? <Badge variant="warning">{t("scheme.badgeWaiting")}</Badge> : null}
-                </p>
-              </li>
-            ))}
-          </ol>
-          <Button
-            onClick={() =>
-              setStatuses([
-                ...statuses,
-                {
-                  draftId: crypto.randomUUID(),
-                  name: t("scheme.newStatus"),
-                  category: "",
-                  waiting: false,
-                  outcomes: [],
-                  requirements: [],
-                  responsibleRoles: [],
-                  freezeRequirements: false,
-                },
-              ])
-            }
-            variant="secondary"
-          >
-            {t("scheme.addStatus")}
-          </Button>
-        </fieldset>
-        {editable ? (
-          <div className="page-actions">
-            <Button loading={save.isPending} type="submit">
-              {t("common.save")}
-            </Button>
-            {scheme.spaceId && !scheme.inherited ? (
-              <Button
-                loading={reset.isPending}
-                onClick={() => reset.mutate({ typeId: type.id, spaceId: scheme.spaceId as string })}
-                variant="secondary"
-              >
-                {t("scheme.resetOwn")}
-              </Button>
-            ) : null}
+                    </li>
+                  ) : null,
+                )}
+              </ol>
+            </div>
           </div>
-        ) : null}
-        {editable ? notice : null}
+          {editable ? (
+            <Button
+              onClick={() => {
+                markDirty();
+                const draftId = crypto.randomUUID();
+                selectStatus(draftId);
+                setStatuses([
+                  ...statuses,
+                  {
+                    draftId,
+                    name: t("scheme.newStatus"),
+                    category: "",
+                    waiting: false,
+                    outcomes: [],
+                    requirements: [],
+                    responsibleRoles: [],
+                    freezeRequirements: false,
+                  },
+                ]);
+              }}
+              variant="secondary"
+            >
+              {t("scheme.addStatus")}
+            </Button>
+          ) : null}
+          {editable ? (
+            <div className="page-actions">
+              <Button loading={save.isPending} type="submit">
+                {t("common.save")}
+              </Button>
+              {scheme.spaceId && !scheme.inherited ? (
+                <Button
+                  loading={reset.isPending}
+                  onClick={() => reset.mutate({ typeId: type.id, spaceId: scheme.spaceId as string })}
+                  variant="secondary"
+                >
+                  {t("scheme.resetOwn")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {editable ? notice : null}
+        </fieldset>
       </form>
     </Card>
   );

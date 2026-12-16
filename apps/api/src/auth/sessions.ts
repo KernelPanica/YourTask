@@ -1,9 +1,10 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, lt, ne, or, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { CSRF_HEADER, type LoginMethod, type SessionInfo } from "@yourtask/contracts";
 import type { Orm } from "../db/index.js";
 import { sessions, users } from "../db/schema.js";
+import { createSessionRepository } from "./installed-sessions.js";
 import { AppError } from "../errors.js";
 
 export const SESSION_COOKIE = "yourtask_session";
@@ -52,12 +53,21 @@ function safeEqual(a: string, b: string) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+export interface SessionRepository {
+  insert(session: SessionRow): void;
+  find(tokenHash: string): SessionRow | undefined;
+  list(userId: string): SessionRow[];
+  patch(id: string, values: Partial<SessionRow>): void;
+  revoke(userId: string, sessionId?: string, exceptSessionId?: string): number;
+}
+
 export class SessionStore {
   constructor(
     private readonly orm: Orm,
     private readonly secretKey: string,
     private readonly ttlHours: number,
     private readonly idleMinutes = 30,
+    private readonly repository: SessionRepository = createSessionRepository(orm),
   ) {}
 
   private hash(token: string) {
@@ -102,40 +112,35 @@ export class SessionStore {
     const token = randomBytes(32).toString("base64url");
     const now = Date.now();
     const expiresAt = now + this.ttlHours * 3_600_000;
-    this.orm
-      .delete(sessions)
-      .where(or(lt(sessions.expiresAt, now), isNotNull(sessions.revokedAt)))
-      .run();
-    this.orm
-      .insert(sessions)
-      .values({
-        id: randomBytes(16).toString("hex"),
-        userId: input.userId,
-        tokenHash: this.hash(token),
-        csrfToken: randomBytes(32).toString("base64url"),
-        method: input.method,
-        mfa: input.mfa,
-        userAgent: input.userAgent?.slice(0, 300) ?? null,
-        ip: input.ip ?? null,
-        createdAt: now,
-        lastSeenAt: now,
-        expiresAt,
-        yourspaceToken: input.yourspaceToken ? this.seal(input.yourspaceToken) : null,
-        yourspaceTokenExpiresAt: input.yourspaceToken ? (input.yourspaceTokenExpiresAt ?? null) : null,
-      })
-      .run();
+    const record: SessionRow = {
+      revokedAt: null,
+      lensKind: null,
+      lensId: null,
+      lensShow: false,
+      id: randomBytes(16).toString("hex"),
+      userId: input.userId,
+      tokenHash: this.hash(token),
+      csrfToken: randomBytes(32).toString("base64url"),
+      method: input.method,
+      mfa: input.mfa,
+      userAgent: input.userAgent?.slice(0, 300) ?? null,
+      ip: input.ip ?? null,
+      createdAt: now,
+      lastSeenAt: now,
+      expiresAt,
+      yourspaceToken: input.yourspaceToken ? this.seal(input.yourspaceToken) : null,
+      yourspaceTokenExpiresAt: input.yourspaceToken ? (input.yourspaceTokenExpiresAt ?? null) : null,
+    };
+    this.repository.insert(record);
     return { token, maxAgeSeconds: Math.floor((expiresAt - now) / 1000) };
   }
 
   /** Активная сессия по токену из cookie или null (отозванные и истёкшие — не активны). */
   resolve(token: string | undefined, touch = true): Auth | null {
     if (!token) return null;
-    const row = this.orm
-      .select({ session: sessions, user: users })
-      .from(sessions)
-      .innerJoin(users, eq(users.id, sessions.userId))
-      .where(eq(sessions.tokenHash, this.hash(token)))
-      .get();
+    const session = this.repository.find(this.hash(token));
+    const user = session ? this.orm.select().from(users).where(eq(users.id, session.userId)).get() : undefined;
+    const row = session && user ? { session, user } : undefined;
     const now = Date.now();
     if (!row || row.session.revokedAt !== null || row.session.expiresAt <= now) return null;
     if (now - row.session.lastSeenAt >= this.idleMinutes * 60_000) {
@@ -145,10 +150,21 @@ export class SessionStore {
     // Деактивированный в каталоге человек не входит, даже если сессию не успели отозвать (R-2.2).
     if (row.user.deactivatedAt !== null) return null;
     if (touch && now - row.session.lastSeenAt >= Math.min(TOUCH_INTERVAL_MS, (this.idleMinutes * 60_000) / 2)) {
-      this.orm.update(sessions).set({ lastSeenAt: now }).where(eq(sessions.id, row.session.id)).run();
+      this.repository.patch(row.session.id, { lastSeenAt: now });
       row.session.lastSeenAt = now;
     }
     return { session: row.session, realUser: row.user, user: this.lensUser(row.session, row.user) };
+  }
+
+  identityTokens(userId: string): string[] {
+    const now = Date.now();
+    return this.repository.list(userId)
+      .filter(session => session.revokedAt === null && session.expiresAt > now && now - session.lastSeenAt < this.idleMinutes * 60_000)
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      .flatMap(session => {
+        const token = this.yourspaceToken(session);
+        return token ? [token] : [];
+      });
   }
 
   /** Зритель с учётом «Смотреть как» / «Режима показа». Линза на недоступного человека снимается. */
@@ -161,11 +177,7 @@ export class SessionStore {
       if (target && target.deactivatedAt === null) return target;
     }
     if (session.lensKind) {
-      this.orm
-        .update(sessions)
-        .set({ lensKind: null, lensId: null, lensShow: false })
-        .where(eq(sessions.id, session.id))
-        .run();
+      this.repository.patch(session.id, { lensKind: null, lensId: null, lensShow: false });
       session.lensKind = null;
       session.lensId = null;
       session.lensShow = false;
@@ -174,19 +186,16 @@ export class SessionStore {
   }
 
   setLens(sessionId: string, lens: { kind: "profile" | "person"; id: string; show: boolean } | null) {
-    this.orm
-      .update(sessions)
-      .set({ lensKind: lens?.kind ?? null, lensId: lens?.id ?? null, lensShow: lens?.show ?? false })
-      .where(eq(sessions.id, sessionId))
-      .run();
+    this.repository.patch(sessionId, {
+      lensKind: lens?.kind ?? null,
+      lensId: lens?.id ?? null,
+      lensShow: lens?.show ?? false,
+    });
   }
 
   list(userId: string, currentId: string): SessionInfo[] {
-    return this.orm
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)))
-      .all()
+    return this.repository
+      .list(userId)
       .filter(
         (session) => session.expiresAt > Date.now() && Date.now() - session.lastSeenAt < this.idleMinutes * 60_000,
       )
@@ -205,22 +214,11 @@ export class SessionStore {
   }
 
   revoke(userId: string, sessionId: string): boolean {
-    const result = this.orm
-      .update(sessions)
-      .set({ revokedAt: Date.now() })
-      .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), isNull(sessions.revokedAt)))
-      .run();
-    return result.changes > 0;
+    return this.repository.revoke(userId, sessionId) > 0;
   }
 
   revokeAll(userId: string, exceptSessionId?: string): number {
-    const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
-    if (exceptSessionId) conditions.push(ne(sessions.id, exceptSessionId));
-    return this.orm
-      .update(sessions)
-      .set({ revokedAt: Date.now() })
-      .where(and(...conditions))
-      .run().changes;
+    return this.repository.revoke(userId, undefined, exceptSessionId);
   }
 }
 

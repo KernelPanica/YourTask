@@ -6,6 +6,7 @@ import { ErrorState, Loading } from "../../app/states";
 import { Badge, Button, Card, Input, Toast } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, PageHeader, useErrorText } from "../directory/shared";
+import { MaintenanceControls } from "./MaintenanceControls";
 import "./backup-settings.css";
 
 export function BackupSettingsPage() {
@@ -18,6 +19,7 @@ export function BackupSettingsPage() {
   return (
     <section className="page backup-settings">
       <PageHeader title={t("backup.title")} description={t("backup.lead")} />
+      <MaintenanceControls />
       {settings.isPending ? <Loading /> : null}
       {settings.isError ? <ErrorState error={settings.error} onRetry={() => void settings.refetch()} /> : null}
       {settings.data ? <BackupForm settings={settings.data} /> : null}

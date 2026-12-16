@@ -1,9 +1,9 @@
 import { CreateRecordForm } from "@yourworkspace/ui";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import type { Space, Ticket } from "@yourtask/contracts";
-import { api } from "../../api/client";
+import { usePendingRequest } from "./pendingRequest";
 import { Button } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
@@ -16,17 +16,14 @@ export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space |
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState(false);
   const [links, setLinks] = useState(false);
-  const retry = useRef<{ fingerprint: string; id: string } | null>(null);
+  const retry = usePendingRequest<{ version: number; children: boolean; links: boolean }>(`clone:${ticket.key}`);
   const clone = useMutation({
-    mutationFn: () => {
-      const fingerprint = JSON.stringify({ version: ticket.version, children, links });
-      if (retry.current?.fingerprint !== fingerprint)
-        retry.current = { fingerprint, id: crypto.randomUUID() };
-      return api<Ticket>(`/api/v1/tickets/${encodeURIComponent(ticket.key)}/clone`, {
-        method: "POST",
-        body: JSON.stringify({ version: ticket.version, requestId: retry.current.id, children, links }),
-      });
-    },
+    mutationFn: (recover: boolean) =>
+      retry.send<Ticket>(
+        `/api/v1/tickets/${encodeURIComponent(ticket.key)}/clone`,
+        { version: ticket.version, children, links },
+        recover,
+      ),
     onSuccess: async (copy) => {
       await client.invalidateQueries();
       navigate(`/tickets/${copy.key}`);
@@ -38,6 +35,12 @@ export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space |
       <Button variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
         {t("clone.title")}
       </Button>
+      {retry.pending ? (
+        <Button variant="secondary" loading={clone.isPending} onClick={() => clone.mutate(true)}>
+          {t("clone.recover")}
+        </Button>
+      ) : null}
+      {!open && clone.error ? <Notice error={errorText(clone.error)} onDismiss={() => clone.reset()} /> : null}
       {open ? (
         <CreateRecordForm
           label={t("clone.title")}
@@ -45,10 +48,10 @@ export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space |
           pending={clone.isPending}
           onSubmit={(event) => {
             event.preventDefault();
-            if (!clone.isPending) clone.mutate();
+            if (!clone.isPending) clone.mutate(false);
           }}
           actions={
-            <Button type="submit" loading={clone.isPending}>
+            <Button type="submit" loading={clone.isPending} disabled={!retry.ready}>
               {t("clone.create")}
             </Button>
           }

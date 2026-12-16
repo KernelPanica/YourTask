@@ -12,13 +12,16 @@ import { SpaceTemplatePanel } from "./SpaceTemplatePanel";
 import { TicketsPanel } from "../tickets/TicketsPanel";
 import { SpaceAgingSettings } from "./SpaceAgingSettings";
 import { MilestonesPanel } from "./MilestonesPanel";
+import { Grants } from "../access/AccessPage";
 import { PinnedLinks } from "./PinnedLinks";
 
 export function SpacePage() {
   const { slug = "" } = useParams();
   const [params] = useSearchParams();
   const requestedTab = params.get("tab") ?? (params.has("q") ? "tickets" : "overview");
-  const tab = ["overview", "boards", "tickets", "milestones", "links", "settings"].includes(requestedTab) ? requestedTab : "overview";
+  const tab = ["overview", "boards", "tickets", "milestones", "links", "settings"].includes(requestedTab)
+    ? requestedTab
+    : "overview";
   const space = useSpace(slug);
   const isSuperadmin = useIsSuperadmin();
 
@@ -43,6 +46,9 @@ export function SpacePage() {
             <section className="space-settings-page">
               <RenameSpace space={space.data} />
               <SpaceSettings space={space.data} />
+              {isSuperadmin || space.data.rights.includes("grant") ? (
+                <Grants key={space.data.id} spaceId={space.data.id} />
+              ) : null}
               {isSuperadmin ? <SpaceAgingSettings space={space.data} /> : null}
               {isSuperadmin || space.data.rights.includes("configure") ? (
                 <SpaceSchemes spaceId={space.data.id} />

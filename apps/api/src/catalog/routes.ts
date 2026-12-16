@@ -188,8 +188,8 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
   const orgRows = (table: string, members: string, column: string, headColumn: string, subject?: string) =>
     db
       .prepare(
-        `SELECT u.yourspace_subject AS catalogId, g.id AS groupId, g.name AS groupName,
-                h.yourspace_subject AS headCatalogId, h.name AS headName, g.${headColumn} = u.id AS isHead
+        `SELECT u.yourspace_subject AS "catalogId", g.id AS "groupId", g.name AS "groupName",
+                h.yourspace_subject AS "headCatalogId", h.name AS "headName", CASE WHEN g.${headColumn} = u.id THEN 1 ELSE 0 END AS "isHead"
          FROM ${members} m
          JOIN ${table} g ON g.id = m.${column} AND g.is_test = 0
          JOIN users u ON u.id = m.user_id AND u.is_test = 0 AND u.yourspace_subject IS NOT NULL
@@ -205,7 +205,7 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
   function org(subject?: string) {
     const people = db
       .prepare(
-        `SELECT yourspace_subject AS catalogId, wip_limit AS wipLimit FROM users
+        `SELECT yourspace_subject AS "catalogId", wip_limit AS "wipLimit" FROM users
          WHERE is_test = 0 AND yourspace_subject IS NOT NULL ${subject ? "AND yourspace_subject = ?" : ""}
          ORDER BY yourspace_subject`,
       )

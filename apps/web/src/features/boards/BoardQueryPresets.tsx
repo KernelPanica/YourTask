@@ -1,3 +1,4 @@
+import { FilterTemplates } from "../search/FilterTemplates";
 import { useState } from "react";
 import { useGroups, usePeople, useSpaces } from "../../api/hooks";
 import { Button, Select } from "../../components/ui";
@@ -17,11 +18,15 @@ const PRESETS = [
 ] as const;
 type Preset = (typeof PRESETS)[number];
 
+export const spaceBoardFilter = (slug?: string) => (slug ? `space = ${JSON.stringify(slug)}` : "");
+
 /** Prepare an editable board filter. Applying a preset only updates the query field. */
 export function BoardQueryPresets({
   ownerSpaceId,
+  currentQuery,
   onApply,
 }: {
+  currentQuery: string;
   ownerSpaceId?: string | undefined;
   onApply: (query: string) => void;
 }) {
@@ -42,7 +47,7 @@ export function BoardQueryPresets({
     (teams.data?.items ?? []).flatMap((item) => ("pm" in item && item.pm ? [[item.pm.id, item.pm] as const] : [])),
   );
   const manager = managers.get(pmId);
-  const spaceQuery = space ? `space = ${JSON.stringify(space.slug)}` : "";
+  const spaceQuery = spaceBoardFilter(space?.slug);
   const scope = (query: string) => (spaceQuery ? `${spaceQuery} and ${query}` : query);
 
   let query = "";
@@ -86,18 +91,19 @@ export function BoardQueryPresets({
   return (
     <div className="board-query-presets">
       <div className="form-row">
-        <Select
-          label={t("board.presets.label")}
-          onChange={(event) => setPreset(event.target.value as Preset | "")}
-          value={preset}
-        >
-          <option value="">{t("board.presets.placeholder")}</option>
-          {PRESETS.map((item) => (
-            <option key={item} value={item}>
-              {t(`board.presets.${item}`)}
-            </option>
-          ))}
-        </Select>
+        <FilterTemplates
+          query={currentQuery}
+          onApply={onApply}
+          builtin={{
+            value: preset,
+            change: (value) => setPreset(value as Preset | ""),
+            options: PRESETS.map((item) => (
+              <option key={item} value={item}>
+                {t(`board.presets.${item}`)}
+              </option>
+            )),
+          }}
+        />
         {preset && preset !== "mine" && !ownerSpaceId ? (
           <Select
             disabled={spaces.isPending}

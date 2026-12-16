@@ -70,7 +70,7 @@ export function rollupService(db: Database, tree: TreeStore, history: ReturnType
     "SELECT l.to_id AS id FROM ticket_links l JOIN link_types t ON t.id = l.type_id WHERE t.key = 'causes' AND l.from_id = ?",
   );
   const estimateFields = db.prepare(
-    `SELECT f.key, f.scale_id AS scaleId FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
+    `SELECT f.key, f.scale_id AS "scaleId" FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
      WHERE tf.type_id = ? AND f.kind = 'estimate' AND f.scale_id IS NOT NULL ORDER BY tf.position`,
   );
   const inProgressStatus = db.prepare(

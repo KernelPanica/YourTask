@@ -34,7 +34,7 @@ deploy/backup.sh backup /path/to/stopped-data /mnt/yourtask-backups/manual.tar.g
 
 ## Проверка восстановления
 
-На чистой машине установите GnuPG, GNU tar и Python 3. Каталог назначения должен ещё не существовать. Его родитель должен иметь достаточно свободного места для расшифрованного архива и восстановленных файлов.
+На чистой машине установите GnuPG, GNU tar, GNU coreutils с `mv --no-copy` и Node.js 24+. Каталог назначения должен ещё не существовать. Его родитель должен иметь достаточно свободного места для расшифрованного архива и восстановленных файлов.
 
 ```sh
 deploy/backup.sh restore /mnt/yourtask-backups/yourtask-auto-EXAMPLE.tar.gpg /srv/yourtask-recovery /secure/keys/yourtask.key
@@ -60,3 +60,19 @@ deploy/backup.sh restore /mnt/yourtask-backups/yourtask-auto-EXAMPLE.tar.gpg /sr
 ## Прокси
 
 `yourtask.nginx.conf` подключается внутри блока `http` Nginx. Он перенаправляет HTTP на HTTPS и включает HSTS на HTTPS. Перед включением проверьте сертификат и постоянную доступность домена по HTTPS. Если перед Nginx находится балансировщик, настройте доверенные адреса и модуль real IP. Для SSE буферизация отключена.
+
+## Проверка переноса на PostgreSQL
+
+Для тестовой PostgreSQL-БД и локальных вложений есть отдельная процедура. Она использует экспортированный снимок транзакции для `pg_dump` и списка вложений, сверяет размер и SHA-256 каждого файла. При восстановлении создаётся новая БД, сверяется индекс вложений и снимается отметка о работе планировщика. Существующее имя БД приводит к отказу. В PostgreSQL-сборке планировщик использует этот же скрипт снимка. В Compose проверен PostgreSQL 16. Для Redis-сессий при восстановлении с отдельным пустым Redis потребуется повторный вход.
+
+Требуются Node.js 24+, клиентские утилиты PostgreSQL подходящей версии, Bash и GnuPG. Параметры подключения задайте через стандартные переменные libpq и файл пароля с правами 0600. Ниже `ATTACHMENTS` указывает на каталог, содержащий `files/`, а `WORK` — приватный каталог вне данных приложения. Все выходные пути должны быть новыми.
+
+```sh
+export PGDATABASE=yourtask_test
+node tools/database-postgres/snapshot.mjs stage "$ATTACHMENTS" "$WORK/staged"
+bash deploy/backup.sh backup "$WORK/staged" "$WORK/task.tar.gpg" "$KEY_FILE"
+bash deploy/backup.sh restore "$WORK/task.tar.gpg" "$WORK/unpacked" "$KEY_FILE"
+node tools/database-postgres/snapshot.mjs restore "$WORK/unpacked" yourtask_restored_test
+```
+
+Вложения восстановленной БД находятся в `$WORK/unpacked/attachments`. Каталоги staged и unpacked содержат открытые данные. Для автономной проверки на синтетических данных запустите `sh tools/database-postgres/test-backup.sh`. Этот тест создаёт и удаляет собственные контейнер, том и временные файлы.

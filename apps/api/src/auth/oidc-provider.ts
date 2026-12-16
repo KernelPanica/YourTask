@@ -1,6 +1,8 @@
 import { createPublicKey, verify, type JsonWebKeyInput } from "node:crypto";
 import { isLocale } from "@yourtask/contracts";
 import type { YourSpaceConfig } from "../config.js";
+import { withSigningKeyRefresh } from "./sdk-signing-keys.js";
+import { externalSubjectStatus, identityCheckIsFresh, yourSpaceSubjectStatus } from "./sdk-identity-freshness.js";
 import {
   IdentityProviderError,
   type AuthorizationRequest,
@@ -26,6 +28,7 @@ interface Discovery {
   authorization_endpoint: string;
   token_endpoint: string;
   jwks_uri: string;
+  userinfo_endpoint?: string;
 }
 
 type Jwk = JsonWebKeyInput["key"] & { kid?: string; alg?: string; use?: string; kty?: string };
@@ -53,7 +56,10 @@ function safeEndpoint(address: string, issuer: string): boolean {
 function decodePart(part: string | undefined): Record<string, unknown> {
   if (!part) throw new IdentityProviderError("id_token is malformed", true);
   try {
-    return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<string, unknown>;
+    const value: unknown = JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new IdentityProviderError("id_token is malformed", true);
+    return value as Record<string, unknown>;
   } catch {
     throw new IdentityProviderError("id_token is malformed", true);
   }
@@ -103,7 +109,7 @@ export class OidcYourSpace implements IdentityProvider {
     const { jwks_uri } = await this.metadata();
     let response: Response;
     try {
-      response = await this.fetchImpl(jwks_uri, oidcRequest());
+      response = await this.fetchImpl(jwks_uri, { ...oidcRequest(), cache: forceRefresh ? "no-store" : "default" });
     } catch (error) {
       throw new IdentityProviderError(`JWKS request failed: ${String(error)}`, false);
     }
@@ -114,25 +120,38 @@ export class OidcYourSpace implements IdentityProvider {
   }
 
   private async verifySignature(token: string) {
+    if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
+      throw new IdentityProviderError("id_token is malformed", true);
     const [encodedHeader, encodedPayload, encodedSignature] = token.split(".");
     const header = decodePart(encodedHeader);
     if (header.alg !== "RS256" || !encodedSignature) throw new IdentityProviderError("id_token must be RS256", true);
-    const pick = (keys: Jwk[]) =>
-      keys.find(
-        (key) =>
-          key.kty === "RSA" &&
-          (!key.use || key.use === "sig") &&
-          (!key.alg || key.alg === "RS256") &&
-          (header.kid === undefined || key.kid === header.kid),
-      );
-    const jwk = pick(await this.signingKeys(false)) ?? pick(await this.signingKeys(true));
-    if (!jwk) throw new IdentityProviderError("No YourSpace key for this id_token", true);
-    const valid = verify(
-      "RSA-SHA256",
-      Buffer.from(`${encodedHeader}.${encodedPayload}`),
-      createPublicKey({ key: jwk, format: "jwk" }),
-      Buffer.from(encodedSignature, "base64url"),
+    if (header.kid !== undefined && typeof header.kid !== "string")
+      throw new IdentityProviderError("id_token key id is invalid", true);
+    const jwk = await withSigningKeyRefresh(
+      header.kid,
+      (fresh) => this.signingKeys(fresh),
+      (key) =>
+        Boolean(
+          key &&
+            typeof key === "object" &&
+            key.kty === "RSA" &&
+            (!key.use || key.use === "sig") &&
+            (!key.alg || key.alg === "RS256") &&
+            (header.kid === undefined || key.kid === header.kid),
+        ),
     );
+    if (!jwk) throw new IdentityProviderError("No YourSpace key for this id_token", true);
+    let valid = false;
+    try {
+      valid = verify(
+        "RSA-SHA256",
+        Buffer.from(`${encodedHeader}.${encodedPayload}`),
+        createPublicKey({ key: jwk, format: "jwk" }),
+        Buffer.from(encodedSignature, "base64url"),
+      );
+    } catch {
+      /* Invalid key material or signature cannot authenticate a user. */
+    }
     if (!valid) throw new IdentityProviderError("id_token signature is invalid", true);
   }
 
@@ -207,6 +226,57 @@ export class OidcYourSpace implements IdentityProvider {
     return url.toString();
   }
 
+  async checkAvailability(accessToken: string | null, subject?: string): Promise<boolean> {
+    const userinfo = (await this.metadata()).userinfo_endpoint;
+    const issuer = this.config.issuer.replace(/\/+$/, "");
+    const hasUserinfo = userinfo && safeEndpoint(userinfo, this.config.issuer);
+    const response = await this.fetchImpl(hasUserinfo ? userinfo : `${issuer}/.well-known/openid-configuration`, {
+      redirect: "error", signal: AbortSignal.timeout(2500), cache: "no-store",
+      headers: { "cache-control": "no-cache", ...(hasUserinfo && accessToken ? { authorization: `Bearer ${accessToken}` } : {}) },
+    });
+    if (hasUserinfo && (response.status === 401 || response.status === 403)) return accessToken === null;
+    if (!response.ok) throw new IdentityProviderError("The issuer is unavailable", false);
+    if (hasUserinfo && accessToken && subject) {
+      const info = (await response.json()) as Record<string, unknown> | null;
+      if (!info || typeof info.sub !== "string") throw new IdentityProviderError("UserInfo is unavailable", false);
+      return info.sub === subject && info.active !== false && info.yourspace_status !== "left";
+    }
+    return true;
+  }
+
+  async userinfoAdmin(token: string, subject: string) {
+    const startedAt = Date.now();
+    const endpoint = (await this.metadata()).userinfo_endpoint;
+    if (!endpoint || !safeEndpoint(endpoint, this.config.issuer))
+      throw new IdentityProviderError("Issuer has no usable UserInfo endpoint", false);
+    try {
+      const response = await this.fetchImpl(endpoint, {
+        ...oidcRequest(), cache: "no-store", headers: { authorization: `Bearer ${token}`, "cache-control": "no-cache" },
+      });
+      if (response.status === 401 || response.status === 403)
+        throw new IdentityProviderError("Issuer rejected the active credentials", true);
+      if (!response.ok) throw new IdentityProviderError("UserInfo is unavailable", false);
+      const info = (await response.json()) as Record<string, unknown> | null;
+      if (!identityCheckIsFresh(startedAt) || !info || typeof info.sub !== "string")
+        throw new IdentityProviderError("Unusable UserInfo response", false);
+      if (info.sub !== subject || info.active === false || info.yourspace_status === "left")
+        throw new IdentityProviderError("Account is inactive or mismatched", true);
+      return typeof info.admin === "boolean" ? info.admin : undefined;
+    } catch (error) {
+      if (error instanceof IdentityProviderError) throw error;
+      throw new IdentityProviderError("UserInfo is unavailable", false);
+    }
+  }
+
+  externalStatus(subject: string) {
+    const { statusUrl, clientId, clientSecret } = this.config;
+    return statusUrl ? externalSubjectStatus(this.fetchImpl, statusUrl, clientId, clientSecret, subject) : undefined;
+  }
+
+  directoryStatus(subject: string) {
+    return yourSpaceSubjectStatus(this.fetchImpl, this.config.issuer, this.config.clientId, this.config.clientSecret, subject);
+  }
+
   async exchange({ code, codeVerifier, redirectUri, nonce }: CodeExchange): Promise<Identity> {
     const { token_endpoint } = await this.metadata();
     let response: Response;
@@ -238,7 +308,12 @@ export class OidcYourSpace implements IdentityProvider {
     await this.verifySignature(tokens.id_token);
     const claims = decodePart(tokens.id_token.split(".")[1]);
 
-    const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    const audience =
+      typeof claims.aud === "string"
+        ? [claims.aud]
+        : Array.isArray(claims.aud) && claims.aud.every((item) => typeof item === "string")
+          ? claims.aud
+          : [];
     if (claims.iss !== this.config.issuer) throw new IdentityProviderError("id_token issuer mismatch", true);
     if (
       !audience.includes(this.config.clientId) ||

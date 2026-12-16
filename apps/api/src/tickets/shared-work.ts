@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import type { FastifyPluginAsync } from "fastify";
 import type { SharedWorkView, SharedTeam } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
@@ -36,7 +38,7 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
     const unique = [...new Set(ids)];
     const rows = db
       .prepare(
-        `SELECT id, name FROM feature_teams WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(viewer)}`,
+        `SELECT id, name FROM feature_teams WHERE id IN (SELECT value FROM ${jsonEach(db)}(?)) AND ${visibleSql(viewer)}`,
       )
       .all(JSON.stringify(unique)) as SharedTeam[];
     if (rows.length !== unique.length)
@@ -57,7 +59,7 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
       const values = json<Record<string, unknown>>(row.field_values, {});
       const children = db
         .prepare(
-          `SELECT t.id, t.field_values ->> '$.team' AS team, s.name AS statusName FROM ticket_parents p
+          `SELECT t.id, ${jsonExtract(db)}(t.field_values, '$.team') AS team, s.name AS "statusName" FROM ticket_parents p
           JOIN tickets t ON t.id = p.child_id JOIN scheme_statuses s ON s.id = t.status_id
           WHERE p.parent_id = ? AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")}
             AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id) ORDER BY p.position`,
@@ -134,7 +136,7 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
           (
             db
               .prepare(
-                "SELECT t.field_values ->> '$.team' AS team FROM ticket_parents p JOIN tickets t ON t.id=p.child_id WHERE p.parent_id=? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id)",
+                `SELECT ${jsonExtract(db)}(t.field_values, '$.team') AS team FROM ticket_parents p JOIN tickets t ON t.id=p.child_id WHERE p.parent_id=? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id)`,
               )
               .all(row.id) as { team: string | null }[]
           ).map(({ team }) => team),
@@ -168,8 +170,8 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
             | undefined;
           if (blocking)
             db.prepare(
-              "INSERT OR IGNORE INTO ticket_links(id,type_id,from_id,to_id,created_by,created_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?)",
-            ).run(blocking.id, part.id, row.id, viewer.id, Date.now());
+              `INSERT INTO ticket_links(id,type_id,from_id,to_id,created_by,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+            ).run(randomUUID(), blocking.id, part.id, row.id, viewer.id, Date.now());
           if (blocking) {
             history.record(part.id, tickets.actorOf(viewer, "shared task dependency"), [
               { field: "links", from: null, to: { raw: row.key, text: `Блокирует ${row.key}` } },

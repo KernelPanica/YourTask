@@ -1,13 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Space, Ticket } from "@yourtask/contracts";
 import { BulkActions } from "../features/tickets/BulkActions";
 import { MergeTicket } from "../features/tickets/MergeTicket";
 import { CloneTicket } from "../features/tickets/CloneTicket";
 import { I18nProvider } from "../i18n";
-import { allPermissions, mockApi } from "./utils";
+import { allPermissions, meFixture, mockApi } from "./utils";
 
 const ticket = (key: string, version: number, editable = true) =>
   ({
@@ -31,6 +31,7 @@ function mount(child: React.ReactNode) {
 }
 function routes(extra: Parameters<typeof mockApi>[0] = {}) {
   return mockApi({
+    "GET /api/v1/me": () => ({ status: 200, body: meFixture() }),
     "GET /api/v1/spaces": () => ({ status: 200, body: { items: [space] } }),
     "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
@@ -43,6 +44,7 @@ function routes(extra: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket operations", () => {
+  beforeEach(() => sessionStorage.clear());
   test("bulk priority sends one request with every selected ticket version", async () => {
     let body: unknown;
     const clear = vi.fn();
@@ -194,6 +196,7 @@ describe("ticket operations", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clone ticket" }));
     fireEvent.click(screen.getByLabelText("Include descendants"));
     fireEvent.click(screen.getByLabelText("Include links"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create clone" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Create clone" }));
     await waitFor(() => expect(bodies).toHaveLength(1));
     await waitFor(() => expect(screen.getByRole("button", { name: "Create clone" })).toBeEnabled());
@@ -201,5 +204,125 @@ describe("ticket operations", () => {
     await waitFor(() => expect(bodies).toHaveLength(2));
     expect(bodies[0]).toMatchObject({ version: 3, children: true, links: true, requestId: expect.any(String) });
     expect(bodies[1]).toEqual(bodies[0]);
+  });
+  test("clone recovers the original body after a complete remount and source version change", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    routes({
+      "POST /api/v1/tickets/AOS-1/clone": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return bodies.length === 1
+          ? { status: 500, body: { code: "internal_error" } }
+          : { status: 200, body: ticket("AOS-21", 1) };
+      },
+    });
+    const first = mount(<CloneTicket ticket={ticket("AOS-1", 3)} space={space} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clone ticket" }));
+    fireEvent.click(screen.getByLabelText("Include links"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create clone" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Create clone" }));
+    await screen.findByRole("alert");
+    expect(sessionStorage.length).toBe(1);
+    first.unmount();
+    mount(<CloneTicket ticket={ticket("AOS-1", 9)} space={space} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry pending clone" }));
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[1]).toMatchObject({ version: 3, links: true });
+    fireEvent.click(screen.getByRole("button", { name: "Clone ticket" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create clone" }));
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]?.requestId).not.toBe(bodies[1]?.requestId);
+  });
+
+  test("bulk clone recovery survives remount with new ticket versions and selection order", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    let version = 3;
+    routes({
+      "GET /api/v1/tickets/AOS-1": () => ({ status: 200, body: ticket("AOS-1", version) }),
+      "POST /api/v1/tickets/bulk/clone": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return bodies.length === 1
+          ? { status: 500, body: { code: "internal_error" } }
+          : { status: 200, body: { items: [ticket("AOS-21", 1)] } };
+      },
+    });
+    const first = mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "clone" } });
+    fireEvent.click(screen.getByLabelText("Include descendants"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clone selected (2)" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Clone selected (2)" }));
+    await screen.findByRole("alert");
+    first.unmount();
+    version = 10;
+    mount(<BulkActions keys={["AOS-2", "AOS-1"]} onClear={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry pending bulk clone" }));
+    expect(await screen.findByRole("link", { name: "AOS-21" })).toBeInTheDocument();
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test("merge recovery replays the original body without previewing already merged duplicates", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    let committed = false;
+    const calls = routes({
+      "GET /api/v1/tickets/AOS-2": () => ({ status: 200, body: committed ? ticket("AOS-1", 4) : ticket("AOS-2", 7) }),
+      "POST /api/v1/tickets/AOS-1/merge": (init) => {
+        expect(sessionStorage.length).toBe(1);
+        bodies.push(JSON.parse(String(init?.body)));
+        committed = true;
+        if (bodies.length === 1) throw new TypeError("Response lost after commit");
+        return { status: 200, body: ticket("AOS-1", 4) };
+      },
+    });
+    const first = mount(<MergeTicket ticket={ticket("AOS-1", 3)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Merge duplicates" }));
+    fireEvent.change(screen.getByLabelText("Duplicate keys (comma or newline separated)"), {
+      target: { value: "AOS-2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review duplicates" }));
+    const apply = await screen.findByRole("button", { name: "Merge 1 into AOS-1" });
+    await waitFor(() => expect(apply).toBeEnabled());
+    fireEvent.click(apply);
+    await screen.findByRole("alert");
+    first.unmount();
+    const previewCount = calls.filter((call) => call.path === "/api/v1/tickets/AOS-2").length;
+    mount(<MergeTicket ticket={ticket("AOS-1", 4)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry pending merge" }));
+    expect(await screen.findByText("Duplicates merged into AOS-1.")).toBeInTheDocument();
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(calls.filter((call) => call.path === "/api/v1/tickets/AOS-2")).toHaveLength(previewCount);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test("pending requests are isolated by actor and changed options allocate a new id", async () => {
+    let actor = "u1";
+    const bodies: Record<string, unknown>[] = [];
+    routes({
+      "GET /api/v1/me": () => ({ status: 200, body: { ...meFixture(), user: { ...meFixture().user, id: actor } } }),
+      "POST /api/v1/tickets/AOS-1/clone": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return { status: 500, body: { code: "internal_error" } };
+      },
+    });
+    const first = mount(<CloneTicket ticket={ticket("AOS-1", 3)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clone ticket" }));
+    const create = screen.getByRole("button", { name: "Create clone" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByLabelText("Include links"));
+    fireEvent.click(create);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]?.requestId).not.toBe(bodies[0]?.requestId);
+    first.unmount();
+    actor = "u2";
+    mount(<CloneTicket ticket={ticket("AOS-1", 3)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clone ticket" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create clone" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Retry pending clone" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create clone" }));
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]?.requestId).not.toBe(bodies[1]?.requestId);
+    expect(sessionStorage.length).toBe(2);
   });
 });

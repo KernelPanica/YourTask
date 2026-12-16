@@ -16,7 +16,7 @@ describe("YourSpace catalog HTTP client", () => {
       const url = String(input);
       calls.push({ url, auth: new Headers(init?.headers).get("authorization") });
       if (url.endsWith("/api/directory/people?includeInactive=1")) return Response.json({ items: [{ id: "a" }] });
-      if (url.endsWith("/api/directory/people/a")) return Response.json({ id: "a", phone: "+… 42" });
+      if (url.endsWith("/api/directory/people/a")) return Response.json({ id: "a", phone: "…" });
       if (url.endsWith("/api/directory/people/missing")) return new Response("{}", { status: 404 });
       if (url.includes("/api/directory/events?after=5")) return Response.json({ items: [], next: 5 });
       return new Response("{}", { status: 500 });
@@ -24,7 +24,7 @@ describe("YourSpace catalog HTTP client", () => {
     const catalog = new YourSpaceCatalog(config, fetchImpl);
 
     expect(await catalog.list()).toEqual([{ id: "a" }]);
-    expect(await catalog.profile("a")).toMatchObject({ phone: "+… 42" });
+    expect(await catalog.profile("a")).toMatchObject({ phone: "…" });
     expect(await catalog.profile("missing")).toBeNull();
     expect(await catalog.events(5)).toEqual({ items: [], next: 5 });
     await expect(catalog.profile("boom")).rejects.toBeInstanceOf(CatalogError);
@@ -42,8 +42,10 @@ describe("YourSpace catalog HTTP client", () => {
   });
 
   test("masks match YourSpace and are idempotent", () => {
-    expect(maskValue("phone", "+7 900 000-11-22")).toBe("+… 22");
-    expect(maskValue("phone", "+… 22")).toBe("+… 22");
+    expect(maskValue("phone", "+7 900 000-11-22")).toBe("…");
+    expect(maskValue("phone", "+… 22")).toBe("…");
+    expect(maskValue("phone", "…")).toBe("…");
+    expect(maskValue("phone", "")).toBeNull();
     expect(maskValue("extraEmail", "secret@example.com")).toBe("s…@example.com");
     expect(maskValue("extraEmail", "s…@example.com")).toBe("s…@example.com");
     expect(maskValue("birthDate", "1990-01-02")).toBe("…");

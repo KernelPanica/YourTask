@@ -1,3 +1,4 @@
+import { jsonEach, least } from "../db/product-sql.js";
 import type { Database } from "../db/index.js";
 import { placeholders } from "../ticket-types/common.js";
 
@@ -10,10 +11,9 @@ export function treeStore(db: Database) {
   const store = {
     /** Новый тикет — сам себе предок на глубине 0. */
     addNode(id: string) {
-      db.prepare("INSERT OR IGNORE INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)").run(
-        id,
-        id,
-      );
+      db.prepare(
+        `INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0) ON CONFLICT DO NOTHING`,
+      ).run(id, id);
     },
 
     parents(id: string): string[] {
@@ -130,13 +130,13 @@ export function treeStore(db: Database) {
           }
         ).p ?? 0) + 1;
       db.prepare(
-        "INSERT OR IGNORE INTO ticket_parents (parent_id, child_id, position, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+        `INSERT INTO ticket_parents (parent_id, child_id, position, created_by, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
       ).run(parentId, childId, at, userId, Date.now());
       db.prepare(
         `INSERT INTO ticket_closure (ancestor_id, descendant_id, depth)
          SELECT a.ancestor_id, d.descendant_id, a.depth + d.depth + 1
          FROM ticket_closure a, ticket_closure d WHERE a.descendant_id = ? AND d.ancestor_id = ?
-         ON CONFLICT (ancestor_id, descendant_id) DO UPDATE SET depth = min(depth, excluded.depth)`,
+         ON CONFLICT (ancestor_id, descendant_id) DO UPDATE SET depth = ${least(db)}(ticket_closure.depth, excluded.depth)`,
       ).run(parentId, childId);
     },
 
@@ -156,14 +156,14 @@ export function treeStore(db: Database) {
       const subtree = store.subtree(rootIds);
       const inside = JSON.stringify(subtree);
       db.prepare(
-        `DELETE FROM ticket_closure WHERE descendant_id IN (SELECT value FROM json_each(?))
-           AND ancestor_id NOT IN (SELECT value FROM json_each(?))`,
+        `DELETE FROM ticket_closure WHERE descendant_id IN (SELECT value FROM ${jsonEach(db)}(?))
+           AND ancestor_id NOT IN (SELECT value FROM ${jsonEach(db)}(?))`,
       ).run(inside, inside);
       const parentsOf = db.prepare("SELECT parent_id AS id FROM ticket_parents WHERE child_id = ?");
       const copy = db.prepare(
         `INSERT INTO ticket_closure (ancestor_id, descendant_id, depth)
          SELECT a.ancestor_id, ?, a.depth + 1 FROM ticket_closure a WHERE a.descendant_id = ?
-         ON CONFLICT (ancestor_id, descendant_id) DO UPDATE SET depth = min(depth, excluded.depth)`,
+         ON CONFLICT (ancestor_id, descendant_id) DO UPDATE SET depth = ${least(db)}(ticket_closure.depth, excluded.depth)`,
       );
       // Сверху вниз: к моменту узла его родители внутри ветки уже знают своих внешних предков.
       for (const id of store.topo(subtree)) {

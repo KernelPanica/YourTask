@@ -8,7 +8,7 @@ import { listYourDashPeople } from "./yourdash-people.js";
 function superadminProfileOrg(db: Database, subject: string) {
   const person = db
     .prepare(
-      `SELECT id, wip_limit AS wipLimit FROM users WHERE yourspace_subject = ?
+      `SELECT id, wip_limit AS "wipLimit" FROM users WHERE yourspace_subject = ?
      AND trim(yourspace_subject) <> '' AND is_test = 0 AND deactivated_at IS NULL`,
     )
     .get(subject) as { id: string; wipLimit: number | null } | undefined;
@@ -23,7 +23,7 @@ function superadminProfileOrg(db: Database, subject: string) {
       .prepare(
         `SELECT g.id, g.name FROM ${table} g WHERE g.is_test = 0 AND
      (g.${head} = ? OR EXISTS (SELECT 1 FROM ${members} m WHERE m.${column} = g.id AND m.user_id = ?))
-     ORDER BY g.name COLLATE NOCASE, g.id`,
+     ORDER BY lower(g.name), g.id`,
       )
       .all(person.id, person.id) as { id: string; name: string }[];
   return {

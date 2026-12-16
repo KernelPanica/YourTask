@@ -1,11 +1,14 @@
-import { avatarInitials } from '@yourworkspace/core';
-import { BookOpen, CaretDown, SignOut, User as UserIcon } from "@phosphor-icons/react";
-import { useEffect, useId, useRef, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { BookOpen } from "@phosphor-icons/react";
+import { avatarInitials } from "@yourworkspace/core";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { User } from "@yourtask/contracts";
 import { useLogout } from "../api/hooks";
 import { useI18n } from "../i18n";
 import { useErrorText } from "../features/directory/shared";
+import { bindShellMenu, renderAvatar, renderProfileMenu } from "../sdk/shell-ui.js";
+import "../sdk/shell-ui.css";
 import "./account-menu.css";
 
 export function AccountMenu({ user, onOpen }: { user: User; onOpen(): void }) {
@@ -14,96 +17,68 @@ export function AccountMenu({ user, onOpen }: { user: User; onOpen(): void }) {
   const navigate = useNavigate();
   const logout = useLogout();
   const errorText = useErrorText();
-  const panelId = useId();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const initials = avatarInitials(user.name, 'words-codepoints', '');
-
-  useEffect(() => setOpen(false), [location.key]);
+  const id = useId();
+  const host = useRef<HTMLDivElement>(null);
+  const [guideHost, setGuideHost] = useState<Element | null>(null);
+  const [errorHost, setErrorHost] = useState<Element | null>(null);
+  const markup = useMemo(() => renderProfileMenu({
+    id,
+    label: t("shell.account", { name: user.name }),
+    menuLabel: t("shell.accountMenu"),
+    name: user.name,
+    ...(user.email ? { subtitle: user.email } : {}),
+    avatarHtml: renderAvatar({ name: user.name, initials: avatarInitials(user.name, "words-codepoints", "") }),
+    items: [
+      { label: t("shell.profile"), href: `/people/${user.id}`, icon: "profile" },
+      { label: t("shell.guide"), href: "/help" },
+      { label: t("shell.signOut"), action: "logout", icon: "logout" },
+    ],
+    extraHtml: '<div data-task-account-error></div>',
+  }), [id, t, user.id, user.name, user.email]);
 
   useEffect(() => {
-    if (!open) return;
-    const dismissOutside = (event: Event) => {
-      if (event.target instanceof Node && !menu.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("focusin", dismissOutside);
-    return () => {
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("focusin", dismissOutside);
-    };
-  }, [open]);
+    const details = host.current?.querySelector<HTMLDetailsElement>("details");
+    setGuideHost(host.current?.querySelector('.shell-profile-item[href="/help"]') ?? null);
+    setErrorHost(host.current?.querySelector("[data-task-account-error]") ?? null);
+    if (!details) return;
+    const opened = () => { if (details.open) onOpen(); };
+    details.addEventListener("toggle", opened);
+    const unbind = bindShellMenu(details, { hover: true });
+    return () => { unbind(); details.removeEventListener("toggle", opened); };
+  }, [markup, onOpen]);
 
-  return (
-    <div
-      className="task-account"
-      ref={menu}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        trigger.current?.focus();
-      }}
-    >
-      <button
-        aria-controls={panelId}
-        aria-expanded={open}
-        aria-label={t("shell.account", { name: user.name })}
-        className="task-account__trigger"
-        ref={trigger}
-        onClick={() => {
-          if (!open) onOpen();
-          setOpen(!open);
-        }}
-        type="button"
-      >
-        <span aria-hidden="true" className="task-account__avatar">
-          {initials || <UserIcon size={16} />}
-        </span>
-        <span className="task-account__name">{user.name}</span>
-        <CaretDown aria-hidden="true" size={14} />
-      </button>
-      <div aria-label={t("shell.accountMenu")} className="task-account__panel" hidden={!open} id={panelId} role="group">
-        <div className="task-account__identity">
-          <strong>{user.name}</strong>
-          {user.email ? <span>{user.email}</span> : null}
-        </div>
-        <NavLink
-          to={`/people/${user.id}`}
-          onClick={() => {
-            setOpen(false);
-            trigger.current?.focus();
-          }}
-        >
-          <UserIcon aria-hidden="true" size={18} />
-          {t("shell.profile")}
-        </NavLink>
-        <NavLink
-          to="/help"
-          onClick={() => {
-            setOpen(false);
-            trigger.current?.focus();
-          }}
-        >
-          <BookOpen aria-hidden="true" size={18} />
-          {t("shell.guide")}
-        </NavLink>
-        <button
-          aria-disabled={logout.isPending}
-          onClick={() => {
-            if (!logout.isPending) {
-              logout.mutate(undefined, { onSuccess: () => navigate("/login", { replace: true }) });
-            }
-          }}
-          type="button"
-        >
-          <SignOut aria-hidden="true" size={18} />
-          {t("shell.signOut")}
-        </button>
-        {logout.isError ? <p role="alert">{errorText(logout.error)}</p> : null}
-      </div>
-    </div>
-  );
+  useEffect(() => {
+    const details = host.current?.querySelector<HTMLDetailsElement>("details");
+    if (details) details.open = false;
+    for (const link of host.current?.querySelectorAll<HTMLAnchorElement>(".shell-profile-item[href]") ?? []) {
+      if (link.getAttribute("href") === location.pathname) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }, [location.key, location.pathname, markup]);
+
+  useEffect(() => {
+    const button = host.current?.querySelector<HTMLButtonElement>('[data-shell-action="logout"]');
+    if (button) {
+      button.disabled = logout.isPending;
+      button.setAttribute("aria-disabled", String(logout.isPending));
+    }
+  }, [logout.isPending, markup]);
+
+  return <div className="task-account" ref={host} onClick={(event) => {
+    const target = event.target as Element;
+    if (target.closest('[data-shell-action="logout"]')) {
+      if (!logout.isPending) logout.mutate(undefined, { onSuccess: () => navigate("/login", { replace: true }) });
+      return;
+    }
+    const link = target.closest<HTMLAnchorElement>("a[href]");
+    if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const details = host.current?.querySelector<HTMLDetailsElement>("details");
+    if (details) { details.open = false; details.querySelector<HTMLElement>("summary")?.focus(); }
+    navigate(link.getAttribute("href")!);
+  }}>
+    <div dangerouslySetInnerHTML={{ __html: markup }} />
+    {guideHost ? createPortal(<BookOpen aria-hidden="true" size={18} style={{ order: -1 }} />, guideHost) : null}
+    {errorHost && logout.isError ? createPortal(<p role="alert">{errorText(logout.error)}</p>, errorHost) : null}
+  </div>;
 }

@@ -51,6 +51,7 @@ export interface ProblemFieldError {
 }
 
 export const ERROR_CODES = [
+  "maintenance",
   "bad_request",
   "validation_failed",
   "unauthenticated",
@@ -176,7 +177,7 @@ export type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number];
 
 /**
  * Данные профиля из общего каталога YourSpace (R-2.2). В YourTask только показываются.
- * Чувствительные поля приходят и хранятся только маской: телефон «+… 42», остальное «…» (R-2.2, R-3.2).
+ * Чувствительные поля приходят и хранятся только маской: телефон «…», дополнительная почта «a…@domain», остальные чувствительные поля «…» (R-2.2, R-3.2).
  */
 export interface CatalogProfile {
   username: string;
@@ -339,3 +340,4 @@ export * from "./rework.js";
 
 export * from "./shared-work.js";
 export * from "./yourdash.js";
+export * from "./login-return.js";

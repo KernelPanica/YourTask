@@ -1,3 +1,4 @@
+import { navigationUrl } from "./navigation-url.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { accessService } from "./access/service.js";
@@ -40,25 +41,9 @@ const invalidUrl = () =>
 
 /** Links are navigated by the browser; they are never fetched or previewed by the API. */
 function safeUrl(value: string) {
-  const text = value.trim();
-  // Browsers normalize backslashes and strip some control characters before deciding the origin.
-  if (!text || /[\\\u0000-\u0020\u007f]/.test(text)) throw invalidUrl();
-  try {
-    if (text.startsWith("/")) {
-      if (text.startsWith("//")) throw invalidUrl();
-      const parsed = new URL(text, "https://yourtask.internal");
-      if (parsed.origin !== "https://yourtask.internal") throw invalidUrl();
-      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    }
-    if (!/^https?:\/\//i.test(text)) throw invalidUrl();
-    const parsed = new URL(text);
-    if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) {
-      throw invalidUrl();
-    }
-    return parsed.href;
-  } catch {
-    throw invalidUrl();
-  }
+  const target = navigationUrl(value, true);
+  if (!target) throw invalidUrl();
+  return target;
 }
 
 const toLink = ({ id, title, url, position }: PinnedLink): PinnedLink => ({ id, title, url, position });

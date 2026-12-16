@@ -15,6 +15,7 @@ import { uploadFile, UploadRefusedError } from "../../api/upload";
 import { Button, Card } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
+import { EmptyTicketSection } from "./TicketDetailControls";
 
 /** «12,4 МБ» — размер по-человечески. */
 export function formatSize(bytes: number, locale: string) {
@@ -180,116 +181,121 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
     : "";
 
   return (
-    <Card className="ticket-section">
-      <section
-        aria-label={t("attachments.title")}
-        className={`attachments ${over ? "attachments--over" : ""}`}
-        onDragLeave={() => setOver(false)}
-        onDragOver={(event) => {
-          if (!canUpload) return;
-          event.preventDefault();
-          setOver(true);
-        }}
-        onDrop={onDrop}
-      >
-        <div className="ticket-section__head">
-          <h2>{t("attachments.title")}</h2>
-          {canUpload ? (
-            <>
-              <Button onClick={() => input.current?.click()} variant="secondary">
-                <Paperclip aria-hidden="true" size={16} /> {t("attachments.attach")}
-              </Button>
-              <input
-                aria-label={t("attachments.attach")}
-                className="visually-hidden"
-                multiple
-                onChange={(event) => {
-                  void add([...(event.target.files ?? [])]);
-                  event.target.value = "";
-                }}
-                ref={input}
-                type="file"
-              />
-            </>
-          ) : null}
-        </div>
-        {canUpload ? <p className="ui-field__hint">{hint}</p> : null}
-        <Notice
-          error={remove.isError ? errorText(remove.error) : update.isError ? errorText(update.error) : null}
-          onDismiss={() => {
-            remove.reset();
-            update.reset();
+    <EmptyTicketSection
+      empty={!items.length && !uploads.length && !attachments.isPending && !attachments.isError}
+      label={t("attachments.title")}
+    >
+      <Card className="ticket-section">
+        <section
+          aria-label={t("attachments.title")}
+          className={`attachments ${over ? "attachments--over" : ""}`}
+          onDragLeave={() => setOver(false)}
+          onDragOver={(event) => {
+            if (!canUpload) return;
+            event.preventDefault();
+            setOver(true);
           }}
-        />
-        {uploads.map((upload) => (
-          <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
-        ))}
-        {items.length ? (
-          <ul className="attachment-grid">
-            {items.map((item) => (
-              <li className="attachment" key={item.id}>
-                {item.group === "image" ? (
-                  <a href={item.url} rel="noopener" target="_blank">
-                    <img alt={item.name} className="attachment__preview" loading="lazy" src={item.url} />
-                  </a>
-                ) : item.group === "video" ? (
-                  <video
-                    aria-label={item.name}
-                    className="attachment__preview"
-                    controls
-                    preload="metadata"
-                    src={item.url}
-                  />
-                ) : (
-                  <span className="attachment__doc">
-                    <FileText aria-hidden="true" size={32} />
+          onDrop={onDrop}
+        >
+          <div className="ticket-section__head">
+            <h2>{t("attachments.title")}</h2>
+            {canUpload ? (
+              <>
+                <Button onClick={() => input.current?.click()} variant="secondary">
+                  <Paperclip aria-hidden="true" size={16} /> {t("attachments.attach")}
+                </Button>
+                <input
+                  aria-label={t("attachments.attach")}
+                  className="visually-hidden"
+                  multiple
+                  onChange={(event) => {
+                    void add([...(event.target.files ?? [])]);
+                    event.target.value = "";
+                  }}
+                  ref={input}
+                  type="file"
+                />
+              </>
+            ) : null}
+          </div>
+          {canUpload ? <p className="ui-field__hint">{hint}</p> : null}
+          <Notice
+            error={remove.isError ? errorText(remove.error) : update.isError ? errorText(update.error) : null}
+            onDismiss={() => {
+              remove.reset();
+              update.reset();
+            }}
+          />
+          {uploads.map((upload) => (
+            <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
+          ))}
+          {items.length ? (
+            <ul className="attachment-grid">
+              {items.map((item) => (
+                <li className="attachment" key={item.id}>
+                  {item.group === "image" ? (
+                    <a href={item.url} rel="noopener" target="_blank">
+                      <img alt={item.name} className="attachment__preview" loading="lazy" src={item.url} />
+                    </a>
+                  ) : item.group === "video" ? (
+                    <video
+                      aria-label={item.name}
+                      className="attachment__preview"
+                      controls
+                      preload="metadata"
+                      src={item.url}
+                    />
+                  ) : (
+                    <span className="attachment__doc">
+                      <FileText aria-hidden="true" size={32} />
+                    </span>
+                  )}
+                  <span className="attachment__name">{item.name}</span>
+                  <span className="ui-field__hint">
+                    {formatSize(item.size, locale)} · {item.uploadedBy?.name ?? "—"}
                   </span>
-                )}
-                <span className="attachment__name">{item.name}</span>
-                <span className="ui-field__hint">
-                  {formatSize(item.size, locale)} · {item.uploadedBy?.name ?? "—"}
-                </span>
-                <span className="attachment__actions">
-                  <a
-                    aria-label={t("attachments.download", { name: item.name })}
-                    className="ui-icon-button"
-                    href={`${item.url}?download=1`}
-                  >
-                    <DownloadSimple aria-hidden="true" size={16} />
-                  </a>
-                  {ticket.permissions.edit ? (
-                    <Button
-                      aria-label={t("attachments.toDescription", { name: item.name })}
-                      loading={Boolean(update.isPending && update.variables?.description?.includes(item.url))}
-                      onClick={() =>
-                        update.mutate({
-                          version: ticket.version,
-                          description: `${ticket.description.trimEnd()}\n\n${attachmentMarkdown(item)}\n`.trimStart(),
-                        })
-                      }
-                      variant="ghost"
+                  <span className="attachment__actions">
+                    <a
+                      aria-label={t("attachments.download", { name: item.name })}
+                      className="ui-icon-button"
+                      href={`${item.url}?download=1`}
                     >
-                      <TextAlignLeft aria-hidden="true" size={16} />
-                    </Button>
-                  ) : null}
-                  {item.canDelete ? (
-                    <Button
-                      aria-label={t("attachments.delete", { name: item.name })}
-                      loading={remove.isPending && remove.variables === item.id}
-                      onClick={() => remove.mutate(item.id)}
-                      variant="ghost"
-                    >
-                      <Trash aria-hidden="true" size={16} />
-                    </Button>
-                  ) : null}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : attachments.isPending ? null : (
-          <p className="ui-field__hint">{canUpload ? t("attachments.emptyDrop") : t("attachments.empty")}</p>
-        )}
-      </section>
-    </Card>
+                      <DownloadSimple aria-hidden="true" size={16} />
+                    </a>
+                    {ticket.permissions.edit ? (
+                      <Button
+                        aria-label={t("attachments.toDescription", { name: item.name })}
+                        loading={Boolean(update.isPending && update.variables?.description?.includes(item.url))}
+                        onClick={() =>
+                          update.mutate({
+                            version: ticket.version,
+                            description: `${ticket.description.trimEnd()}\n\n${attachmentMarkdown(item)}\n`.trimStart(),
+                          })
+                        }
+                        variant="ghost"
+                      >
+                        <TextAlignLeft aria-hidden="true" size={16} />
+                      </Button>
+                    ) : null}
+                    {item.canDelete ? (
+                      <Button
+                        aria-label={t("attachments.delete", { name: item.name })}
+                        loading={remove.isPending && remove.variables === item.id}
+                        onClick={() => remove.mutate(item.id)}
+                        variant="ghost"
+                      >
+                        <Trash aria-hidden="true" size={16} />
+                      </Button>
+                    ) : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : attachments.isPending ? null : (
+            <p className="ui-field__hint">{canUpload ? t("attachments.emptyDrop") : t("attachments.empty")}</p>
+          )}
+        </section>
+      </Card>
+    </EmptyTicketSection>
   );
 }

@@ -172,6 +172,20 @@ For source Compose builds, set `YOURTASK_PALETTE` and `YOURTASK_COLOR_MODE` in t
 
 ## Optional on-demand updater
 
+From the running installation directory, run the included setup helper once. Supply the release repository, the independently verified OpenPGP fingerprint and public key file, and the trusted updater image. The updater image may be loaded locally or supplied by registry digest.
+
+```sh
+./setup-updater.sh https://github.com/KernelPanica/YourTask.git "$RELEASE_FINGERPRINT" ./release.asc "$UPDATER_IMAGE"
+docker compose run --rm updater check
+docker compose run --rm updater update
+```
+
+Setup reads the deployed image profile and Compose project. It writes the signing configuration and adds a managed section to the installation’s existing `.env`. Run Compose from this directory so it loads the recorded file list, including `updater-image.json`. The update command displays the cumulative changes, requests confirmation, then recreates the active product services. Keep the installation configuration and data when replacing a kit.
+
+Release kits built from image tags `vMAJOR.MINOR.PATCH` receive an OCI version label automatically. For a direct Docker build, pass `--build-arg PRODUCT_VERSION=vMAJOR.MINOR.PATCH`; the signed manifest version must match. Older date-tagged installation kits keep their original behavior and need a reviewed transition to a versioned image before using the updater.
+
+### Manual configuration for existing deployments
+
 The `updater` Compose profile is off by default. A trusted host administrator may opt in after configuring the shared YourWorkspace updater, its signed release repository and trusted signing keyring. It mounts the Docker socket and the complete installation directory: this grants host-level Docker control and access to installation secrets. Never expose it to untrusted users or run it as a background service. Back up the installation before updating.
 
 The updater supports the image-only installation in this directory, targeting yourtask. It requires a matching `io.ecosystem.build-profile` label on both installed and target images and rejects unsupported profiles, settings or migrations. Existing unlabelled images require a separately reviewed manual migration to a labelled release first. Follow the shared SDK updater instructions to create `updater.json` with absolute host paths and a private, pre-provisioned GPG trust directory. Set `compose_files` to the absolute path of `compose.yaml` followed by an absolute path for `compose.override.yaml`; set `project_directory` to the absolute installation directory, and `override_file` to that same override path. Include every target service listed above. Do not copy example configuration over existing secrets or settings.
@@ -211,3 +225,15 @@ docker compose -f compose.yaml -f compose.override.yaml ps
 The trust directory must already contain the independently verified release-signing public keys; replace `OWNER` and `VERSION` with the reviewed updater image values. To select a specific signed product release instead of the latest version, append its release tag after `update`. Keep `updater.json` and the override in the installation directory and retain them across kit updates. Do not enable the `updater` profile in `COMPOSE_PROFILES`. The updater only handles the listed services, not unrelated optional profiles.
 
 After setup, `docker compose run --rm updater update` also works from this directory: Compose automatically loads `compose.override.yaml`.
+
+## Integrated identity installation
+
+A maintainer can select the integrated identity bundle when assembling a new install kit: set the product's `YOURTASK_AUTH_MODE`, `YOURDASH_AUTH_MODE`, or `YOURWIKI_AUTH_MODE` to `integrated` and set `INTEGRATED_AUTH_KIT` to a built shared integrated-auth release. The default `external` kit contains no identity image or local identity service. The integrated bundle includes a separate identity database and invitation service for this installation.
+
+Install Docker and Docker Compose on the target. Load the product image, copy the example environment files and configure product-specific settings and HTTPS first. Point a trusted HTTPS reverse proxy for the identity origin to its chosen loopback port; that origin must resolve from browsers and the product container. From the kit directory, run:
+
+```sh
+./install-integrated.sh --issuer https://identity.example.org --public-url https://product.example.org --admin-login owner --port 3211
+```
+
+The one-shot installer uses the Docker socket only while it runs; Node.js is bundled in its image. A host Node.js 24+ installation may alternatively run `node install-integrated.mjs` with the same arguments. The helper creates and starts the isolated provider, configures its exact OIDC callback, and explicitly binds the generated administrator subject to the product. It writes the initial password to `identity/secrets/bootstrap-password`; protect and back up the identity volumes, keys and installation directory. Complete MFA enrollment before using administrative access. The helper is for a new installation; preserve existing identity data on upgrades. The product continues to use its existing OIDC validation and local authorization.

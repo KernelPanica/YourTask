@@ -1,3 +1,4 @@
+import './sdk/session-heartbeat.css';
 import "@fontsource-variable/ibm-plex-sans";
 import "@yourworkspace/tokens/styles.css";
 import "@yourworkspace/ui/styles.css";
@@ -12,6 +13,7 @@ import "./styles/tokens.css";
 import "./styles/global.css";
 import "./styles/motion.css";
 import "./styles/scrollbars.css";
+import "./styles/workspace-layout.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element not found");

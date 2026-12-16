@@ -71,7 +71,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         .prepare(
           `SELECT s.id, s.slug, s.name, s.enforce_subordination, s.aging_days, s.waiting_aging_days, s.created_at FROM spaces s
            WHERE ${visibleSql(viewer, "s.is_test")} AND ${where}
-           ORDER BY s.name COLLATE NOCASE`,
+           ORDER BY lower(s.name)`,
         )
         .all(...params) as SpaceRow[]
     )

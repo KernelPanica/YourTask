@@ -73,6 +73,15 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
     expect(user.jar.get("yourtask_session")).toBeUndefined();
   });
 
+  test("failed administrator step-up retains the complete local destination", async () => {
+    app = await createTestApp();
+    const returnTo = "/spaces/team?view=board#ticket-7";
+    const { response, user } = await signIn(app, { login: "admin-no2fa", returnTo });
+    const back = await user.request("GET", `/api/v1/auth/callback?${new URLSearchParams(hiddenFields(response.body))}`);
+    expect(location(back)).toBe(`/login?${new URLSearchParams({ error: "mfa_required", returnTo })}`);
+    expect(user.jar.get("yourtask_session")).toBeUndefined();
+  });
+
   test("callback rejects a forged state, a missing login cookie and a replayed code", async () => {
     app = await createTestApp();
     const anonymous = client(app);
@@ -97,10 +106,68 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
 
   test("returnTo cannot redirect outside the application", async () => {
     app = await createTestApp();
-    for (const returnTo of ["//evil.test", "/api/v1/me", "https://evil.test"]) {
+    for (const returnTo of [
+      "//evil.test",
+      "/api/v1/me",
+      "https://evil.test",
+      "/tickets/../api/v1/me",
+      "/tickets/%2e%2e/api/v1/me",
+      "/%61pi/v1/me",
+      "/dev/yourspace",
+      "/login",
+      "/unknown-screen",
+      "/tickets/%ZZ",
+      "/tickets/AOS-1\r\nX-Test:yes",
+    ]) {
       const { response } = await signIn(app, { returnTo });
       expect(location(response), returnTo).toBe("/");
     }
+  });
+
+  test.each(["yourspace", "external"] as const)(
+    "%s sign-in preserves an allowed screen, filters and anchor",
+    async (authProvider) => {
+      app = await createTestApp({ authProvider });
+      const returnTo =
+        "/search?q=" + encodeURIComponent('title ~ "' + "long-filter-".repeat(55) + '"') + "&space=production#result-7";
+      const { response, user } = await signIn(app, { login: "anna", returnTo });
+      expect(response.statusCode).toBe(302);
+      expect(location(response)).toBe(returnTo);
+      expect((await me(user)).statusCode).toBe(200);
+    },
+  );
+
+  test("callback revalidates a stored return destination before redirecting", async () => {
+    app = await createTestApp();
+    const user = client(app);
+    let response = await user.request("GET", "/api/v1/auth/login?returnTo=%2Ftickets%2FAOS-1");
+    response = await user.request("GET", location(response));
+    response = await user.form("/dev/yourspace/authorize", {
+      ...hiddenFields(response.body),
+      login: "anna",
+      password: TEST_PASSWORD,
+    });
+    app.db.prepare("UPDATE auth_flows SET return_to = '//evil.test'").run();
+    const callback = await user.request("GET", location(response));
+    expect(location(callback)).toBe("/");
+    expect((await me(user)).statusCode).toBe(200);
+  });
+
+  test("an expired bound flow retains its safe screen for the next sign-in attempt", async () => {
+    app = await createTestApp();
+    const user = client(app);
+    const returnTo = "/boards/team?q=priority%20%3D%20Urgent#ticket-7";
+    let response = await user.request("GET", "/api/v1/auth/login?" + new URLSearchParams({ returnTo }));
+    response = await user.request("GET", location(response));
+    response = await user.form("/dev/yourspace/authorize", {
+      ...hiddenFields(response.body),
+      login: "anna",
+      password: TEST_PASSWORD,
+    });
+    app.db.prepare("UPDATE auth_flows SET expires_at = 1").run();
+    const callback = await user.request("GET", location(response));
+    expect(location(callback)).toBe("/login?" + new URLSearchParams({ error: "login_expired", returnTo }));
+    expect((await me(user)).statusCode).toBe(401);
   });
 
   test("profile language is stored", async () => {

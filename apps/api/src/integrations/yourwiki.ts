@@ -133,7 +133,7 @@ export class DevYourWiki implements YourWiki {
   ) {
     const now = Date.now();
     const insert = db.prepare(
-      "INSERT OR IGNORE INTO dev_yourwiki_documents (id, title, state, open_to_all, original_url, updated_at) VALUES (?, ?, 'active', ?, ?, ?)",
+      `INSERT INTO dev_yourwiki_documents (id, title, state, open_to_all, original_url, updated_at) VALUES (?, ?, 'active', ?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     insert.run(
       "gdd-combat",
@@ -145,7 +145,7 @@ export class DevYourWiki implements YourWiki {
     insert.run("tech-camera", "ТехГДД: камера", 0, null, now);
     insert.run("team-mechanics", "Механика работы фичекоманд", 1, null, now);
     const grant = db.prepare(
-      "INSERT OR IGNORE INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, ?)",
+      `INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     grant.run("gdd-combat", "ys-test-admin", 1);
     grant.run("gdd-combat", "ys-test-anna", 1);
@@ -290,7 +290,7 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
       "UPDATE dev_yourwiki_documents SET title = coalesce(nullif(trim(?), ''), title), state = ?, open_to_all = ?, updated_at = ? WHERE id = ?",
     ).run(body.title ?? "", state, body.open ? 1 : 0, Date.now(), id);
     if (body.grant?.trim()) {
-      db.prepare("INSERT OR IGNORE INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0)").run(
+      db.prepare(`INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0) ON CONFLICT DO NOTHING`).run(
         id,
         body.grant.trim(),
       );

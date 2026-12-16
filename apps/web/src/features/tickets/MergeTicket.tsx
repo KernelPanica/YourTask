@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { Ticket } from "@yourtask/contracts";
@@ -7,6 +7,8 @@ import { ticketKeys, useSpaces } from "../../api/hooks";
 import { Button } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
+
+import { usePendingRequest } from "./pendingRequest";
 
 const mergeable = (ticket: Ticket) =>
   Boolean(
@@ -28,7 +30,9 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
   const [input, setInput] = useState("");
   const [validation, setValidation] = useState<string | null>(null);
   const [done, setDone] = useState(false);
-  const retry = useRef<{ fingerprint: string; id: string } | null>(null);
+  const retry = usePendingRequest<{ version: number; duplicates: { key: string; version: number }[] }>(
+    `merge:${ticket.key}`,
+  );
   const preview = useMutation({
     mutationFn: (keys: string[]) =>
       Promise.all(keys.map((key) => api<Ticket>(`/api/v1/tickets/${encodeURIComponent(key)}`))),
@@ -46,18 +50,17 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
           spaces.data?.items.find((space) => space.id === item.spaceId)?.rights.includes("bulk")),
     );
   const merge = useMutation({
-    mutationFn: () => {
-      const body = {
-        version: ticket.version,
-        duplicates: duplicates.map((item) => ({ key: item.key, version: item.version })),
-      };
-      const fingerprint = JSON.stringify(body);
-      if (retry.current?.fingerprint !== fingerprint) retry.current = { fingerprint, id: crypto.randomUUID() };
-      return api<Ticket>(`/api/v1/tickets/${encodeURIComponent(ticket.key)}/merge`, {
-        method: "POST",
-        body: JSON.stringify({ ...body, requestId: retry.current.id }),
-      });
-    },
+    mutationFn: (recover: boolean) =>
+      retry.send<Ticket>(
+        `/api/v1/tickets/${encodeURIComponent(ticket.key)}/merge`,
+        {
+          version: ticket.version,
+          duplicates: [...duplicates]
+            .sort((a, b) => a.key.localeCompare(b.key))
+            .map((item) => ({ key: item.key, version: item.version })),
+        },
+        recover,
+      ),
     onSuccess: async (master) => {
       client.setQueryData(ticketKeys.one(master.key), master);
       setOpen(false);
@@ -93,6 +96,16 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
       <Button variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
         {t("merge.title")}
       </Button>
+      {retry.pending ? (
+        <div className="form-stack">
+          <p className="ui-field__hint">
+            {t("merge.pending", { keys: retry.pending.duplicates.map((item) => item.key).join(", ") })}
+          </p>
+          <Button variant="secondary" loading={merge.isPending} onClick={() => merge.mutate(true)}>
+            {t("merge.recover")}
+          </Button>
+        </div>
+      ) : null}
       {open ? (
         <div
           className="form-stack"
@@ -147,10 +160,10 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
               ) : null}
               <Button
                 variant="danger"
-                disabled={!allowed}
+                disabled={!allowed || !retry.ready}
                 loading={merge.isPending}
                 onClick={() => {
-                  if (allowed) merge.mutate();
+                  if (allowed) merge.mutate(false);
                 }}
               >
                 {t("merge.apply", { count: duplicates.length, key: ticket.key })}
@@ -169,6 +182,7 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
           />
         </div>
       ) : null}
+      {!open && merge.error ? <Notice error={errorText(merge.error)} onDismiss={() => merge.reset()} /> : null}
       {done ? <Notice message={t("merge.done", { key: ticket.key })} onDismiss={() => setDone(false)} /> : null}
     </div>
   );

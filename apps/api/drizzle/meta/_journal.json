@@ -302,6 +302,27 @@
       "when": 1795360000000,
       "tag": "0043_oidc_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1795370000000,
+      "tag": "0044_maintenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1795380000000,
+      "tag": "0045_local_api_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1795390000000,
+      "tag": "0046_account_onboarding",
+      "breakpoints": true
     }
   ]
 }

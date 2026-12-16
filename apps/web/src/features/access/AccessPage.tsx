@@ -1,3 +1,4 @@
+import { Drawer } from "@yourworkspace/ui";
 import { Copy, Eye, Trash } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -19,13 +20,14 @@ import {
   useGrants,
   useGroups,
   useLens,
+  useMe,
   usePeople,
   useProfiles,
   useSecurityLog,
   useSpaces,
   useUpdateProfile,
 } from "../../api/hooks";
-import { Badge, Button, Card, Input, Select, Tabs } from "../../components/ui";
+import { Badge, Button, Input, Select, Tabs } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, PageHeader, useErrorText, useIsSuperadmin } from "../directory/shared";
@@ -43,9 +45,10 @@ export function AccessPage() {
     );
   }
   return (
-    <section className="page">
+    <section className="page access-page">
       <PageHeader description={t("access.lead")} title={t("access.title")} />
       <Tabs
+        defaultValue="grants"
         aria-label={t("access.title")}
         tabs={[
           { id: "profiles", label: t("access.profiles"), content: <Profiles /> },
@@ -118,7 +121,8 @@ export function ProfilePage() {
 }
 
 function ProfileEditor({ profile }: { profile: AccessProfile }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const readOnly = !useIsSuperadmin();
   const navigate = useNavigate();
   const update = useUpdateProfile(profile.id);
   const copy = useCreateProfile();
@@ -142,6 +146,7 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
       className="form-stack"
       onSubmit={(event) => {
         event.preventDefault();
+        if (readOnly) return;
         update.mutate({ name, rights }, { onSuccess: () => setSaved(true) });
       }}
     >
@@ -153,7 +158,20 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
           setSaved(false);
         }}
       />
-      <Input label={t("access.profileName")} maxLength={120} onChange={(e) => setName(e.target.value)} value={name} />
+      {readOnly ? (
+        <p className="ui-field__hint">
+          {locale === "ru"
+            ? "Режим просмотра: выйдите из «Смотреть как», чтобы изменять профили."
+            : "Read only: leave View as to change profiles."}
+        </p>
+      ) : null}
+      <Input
+        disabled={readOnly}
+        label={t("access.profileName")}
+        maxLength={120}
+        onChange={(e) => setName(e.target.value)}
+        value={name}
+      />
       <div
         aria-label={t("access.matrixCaption")}
         className="table-scroll access-matrix-scroll"
@@ -178,9 +196,10 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
                 <th scope="row">{t(`access.right.${right}` as MessageKey)}</th>
                 {RIGHT_SCOPES.map((scope) => (
                   <td key={scope}>
-                    <label className="access-matrix__toggle">
+                    <label className="access-matrix__toggle" data-scope={t(`access.scope.${scope}` as MessageKey)}>
                       <input
                         aria-label={`${t(`access.right.${right}` as MessageKey)}: ${t(`access.scope.${scope}` as MessageKey)}`}
+                        disabled={readOnly}
                         checked={(rights[right] ?? []).includes(scope)}
                         onChange={(e) => toggle(right, scope, e.target.checked)}
                         type="checkbox"
@@ -194,12 +213,14 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
         </table>
       </div>
       <div className="page-actions">
-        <Button loading={update.isPending} type="submit">
+        <Button disabled={readOnly} loading={update.isPending} type="submit">
           {t("ticket.save")}
         </Button>
         <Button
+          disabled={readOnly}
           loading={copy.isPending}
           onClick={() =>
+            !readOnly &&
             copy.mutate(
               { name: t("access.copyName", { name: profile.name }), rights },
               { onSuccess: (created) => navigate(`/access/profiles/${created.id}`) },
@@ -214,7 +235,7 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
         </Button>
         {!profile.system ? (
           <Button
-            disabled={profile.grants > 0}
+            disabled={readOnly || profile.grants > 0}
             loading={remove.isPending}
             onClick={() => remove.mutate(profile.id, { onSuccess: () => navigate("/access") })}
             title={profile.grants > 0 ? t("access.deleteUsed") : undefined}
@@ -255,21 +276,64 @@ export function useGrantText() {
   };
 }
 
-function Grants() {
-  const { t } = useI18n();
-  const grants = useGrants();
+export function Grants({ spaceId }: { spaceId?: string }) {
+  const { t, locale } = useI18n();
+  const me = useMe();
+  const readOnly = !!me.data?.lens;
+  const grants = useGrants(spaceId, me.isSuccess && !readOnly);
   const remove = useDeleteGrant();
   const text = useGrantText();
   const errorText = useErrorText();
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState(false);
+  if (readOnly)
+    return (
+      <p className="ui-field__hint">
+        {locale === "ru" ? "Выйдите из «Смотреть как», чтобы управлять выдачами." : "Leave View as to manage grants."}
+      </p>
+    );
   if (grants.isPending) return <Loading />;
   if (grants.isError) return <ErrorState error={grants.error} />;
+  const visibleGrants = grants.data.items.filter((grant) =>
+    [text.subject(grant), text.place(grant), grant.profileName]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase()),
+  );
   return (
     <div className="form-stack">
-      <GrantForm />
+      <div className="access-grants__toolbar">
+        <Input
+          label={locale === "ru" ? "Поиск назначений" : "Search grants"}
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <Button onClick={() => setAdding(true)}>{t("access.addGrant")}</Button>
+      </div>
+      {adding && (
+        <Drawer
+          closeLabel={locale === "ru" ? "Закрыть" : "Close"}
+          className="access-grant-dialog"
+          open={adding}
+          onClose={() => setAdding(false)}
+          title={t("access.addGrant")}
+        >
+          <GrantForm
+            spaceId={spaceId}
+            allowedIds={grants.data.assignableProfileIds}
+            readOnly={readOnly}
+            onSaved={() => setAdding(false)}
+          />
+        </Drawer>
+      )}
       <Notice error={remove.isError ? errorText(remove.error) : null} onDismiss={() => remove.reset()} />
       {grants.data.items.length === 0 ? <p className="ui-field__hint">{t("access.noGrants")}</p> : null}
+      {grants.data.items.length > 0 && visibleGrants.length === 0 ? (
+        <p role="status">{locale === "ru" ? "Назначения не найдены" : "No matching grants"}</p>
+      ) : null}
       <div className="table-scroll">
-        <table className="data-table">
+        <table className="data-table access-grants__table">
           <thead>
             <tr>
               <th scope="col">{t("access.who")}</th>
@@ -281,14 +345,15 @@ function Grants() {
             </tr>
           </thead>
           <tbody>
-            {grants.data.items.map((grant) => (
+            {visibleGrants.map((grant) => (
               <tr key={grant.id}>
                 <td>{text.subject(grant)}</td>
-                <td>{text.place(grant)}</td>
-                <td>{grant.profileName}</td>
+                <td data-label={t("access.where")}>{text.place(grant)}</td>
+                <td data-label={t("access.profile")}>{grant.profileName}</td>
                 <td>
                   <Button
                     aria-label={t("access.revokeOne", { who: text.subject(grant), profile: grant.profileName })}
+                    disabled={readOnly}
                     loading={remove.isPending && remove.variables === grant.id}
                     onClick={() => remove.mutate(grant.id)}
                     variant="ghost"
@@ -305,8 +370,18 @@ function Grants() {
   );
 }
 
-function GrantForm() {
-  const { t } = useI18n();
+function GrantForm({
+  spaceId: fixedSpaceId,
+  allowedIds,
+  readOnly,
+  onSaved,
+}: {
+  onSaved: () => void;
+  spaceId?: string | undefined;
+  allowedIds?: string[] | undefined;
+  readOnly: boolean;
+}) {
+  const { t, locale } = useI18n();
   const people = usePeople();
   const teams = useGroups("feature-teams");
   const guilds = useGroups("guilds");
@@ -315,14 +390,21 @@ function GrantForm() {
   const dimensions = useDimensions();
   const create = useCreateGrant();
   const errorText = useErrorText();
-  const [kind, setKind] = useState<SubjectKind>("everyone");
+  const [kind, setKind] = useState<SubjectKind>("person");
   const [subjectId, setSubjectId] = useState("");
-  const [spaceId, setSpaceId] = useState("");
+  const [spaceId, setSpaceId] = useState(fixedSpaceId ?? "");
   const [branchKey, setBranchKey] = useState("");
   const [fieldKey, setFieldKey] = useState("");
   const [fieldValue, setFieldValue] = useState("");
   const [profileId, setProfileId] = useState("profile-member");
-  const [saved, setSaved] = useState(false);
+  const [everyoneConfirmed, setEveryoneConfirmed] = useState(false);
+
+  const availableProfiles = (profiles.data?.items ?? []).filter(
+    (profile) => profile.id !== "profile-superadmin" && (!allowedIds || allowedIds.includes(profile.id)),
+  );
+  const selectedProfileId = availableProfiles.some((profile) => profile.id === profileId)
+    ? profileId
+    : (availableProfiles[0]?.id ?? "");
 
   const subjects =
     kind === "person"
@@ -343,32 +425,38 @@ function GrantForm() {
         }));
 
   return (
-    <Card className="form-stack">
-      <h2>{t("access.addGrant")}</h2>
-      <Notice
-        error={create.isError ? errorText(create.error) : null}
-        message={saved ? t("common.saved") : null}
-        onDismiss={() => {
-          create.reset();
-          setSaved(false);
-        }}
-      />
+    <div className="form-stack">
+      <p className="ui-field__hint">
+        {locale === "ru"
+          ? "Профили задают права в выбранном пространстве. Глобальная роль «Суперадмин» назначается через YourSpace SSO с MFA. Выдача профиля её не меняет."
+          : "Profiles grant permissions in the selected space. The global superadmin role is managed through YourSpace SSO with MFA. Profile grants do not change it."}
+      </p>
+      <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
       <form
         className="form-stack"
         onSubmit={(event) => {
           event.preventDefault();
+          if (
+            readOnly ||
+            !selectedProfileId ||
+            (!fixedSpaceId && !spaceId) ||
+            (["person", "team", "guild"].includes(kind) && !subjectId) ||
+            (fieldKey && !fieldValue) ||
+            (kind === "everyone" && !everyoneConfirmed)
+          )
+            return;
           create.mutate(
             {
               subject: { kind, id: kind === "everyone" ? null : subjectId || null },
               place: {
-                spaceId: spaceId || null,
+                spaceId: fixedSpaceId ?? (spaceId === "all" ? null : spaceId),
                 branchKey: branchKey.trim() || null,
                 fieldKey: fieldKey || null,
                 fieldValue: fieldKey ? fieldValue || null : null,
               },
-              profileId,
+              profileId: selectedProfileId,
             },
-            { onSuccess: () => setSaved(true) },
+            { onSuccess: onSaved },
           );
         }}
       >
@@ -378,6 +466,7 @@ function GrantForm() {
             onChange={(e) => {
               setKind(e.target.value as SubjectKind);
               setSubjectId("");
+              setEveryoneConfirmed(false);
             }}
             value={kind}
           >
@@ -407,71 +496,118 @@ function GrantForm() {
             </Select>
           ) : null}
         </div>
-        <div className="form-row">
-          <Select label={t("access.place.space")} onChange={(e) => setSpaceId(e.target.value)} value={spaceId}>
-            <option value="">{t("access.place.anySpace")}</option>
+        <Select label={t("access.profile")} onChange={(e) => setProfileId(e.target.value)} value={selectedProfileId}>
+          {availableProfiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))}
+        </Select>
+        {fixedSpaceId ? (
+          <p className="access-grant__scope">
+            <strong>{t("access.place.space")}:</strong>{" "}
+            {spaces.data?.items.find((space) => space.id === fixedSpaceId)?.name ?? fixedSpaceId}
+          </p>
+        ) : (
+          <Select
+            label={locale === "ru" ? "Область действия" : "Scope"}
+            required
+            onChange={(e) => setSpaceId(e.target.value)}
+            value={spaceId}
+          >
+            <option value="">{t("access.choose")}</option>
+            <option value="all">{t("access.place.anySpace")}</option>
             {(spaces.data?.items ?? []).map((space) => (
               <option key={space.id} value={space.id}>
                 {space.name}
               </option>
             ))}
           </Select>
-          <Input
-            hint={t("access.place.branchHint")}
-            label={t("access.place.branch")}
-            maxLength={40}
-            onChange={(e) => setBranchKey(e.target.value)}
-            value={branchKey}
-          />
-        </div>
-        <div className="form-row">
-          <Select
-            label={t("access.place.field")}
-            onChange={(e) => {
-              setFieldKey(e.target.value);
-              setFieldValue("");
-            }}
-            value={fieldKey}
-          >
-            <option value="">{t("access.place.anyValue")}</option>
-            {(dimensions.data?.items ?? []).map((item) => (
-              <option key={item.id} value={item.key}>
-                {item.name}
-              </option>
-            ))}
-          </Select>
-          {fieldKey ? (
-            <Select
-              label={t("access.place.value")}
-              onChange={(e) => setFieldValue(e.target.value)}
+        )}
+        <details className="access-grant__restrictions">
+          <summary>{locale === "ru" ? "Ограничения по ветке и полям" : "Branch and field restrictions"}</summary>
+          <div className="form-stack">
+            <Input
+              hint={t("access.place.branchHint")}
+              label={t("access.place.branch")}
+              maxLength={40}
+              onChange={(e) => setBranchKey(e.target.value)}
+              value={branchKey}
+            />
+            <div className="form-row">
+              <Select
+                label={t("access.place.field")}
+                onChange={(e) => {
+                  setFieldKey(e.target.value);
+                  setFieldValue("");
+                }}
+                value={fieldKey}
+              >
+                <option value="">{t("access.place.anyValue")}</option>
+                {(dimensions.data?.items ?? []).map((item) => (
+                  <option key={item.id} value={item.key}>
+                    {item.name}
+                  </option>
+                ))}
+              </Select>
+              {fieldKey ? (
+                <Select
+                  label={t("access.place.value")}
+                  onChange={(e) => setFieldValue(e.target.value)}
+                  required
+                  value={fieldValue}
+                >
+                  <option value="">{t("access.choose")}</option>
+                  {values.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : null}
+            </div>
+          </div>
+        </details>
+        <p className="access-grant__summary" aria-live="polite">
+          <strong>{locale === "ru" ? "Итог" : "Grant summary"}: </strong>
+          {t(`access.subject.${kind}` as MessageKey)}
+          {subjectId ? `: ${subjects.find((subject) => subject.id === subjectId)?.name ?? subjectId}` : ""}
+          {" · "}
+          {availableProfiles.find((profile) => profile.id === selectedProfileId)?.name}
+          {" · "}
+          {fixedSpaceId || spaceId !== "all"
+            ? (spaces.data?.items.find((space) => space.id === (fixedSpaceId ?? spaceId))?.name ?? t("access.choose"))
+            : t("access.place.anySpace")}
+          {branchKey.trim() ? ` · ${branchKey.trim()}` : ""}
+          {fieldKey ? ` · ${fieldKey} = ${values.find((value) => value.id === fieldValue)?.name ?? fieldValue}` : ""}
+        </p>
+        {kind === "everyone" ? (
+          <label className="access-grant__confirm">
+            <input
+              type="checkbox"
               required
-              value={fieldValue}
-            >
-              <option value="">{t("access.choose")}</option>
-              {values.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </Select>
-          ) : null}
-        </div>
-        <div className="form-row">
-          <Select label={t("access.profile")} onChange={(e) => setProfileId(e.target.value)} value={profileId}>
-            {(profiles.data?.items ?? []).map((profile) => (
-              <option key={profile.id} value={profile.id}>
-                {profile.name}
-              </option>
-            ))}
-          </Select>
-        </div>
+              checked={everyoneConfirmed}
+              onChange={(event) => setEveryoneConfirmed(event.target.checked)}
+            />
+            {locale === "ru" ? "Выдать выбранные права всем" : "Grant these permissions to everyone"}
+          </label>
+        ) : null}
         <div className="page-actions">
-          <Button loading={create.isPending} type="submit">
+          <Button
+            disabled={
+              readOnly ||
+              !selectedProfileId ||
+              (!fixedSpaceId && !spaceId) ||
+              (kind === "everyone" && !everyoneConfirmed)
+            }
+            loading={create.isPending}
+            type="submit"
+          >
             {t("access.grant")}
           </Button>
         </div>
       </form>
-    </Card>
+    </div>
   );
 }
 

@@ -48,6 +48,9 @@ describe("team structure (R-2.14)", () => {
       (await get<{ items: Person[] }>(admin, `/api/v1/people?q=${q}`)).items[0] as Person;
     const galya = await find("galya");
     expect(galya).toMatchObject({ name: "Галя Дизайн", linked: true, wipLimit: null, guilds: [], teams: [] });
+    expect(await find(encodeURIComponent(" ГАЛЯ дИЗАЙН "))).toEqual(galya);
+    expect(await find(encodeURIComponent("@GALYA"))).toEqual(galya);
+    expect(await find("yourspace.test")).toBeUndefined();
     expect((await send<Person>(admin, "PATCH", `/api/v1/people/${galya.id}`, { wipLimit: 3 })).body.wipLimit).toBe(3);
 
     const toads = await send<FeatureTeam>(admin, "POST", "/api/v1/feature-teams", { name: "Жабы", pmId: galya.id });

@@ -403,6 +403,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
             spaceId: { type: "string", maxLength: 64 },
             typeId: { type: "string", maxLength: 64 },
             title: { ...nameSchema, maxLength: 500 },
+            description: { type: "string", maxLength: 100_000 },
             templateId: { type: "string", maxLength: 64 },
             startDate: date,
             endDate: date,

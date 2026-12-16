@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { BulkEditInput, FieldValue, Right, Ticket } from "@yourtask/contracts";
@@ -9,6 +9,8 @@ import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { ValueEditor } from "../setup/fieldValues";
 import { useTrashFlow } from "../trash/Trash";
+
+import { usePendingRequest } from "./pendingRequest";
 
 export function useBulkSelection(keys: string[]) {
   const spaces = useSpaces();
@@ -47,7 +49,11 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
   const [children, setChildren] = useState(false);
   const [links, setLinks] = useState(false);
   const [copies, setCopies] = useState<Ticket[]>([]);
-  const cloneRetry = useRef<{ fingerprint: string; id: string } | null>(null);
+  const cloneRetry = usePendingRequest<{
+    tickets: { key: string; version: number }[];
+    children: boolean;
+    links: boolean;
+  }>(`bulk-clone:${JSON.stringify([...keys].sort())}`);
   const { tickets, items, can } = useBulkSelection(keys);
   const right =
     action === "status" ? "status" : action === "assignee" ? "assign" : action === "parent" ? "move" : "edit";
@@ -65,16 +71,16 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
     can(right) &&
     (action === "clone" ? cloneAllowed : action === "field" ? Boolean(field) : action === "parent" || Boolean(value));
   const mutation = useMutation({
-    mutationFn: async () => {
-      if (action === "clone") {
-        const body = { tickets: items.map((item) => ({ key: item.key, version: item.version })), children, links };
-        const fingerprint = JSON.stringify(body);
-        if (cloneRetry.current?.fingerprint !== fingerprint)
-          cloneRetry.current = { fingerprint, id: crypto.randomUUID() };
-        const result = await api<{ items: Ticket[] }>("/api/v1/tickets/bulk/clone", {
-          method: "POST",
-          body: JSON.stringify({ ...body, requestId: cloneRetry.current.id }),
-        });
+    mutationFn: async (recover: boolean) => {
+      if (action === "clone" || recover) {
+        const body = {
+          tickets: [...items]
+            .sort((a, b) => a.key.localeCompare(b.key))
+            .map((item) => ({ key: item.key, version: item.version })),
+          children,
+          links,
+        };
+        const result = await cloneRetry.send<{ items: Ticket[] }>("/api/v1/tickets/bulk/clone", body, recover);
         setCopies(result.items);
         return result;
       }
@@ -91,7 +97,6 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
       return api("/api/v1/tickets/bulk", { method: "POST", body: JSON.stringify(body) });
     },
     onSuccess: async () => {
-      cloneRetry.current = null;
       onClear();
       await client.invalidateQueries();
     },
@@ -111,10 +116,15 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
   if (!keys.length) return cloneReport;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (valid) mutation.mutate();
+    if (valid) mutation.mutate(false);
   };
   return (
     <div className="form-stack">
+      {cloneRetry.pending ? (
+        <Button variant="secondary" loading={mutation.isPending} onClick={() => mutation.mutate(true)}>
+          {t("bulk.recoverClone")}
+        </Button>
+      ) : null}
       <form aria-label={t("bulk.title")} className="bulk-bar" onSubmit={submit}>
         <strong>{t("bulk.selected", { count: keys.length })}</strong>
         <Select
@@ -215,7 +225,11 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
             )}
           </Select>
         )}
-        <Button type="submit" disabled={!valid} loading={mutation.isPending}>
+        <Button
+          type="submit"
+          disabled={!valid || (action === "clone" && !cloneRetry.ready)}
+          loading={mutation.isPending}
+        >
           {t(action === "clone" ? "bulk.clone" : "bulk.apply", { count: keys.length })}
         </Button>
         {can("trash") ? (

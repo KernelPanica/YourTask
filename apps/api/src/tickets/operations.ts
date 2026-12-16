@@ -31,17 +31,19 @@ export interface MergeInput {
 /** Clone uses canonical creation/update/link validation; the entire graph and retry record commit together. */
 export function operationService(db: Database, tickets: TicketService) {
   const links = linkService(db, tickets);
+  // Keep retry identity tied to the requested ticket, even after it redirects to a merge survivor.
+  // Call only after loading the ticket with the viewer's current access rights.
+  const requestKey = (key: string) =>
+    (db.prepare("SELECT key FROM tickets WHERE key = ? OR id = ?").get(key.toUpperCase(), key) as { key: string }).key;
   const service = {
     bulkClone(viewer: UserRow, input: BulkCloneInput): Ticket[] {
       return db.transaction(() => {
         const sources = input.tickets.map((item) => ({ ...tickets.load(viewer, item.key), expected: item.version }));
-        if (!sources.length || sources.length > 200 || new Set(sources.map((s) => s.row.id)).size !== sources.length)
-          throw new AppError(400, "validation_failed", "Choose 1–200 distinct tickets to clone");
         for (const source of sources) tickets.requireRight(source.acc, "bulk");
         const fingerprint = JSON.stringify({
           operation: "bulkClone",
           ...input,
-          tickets: sources.map((s) => ({ key: s.row.key, version: s.expected })),
+          tickets: input.tickets.map((s) => ({ key: requestKey(s.key), version: s.version })),
         });
         const previous = db
           .prepare("SELECT fingerprint, result_keys FROM ticket_operations WHERE actor_id = ? AND request_id = ?")
@@ -51,6 +53,8 @@ export function operationService(db: Database, tickets: TicketService) {
             throw new AppError(409, "conflict", "Request id was already used with different bulk clone options");
           return (JSON.parse(previous.result_keys) as string[]).map((key) => tickets.get(viewer, key));
         }
+        if (!sources.length || sources.length > 200 || new Set(sources.map((s) => s.row.id)).size !== sources.length)
+          throw new AppError(400, "validation_failed", "Choose 1–200 distinct tickets to clone");
         const selected = new Set(sources.map((s) => s.row.id));
         const graph = new Set<string>();
         for (const source of sources) {
@@ -89,7 +93,7 @@ export function operationService(db: Database, tickets: TicketService) {
     merge(viewer: UserRow, key: string, input: MergeInput): Ticket {
       return db.transaction(() => {
         const master = tickets.load(viewer, key);
-        const fingerprint = JSON.stringify({ operation: "merge", key: master.row.key, ...input });
+        const fingerprint = JSON.stringify({ operation: "merge", key: requestKey(key), ...input });
         const previous = db
           .prepare("SELECT fingerprint, result_key FROM ticket_operations WHERE actor_id = ? AND request_id = ?")
           .get(viewer.id, input.requestId) as { fingerprint: string; result_key: string } | undefined;
@@ -204,7 +208,7 @@ export function operationService(db: Database, tickets: TicketService) {
           for (const table of ["ticket_comments", "attachments", "attachment_uploads", "ticket_web_links"])
             db.prepare(`UPDATE ${table} SET ticket_id = ? WHERE ticket_id = ?`).run(master.row.id, old.id);
           db.prepare(
-            "INSERT OR IGNORE INTO ticket_people (ticket_id, user_id, role, position) SELECT ?, user_id, role, position FROM ticket_people WHERE ticket_id = ? AND role = 'watcher'",
+            `INSERT INTO ticket_people (ticket_id, user_id, role, position) SELECT ?, user_id, role, position FROM ticket_people WHERE ticket_id = ? AND role = 'watcher' ON CONFLICT DO NOTHING`,
           ).run(master.row.id, old.id);
           db.prepare("DELETE FROM ticket_people WHERE ticket_id = ? AND role = 'watcher'").run(old.id);
           const relations = db
@@ -227,11 +231,11 @@ export function operationService(db: Database, tickets: TicketService) {
             if (from === to) continue;
             if (relation.symmetric && from > to) [from, to] = [to, from];
             db.prepare(
-              "INSERT OR IGNORE INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+              `INSERT INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
             ).run(relation.id, relation.type_id, from, to, relation.created_by, relation.created_at);
           }
           db.prepare(
-            "INSERT OR IGNORE INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, 'link-duplicates', ?, ?, ?, ?)",
+            `INSERT INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, 'link-duplicates', ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
           ).run(randomUUID(), old.id, master.row.id, viewer.id, now);
           db.prepare(
             "UPDATE tickets SET outcome = 'duplicate', status_changed_at = CASE WHEN status_id <> ? THEN ? ELSE status_changed_at END, status_id = ?, archived_at = ?, archive_reason = 'done', version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
@@ -299,7 +303,7 @@ export function operationService(db: Database, tickets: TicketService) {
     clone(viewer: UserRow, key: string, input: CloneInput): Ticket {
       return db.transaction(() => {
         const source = tickets.get(viewer, key);
-        const fingerprint = JSON.stringify({ key: source.key, ...input });
+        const fingerprint = JSON.stringify({ key: requestKey(key), ...input });
         const previous = db
           .prepare("SELECT fingerprint, result_key FROM ticket_operations WHERE actor_id = ? AND request_id = ?")
           .get(viewer.id, input.requestId) as { fingerprint: string; result_key: string } | undefined;

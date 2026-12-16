@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { maintenanceJob } from "../maintenance.js";
 import type { FastifyBaseLogger } from "fastify";
 import {
   CATALOG_MATCHES,
@@ -118,7 +119,10 @@ export class CatalogSync {
 
   /** Последовательное выполнение: две синхронизации одновременно не идут. */
   private exclusive(task: () => Promise<void>): Promise<void> {
-    const next = this.running.then(task, task);
+    const guarded = async () => {
+      await maintenanceJob(this.db, task);
+    };
+    const next = this.running.then(guarded, guarded);
     this.running = next.catch(() => undefined);
     return next;
   }
@@ -364,13 +368,13 @@ export class CatalogSync {
     const columns = Object.keys(values);
     this.db
       .prepare(
-        `INSERT INTO catalog_profiles (${columns.join(", ")}) VALUES (${columns.map((column) => `@${column}`).join(", ")})
+        `INSERT INTO catalog_profiles (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})
          ON CONFLICT(user_id) DO UPDATE SET ${columns
            .filter((column) => column !== "user_id")
            .map((column) => `${column} = excluded.${column}`)
            .join(", ")}`,
       )
-      .run(values);
+      .run(...Object.values(values));
   }
 
   /** Профиль каталога для карточки человека. */
@@ -400,7 +404,7 @@ export class CatalogSync {
       giteaLogin: row.gitea_login,
       perforceLogin: row.perforce_login,
       masked: {
-        phone: masks.phone ?? null,
+        phone: maskValue("phone", masks.phone),
         extraEmail: masks.extraEmail ?? null,
         birthDate: masks.birthDate ?? null,
         comments: masks.comments ?? null,
@@ -417,12 +421,12 @@ export class CatalogSync {
     const rows = this.db
       .prepare(
         `SELECT * FROM users WHERE ${visibleSql(viewer)}
-         ORDER BY CASE catalog_match WHEN 'unresolved' THEN 0 ELSE 1 END, name COLLATE NOCASE`,
+         ORDER BY CASE catalog_match WHEN 'unresolved' THEN 0 ELSE 1 END, lower(name)`,
       )
       .all() as LocalRow[];
     const candidatesPool = this.db
       .prepare(
-        `SELECT u.yourspace_subject AS catalogId, u.name, u.email FROM users u
+        `SELECT u.yourspace_subject AS "catalogId", u.name, u.email FROM users u
          WHERE u.catalog_match = 'created' AND u.yourspace_subject IS NOT NULL`,
       )
       .all() as { catalogId: string; name: string; email: string | null }[];
@@ -511,18 +515,21 @@ export class CatalogSync {
     ] as const) {
       this.db
         .prepare(
-          `INSERT OR IGNORE INTO ${table} (${column}, user_id, created_at) SELECT ${column}, ?, created_at FROM ${table} WHERE user_id = ?`,
+          `INSERT INTO ${table} (${column}, user_id, created_at) SELECT ${column}, ?, created_at FROM ${table} WHERE user_id = ? ON CONFLICT DO NOTHING`,
         )
         .run(toId, fromId);
     }
     this.db
-      .prepare("UPDATE OR IGNORE access_grants SET subject_id = ? WHERE subject_kind = 'person' AND subject_id = ?")
+      .prepare("UPDATE access_grants SET subject_id = ? WHERE subject_kind = 'person' AND subject_id = ?")
       .run(toId, fromId);
     this.db
       .prepare(
-        "UPDATE OR IGNORE ticket_visibility_allow SET subject_id = ? WHERE subject_kind = 'person' AND subject_id = ?",
+        `INSERT INTO ticket_visibility_allow (ticket_id, subject_kind, subject_id)
+      SELECT ticket_id, subject_kind, ? FROM ticket_visibility_allow
+      WHERE subject_kind = 'person' AND subject_id = ? ON CONFLICT DO NOTHING`,
       )
       .run(toId, fromId);
+    this.db.prepare("DELETE FROM ticket_visibility_allow WHERE subject_kind = 'person' AND subject_id = ?").run(fromId);
     this.db.prepare("UPDATE guilds SET lead_id = ? WHERE lead_id = ?").run(toId, fromId);
     this.db.prepare("UPDATE feature_teams SET pm_id = ? WHERE pm_id = ?").run(toId, fromId);
     this.db.prepare("DELETE FROM users WHERE id = ?").run(fromId);

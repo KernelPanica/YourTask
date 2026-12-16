@@ -4,22 +4,23 @@ import {
   constants,
   createWriteStream,
   lstatSync,
-  mkdtempSync,
   readdirSync,
   realpathSync,
   statSync,
   unlinkSync,
 } from "node:fs";
-import { mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import BetterSqlite3 from "better-sqlite3";
+import { isPostgresDatabase } from "../db/capabilities.js";
 import type { Database } from "../db/index.js";
 import { AppError } from "../errors.js";
 import { recordSecurityEvent, type SecurityActor } from "../security/audit.js";
+import { maintenanceService } from "../maintenance.js";
+import { withBackupStage } from "./sdk-backup-stage.js";
 
 export interface BackupConfig {
   destination: string;
@@ -58,8 +59,8 @@ const within = (root: string, path: string) => {
 const script = fileURLToPath(new URL("../../../../deploy/backup.sh", import.meta.url));
 const systemActor = { id: null, name: "Backup scheduler" };
 
-/** Copy a consistent SQLite snapshot and immutable attachment bytes without blocking API requests. */
-export async function stageBackup(db: Database, attachmentsPath: string, staging: string, signal?: AbortSignal) {
+/** Copy SQLite and attachment bytes only after the caller has acquired and drained maintenance. */
+async function stageSnapshot(db: Database, attachmentsPath: string, staging: string, signal?: AbortSignal) {
   const database = join(staging, "yourtask.db");
   await db.backup(database, {
     progress() {
@@ -67,11 +68,18 @@ export async function stageBackup(db: Database, attachmentsPath: string, staging
       return 128;
     },
   });
+  const { default: BetterSqlite3 } = await import("better-sqlite3");
   const snapshot = new BetterSqlite3(database);
   try {
     // A restored service starts with an idle runner, independently of the original execution.
     if (snapshot.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'backup_settings'").get())
       snapshot.prepare("UPDATE backup_settings SET running_since = NULL WHERE id = 1").run();
+    if (snapshot.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'maintenance_state'").get()) {
+      snapshot
+        .prepare("UPDATE maintenance_state SET backup_token = NULL, backup_pid = NULL, backup_host = NULL WHERE id = 1")
+        .run();
+      snapshot.prepare("DELETE FROM maintenance_operations").run();
+    }
     const rows = snapshot.prepare("SELECT storage_key, sha256, size FROM attachments").all() as {
       storage_key: string;
       sha256: string;
@@ -122,7 +130,26 @@ export async function stageBackup(db: Database, attachmentsPath: string, staging
   }
 }
 
-export function backupService(db: Database, config: BackupConfig, databasePath: string, attachmentsPath: string) {
+/** Direct staging is also a live backup entrypoint and must fence all application processes. */
+export async function stageBackup(db: Database, attachmentsPath: string, staging: string, signal?: AbortSignal) {
+  const maintenance = maintenanceService(db);
+  const token = maintenance.acquireBackup();
+  try {
+    await maintenance.drain(signal);
+    await stageSnapshot(db, attachmentsPath, staging, signal);
+  } finally {
+    maintenance.releaseBackup(token);
+  }
+}
+
+export function backupService(
+  db: Database,
+  config: BackupConfig,
+  databasePath: string,
+  attachmentsPath: string,
+  databaseUrl?: string,
+) {
+  const maintenance = maintenanceService(db);
   let active: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -133,7 +160,9 @@ export function backupService(db: Database, config: BackupConfig, databasePath: 
       if (!config.destination || !config.keyFile || !config.offHost || databasePath === ":memory:") return false;
       const destination = realpathSync(config.destination),
         key = realpathSync(config.keyFile);
-      const dataRoot = dirname(realpathSync(databasePath));
+      const dataRoot = isPostgresDatabase(db)
+        ? realpathSync(dirname(databasePath))
+        : dirname(realpathSync(databasePath));
       return (
         statSync(destination).isDirectory() &&
         statSync(key).isFile() &&
@@ -192,38 +221,84 @@ export function backupService(db: Database, config: BackupConfig, databasePath: 
     })();
     return state();
   }
-  async function execute(actor: SecurityActor) {
-    let staging: string | undefined;
+  async function execute(actor: SecurityActor, token: string) {
     try {
       if (stopped) throw new Error("Backup runner stopped");
-      staging = mkdtempSync(join(tmpdir(), "yourtask-backup-"));
-      controller = new AbortController();
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4 * 60 * 60_000)]);
-      await stageBackup(db, attachmentsPath, staging, signal);
-      const name = `yourtask-auto-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}.tar.gpg`;
-      const target = join(realpathSync(config.destination), name);
-      await new Promise<void>((accept, reject) => {
-        const child = spawn("bash", [script, "backup", staging!, target, realpathSync(config.keyFile)], {
-          stdio: "ignore",
-          signal,
-          detached: true,
-        });
-        const stopChildren = () => {
-          if (child.pid) {
-            try {
-              process.kill(-child.pid, "SIGTERM");
-            } catch {
-              /* The group may already have exited. */
+      const name = await withBackupStage(join(tmpdir(), "yourtask-backup-"), async (staging) => {
+        controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4 * 60 * 60_000)]);
+        await maintenance.drain(signal);
+        let snapshot = staging;
+        if (isPostgresDatabase(db)) {
+          if (!databaseUrl) throw new Error("PostgreSQL backup requires the configured connection");
+          snapshot = join(staging, "snapshot");
+          const helper = fileURLToPath(new URL("../../../../tools/database-postgres/snapshot.mjs", import.meta.url));
+          await new Promise<void>((accept, reject) => {
+            const child = spawn(process.execPath, [helper, "stage", attachmentsPath, snapshot], {
+              env: { ...process.env, YOURTASK_SNAPSHOT_URL: databaseUrl, YOURTASK_MAINTENANCE_TOKEN: token },
+              stdio: ["ignore", "ignore", "pipe"],
+              detached: true,
+            });
+            let diagnostic = "";
+            child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+              if (diagnostic.length < 512) diagnostic = (diagnostic + chunk).slice(0, 512);
+            });
+            const stop = () => {
+              if (child.pid) {
+                try {
+                  process.kill(-child.pid, "SIGTERM");
+                } catch {
+                  /* Already stopped. */
+                }
+              }
+            };
+            signal.addEventListener("abort", stop, { once: true });
+            if (signal.aborted) stop();
+            child.once("error", reject);
+            child.once("close", (code) => {
+              signal.removeEventListener("abort", stop);
+              if (code === 0) accept();
+              else {
+                const clean = diagnostic.trim();
+                reject(
+                  new Error(
+                    /^Unsupported PostgreSQL backup connection option: (?:[A-Za-z0-9_.?-]{1,96}|\(empty\))$/.test(clean)
+                      ? clean
+                      : "PostgreSQL snapshot failed",
+                  ),
+                );
+              }
+            });
+          });
+        } else {
+          await stageSnapshot(db, attachmentsPath, staging, signal);
+        }
+        const name = `yourtask-auto-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}.tar.gpg`;
+        const target = join(realpathSync(config.destination), name);
+        await new Promise<void>((accept, reject) => {
+          const child = spawn("bash", [script, "backup", snapshot, target, realpathSync(config.keyFile)], {
+            stdio: "ignore",
+            signal,
+            detached: true,
+          });
+          const stopChildren = () => {
+            if (child.pid) {
+              try {
+                process.kill(-child.pid, "SIGTERM");
+              } catch {
+                /* The group may already have exited. */
+              }
             }
-          }
-        };
-        signal.addEventListener("abort", stopChildren, { once: true });
-        child.once("error", reject);
-        child.once("close", (code) => {
-          signal.removeEventListener("abort", stopChildren);
-          if (code === 0) accept();
-          else reject(new Error("Backup command failed"));
+          };
+          signal.addEventListener("abort", stopChildren, { once: true });
+          child.once("error", reject);
+          child.once("close", (code) => {
+            signal.removeEventListener("abort", stopChildren);
+            if (code === 0) accept();
+            else reject(new Error("Backup command failed"));
+          });
         });
+        return name;
       });
       const cutoff = Date.now() - row().retention_days * 86_400_000;
       for (const file of readdirSync(config.destination)) {
@@ -234,16 +309,21 @@ export function backupService(db: Database, config: BackupConfig, databasePath: 
       }
       db.prepare("UPDATE backup_settings SET last_success_at = ?, last_error = NULL WHERE id = 1").run(Date.now());
       recordSecurityEvent(db, actor, "backup.completed", { archive: name });
-    } catch {
+    } catch (error) {
+      const safeOption =
+        error instanceof Error &&
+        /^Unsupported PostgreSQL backup connection option: (?:[A-Za-z0-9_.?-]{1,96}|\(empty\))$/.test(error.message)
+          ? error.message
+          : null;
       db.prepare("UPDATE backup_settings SET last_error = ? WHERE id = 1").run(
-        stopped ? "backup_interrupted" : "backup_failed",
+        stopped ? "backup_interrupted" : (safeOption ?? "backup_failed"),
       );
       recordSecurityEvent(db, actor, "backup.failed", { reason: stopped ? "shutdown" : "operation_failed" });
     } finally {
       try {
-        if (staging) await rm(staging, { recursive: true, force: true });
-      } finally {
         db.prepare("UPDATE backup_settings SET running_since = NULL WHERE id = 1").run();
+      } finally {
+        maintenance.releaseBackup(token);
         controller = undefined;
       }
     }
@@ -257,6 +337,7 @@ export function backupService(db: Database, config: BackupConfig, databasePath: 
         "Configure off-host destination and encryption key on the server",
       );
     const now = Date.now();
+    let token: string;
     db.transaction(() => {
       const claim = db
         .prepare(
@@ -264,10 +345,11 @@ export function backupService(db: Database, config: BackupConfig, databasePath: 
         )
         .run(now, now, scheduledDay ?? null);
       if (!claim.changes) throw new AppError(409, "conflict", "A backup is already running");
+      token = maintenance.acquireBackup();
       recordSecurityEvent(db, actor, "backup.started", { scheduled: scheduledDay !== undefined });
     }).immediate();
     active = Promise.resolve()
-      .then(() => execute(actor))
+      .then(() => execute(actor, token))
       .catch(() => undefined)
       .finally(() => {
         active = undefined;

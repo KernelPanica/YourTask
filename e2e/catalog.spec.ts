@@ -48,7 +48,7 @@ test("catalog member: added in YourSpace, assigned in YourTask, deactivated", as
   await expect(admin.getByRole("heading", { name: "Профиль YourSpace" })).toBeVisible();
   await expect(admin.getByRole("link", { name: "@zakhar_old" })).toBeVisible();
   // Телефон и дату рождения не видит даже суперадмин — только маской.
-  await expect(admin.getByText("+… 67")).toBeVisible();
+  await expect(admin.getByText("Телефон", { exact: true }).locator("+ dd")).toHaveText(/^…\s*·/);
   await expect(admin.getByText("123-45-67")).toHaveCount(0);
   await expect(admin.getByText("1998-03-14")).toHaveCount(0);
   await admin.getByRole("button", { name: "Редактировать", exact: true }).click();

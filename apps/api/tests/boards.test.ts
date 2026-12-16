@@ -107,6 +107,21 @@ async function world() {
 const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 describe("boards are TQL filters", () => {
+  test("personal boards omit member workload while space boards retain it", async () => {
+    const { board } = await world();
+    const personal = await board(admin, "Личный обзор", "", null);
+    expect((await view(admin, personal.id)).wip).toEqual({
+      panel: [],
+      banner: [],
+      selfOverloaded: false,
+      teams: [],
+      teamShare: 0,
+      blocked: false,
+    });
+    const shared = await board(admin, "Обзор пространства", "");
+    expect((await view(admin, shared.id)).wip?.panel.length).toBeGreaterThan(0);
+  });
+
   test("shared board cards project participating teams and only visible parts; team templates include shared work", async () => {
     const { frogs, pigs, create, board, person, production } = await world();
     const shared = await create("Общий билд", "task");
@@ -511,6 +526,54 @@ describe("rights and creating from a board", () => {
     const spaceBoard = await board(admin, "Жабы", "team = Frogs");
     expect((await view(anna, spaceBoard.id)).board.canEdit).toBe(false);
     expect((await send(anna, "PATCH", `/api/v1/boards/${spaceBoard.id}`, { name: "x" })).status).toBe(403);
+  });
+
+  test("absence creation keeps the period, self assignment, board filter and explicit column rules", async () => {
+    const { board } = await world();
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const absenceBoard = await board(admin, "Absences", "assignee = me()");
+    const route = `/api/v1/boards/${absenceBoard.id}/tickets`;
+    const input = { typeId: "type-absence", title: "Absence", startDate: "2027-01-03", endDate: "2027-01-05" };
+    const count = () => (app.db.prepare("SELECT count(*) AS n FROM tickets").get() as { n: number }).n;
+    const before = count();
+    for (const invalid of [
+      { ...input, startDate: undefined },
+      { ...input, startDate: "2027-01-06" },
+      { ...input, startDate: "invalid" },
+      { ...input, zoneId: "Backlog", statusId: "status-absence-planned" },
+    ]) {
+      const rejected = await send(anna, "POST", route, invalid);
+      expect(rejected.status, JSON.stringify(rejected.body)).toBeGreaterThanOrEqual(400);
+      expect(count()).toBe(before);
+    }
+    const created = await send<{ ticket: Ticket; onBoard: boolean }>(anna, "POST", route, input);
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body).toMatchObject({
+      onBoard: true,
+      ticket: {
+        startDate: input.startDate,
+        endDate: input.endDate,
+        statusId: "status-absence-planned",
+        people: { assignees: [{ id: (await get<{ user: { id: string } }>(anna, "/api/v1/me")).body.user.id }] },
+      },
+    });
+    expect((await view(anna, absenceBoard.id)).cards.map(({ key }) => key)).toContain(created.body.ticket.key);
+    const current = await view(admin, absenceBoard.id);
+    await send(admin, "PUT", `/api/v1/boards/${absenceBoard.id}/zones`, {
+      zones: current.board.zones.map((zone) =>
+        zone.id === "Backlog" ? { ...zone, statuses: [...zone.statuses, "Запланировано"] } : zone,
+      ),
+    });
+    const mapped = await send<{ ticket: Ticket }>(anna, "POST", route, {
+      ...input,
+      zoneId: "Backlog",
+      statusId: "status-absence-planned",
+    });
+    expect(mapped.status, JSON.stringify(mapped.body)).toBe(201);
+    const excludedBoard = await board(admin, "Work only", "type != Absence");
+    const mismatch = await send(anna, "POST", `/api/v1/boards/${excludedBoard.id}/tickets`, input);
+    expect(mismatch.status).toBe(422);
+    expect(count()).toBe(before + 2);
   });
 
   test("a member creates in the initial column of their team board using only create permissions", async () => {

@@ -1,3 +1,4 @@
+import { FilterTemplates } from "./FilterTemplates";
 import { MechanicHint } from "../onboarding/MechanicHint";
 import { Bell, BellSlash, FloppyDisk, MagnifyingGlass, ShareNetwork, Trash, UserCircle } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
@@ -114,8 +115,15 @@ export function SearchPage() {
       <div className="search-layout">
         <div className="search-main">
           <Card className="form-stack">
-            <MechanicHint id="filters" />
-            <Select label={t("search.space")} onChange={(event) => run(draft, event.target.value)} value={spaceSlug}>
+            <MechanicHint compact id="filters" />
+            <Select
+              label={t("search.space")}
+              onChange={(event) => {
+                setShared(false);
+                run(draft, event.target.value);
+              }}
+              value={spaceSlug}
+            >
               <option value="">{t("search.allSpaces")}</option>
               {(spaces.data?.items ?? []).map((item) => (
                 <option key={item.id} value={item.slug}>
@@ -123,6 +131,17 @@ export function SearchPage() {
                 </option>
               ))}
             </Select>
+            <FilterTemplates
+              query={draft}
+              pickerOnly
+              spaceId={space?.id}
+              onApply={(query, filter) => {
+                setDraft(query);
+                setShared(false);
+                const scope = spaces.data?.items.find((s) => s.id === filter.spaceId);
+                if (scope && scope.slug !== spaceSlug) run(query, scope.slug);
+              }}
+            />
             <QueryEditor
               onChange={setDraft}
               onSubmit={run}
@@ -135,14 +154,14 @@ export function SearchPage() {
                 <MagnifyingGlass aria-hidden="true" size={16} /> {t("search.run")}
               </Button>
             </div>
-            {applied && !serverProblem ? (
+            {draft.trim() && (draft !== applied || !serverProblem) ? (
               <form
                 className="inline-form search-save"
                 onSubmit={(event: FormEvent) => {
                   event.preventDefault();
                   if (!name.trim()) return;
                   save.mutate(
-                    { name: name.trim(), query: applied, shared, spaceId: space?.id ?? null },
+                    { name: name.trim(), query: draft.trim(), shared: shared && canShare, spaceId: space?.id ?? null },
                     {
                       onSuccess: (filter) => {
                         setName("");

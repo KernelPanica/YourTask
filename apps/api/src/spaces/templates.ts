@@ -206,7 +206,7 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
     async (request) => {
       const { user } = requireSuperadmin(request);
       const rows = db
-        .prepare(`SELECT * FROM space_templates WHERE ${visibleSql(user)} ORDER BY name COLLATE NOCASE, id`)
+        .prepare(`SELECT * FROM space_templates WHERE ${visibleSql(user)} ORDER BY lower(name), id`)
         .all() as TemplateRow[];
       return { items: rows.map(summary) };
     },
@@ -282,9 +282,15 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
           if (fresh?.source.isTest && !row.is_test)
             validation("sourceSpaceId", "A real template cannot capture a test space");
           const config = fresh ? JSON.stringify(fresh) : row.config;
-          db.prepare(
-            "UPDATE space_templates SET name = ?, config = ?, version = version + 1, updated_at = ? WHERE id = ?",
-          ).run(input.name?.trim() ?? row.name, config, Date.now(), id);
+          const updated = db
+            .prepare(
+              "UPDATE space_templates SET name = ?, config = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?",
+            )
+            .run(input.name?.trim() ?? row.name, config, Date.now(), id, input.version);
+          if (!updated.changes)
+            throw new AppError(409, "version_conflict", "The template changed; reload it before saving", undefined, {
+              current: summary(load(user, id)),
+            });
           return summary(load(user, id));
         })();
       } catch (error) {

@@ -1,0 +1,20 @@
+.maintenance-page {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 2rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  text-align: center;
+}
+.maintenance-page h1 {
+  max-width: 46rem;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.maintenance-recovery {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: var(--space-6);
+}

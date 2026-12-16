@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { maintenanceJob } from "../maintenance.js";
 import {
   NOTIFICATION_KINDS,
   type NotificationEmailPreferences,
@@ -105,7 +106,11 @@ export const notificationRoutes: FastifyPluginAsync<{
   });
 
   // Канал, который не ответил, получит сообщение позже.
-  const timer = setInterval(() => service.dispatch(), retryMs);
+  const timer = setInterval(() => {
+    void maintenanceJob(db, () => service.dispatch()).catch((error) =>
+      app.log.error({ err: error }, "Notification retry failed"),
+    );
+  }, retryMs);
   timer.unref();
   app.addHook("onClose", async () => clearInterval(timer));
 

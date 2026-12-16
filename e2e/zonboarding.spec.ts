@@ -70,6 +70,7 @@ test("a newcomer sees a real team board, creates the first ticket and controls t
 
     await newcomer.goto(page.url());
     const boardTip = newcomer.getByTestId("onboarding-board");
+    await newcomer.getByText("Как это работает?", { exact: true }).click();
     await expect(boardTip).toBeVisible();
     await expect(boardTip.getByRole("link")).toHaveAttribute("href", `/tickets/${existing.key}`);
     await expect(newcomer.getByRole("article", { name: /Подготовить материалы команды/ }).first()).toBeVisible();
@@ -79,6 +80,7 @@ test("a newcomer sees a real team board, creates the first ticket and controls t
       .first()
       .click();
     const create = newcomer.getByRole("dialog");
+    await create.getByText("Как это работает?", { exact: true }).click();
     await expect(create.getByTestId("onboarding-create")).toBeVisible();
     await create.getByLabel("Название", { exact: true }).fill("Мой первый тикет");
     await create.getByRole("button", { name: "Создать", exact: true }).click();
@@ -92,9 +94,10 @@ test("a newcomer sees a real team board, creates the first ticket and controls t
     await newcomer.getByRole("link", { name: "Профиль", exact: true }).click();
     await newcomer.getByTestId("onboarding-enabled").check();
     await newcomer.goto(page.url());
+    await newcomer.getByText("Как это работает?", { exact: true }).click();
     await expect(boardTip).toBeVisible();
     await newcomer.keyboard.press("Escape");
-    await expect(boardTip).toHaveCount(0);
+    await expect(boardTip).toBeHidden();
   } finally {
     await context.close();
   }
@@ -129,6 +132,7 @@ test("a superadmin publishes team process notes independently of tool tips", asy
   expect((await saved).ok()).toBe(true);
 
   await page.goto(`/tickets/${ticket.key}`);
+  await page.getByText("Правила процесса", { exact: true }).click();
   const mechanicTip = page.getByTestId("onboarding-ticket");
   await expect(mechanicTip).toBeVisible();
   await expect(mechanicTip.getByRole("link", { name: /Регламент/ })).toHaveCount(0);

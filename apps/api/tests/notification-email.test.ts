@@ -259,4 +259,49 @@ describe("notification email", () => {
       app.db.prepare("SELECT count(*) AS n FROM event_queue WHERE channel='email' AND delivered_at IS NULL").get(),
     ).toEqual({ n: 0 });
   });
+
+  test("a replacement reclaims expired delivery and the previous owner cannot schedule a retry", async () => {
+    const f = await fixture();
+    const id = f.queue(f.now - 16 * 60_000);
+    let started!: (message: EmailMessage) => void;
+    let failDelivery!: (error: Error) => void;
+    const pending = new Promise<EmailMessage>((resolve) => { started = resolve; });
+    const abandoned = createEmailWorker(app.db, {
+      transport: {
+        send: (message) => new Promise((_resolve, reject) => {
+          failDelivery = reject;
+          started(message);
+        }),
+      },
+      from: "notifications@example.test",
+      publicUrl: "https://task.example.test",
+      clock: () => f.now + 120_000,
+    });
+    const delivery = abandoned.run();
+    const message = await pending;
+    const replacementTime = f.now + 240_000;
+    f.time(replacementTime);
+    await f.worker.run();
+    expect(f.sent.map(({ messageId }) => messageId)).toEqual([message.messageId]);
+    failDelivery(new Error("worker lost"));
+    await delivery;
+    expect(app.db.prepare("SELECT delivered_at,attempts,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
+      delivered_at: replacementTime,
+      attempts: 2,
+      last_error: null,
+    });
+  });
+
+  test("an expired final attempt exhausts the retry budget", async () => {
+    const f = await fixture();
+    const id = f.queue(f.now - 16 * 60_000);
+    app.db.prepare("UPDATE event_queue SET attempts=10,lease_until=?,next_attempt_at=? WHERE id=?")
+      .run(f.now, f.now - 5000, id);
+    await f.worker.run();
+    expect(f.sent).toHaveLength(0);
+    expect(app.db.prepare("SELECT lease_until,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
+      lease_until: null,
+      last_error: "Email retries exhausted",
+    });
+  });
 });

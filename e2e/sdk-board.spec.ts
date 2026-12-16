@@ -81,13 +81,15 @@ for (const width of [360, 1440]) {
       await expect(settings).toHaveClass(/yws-card/);
       const title = settings.getByLabel("Название доски", { exact: true });
       await title.fill("SDK renamed board " + width);
-      const save = settings.locator("form").first().getByRole("button", { name: "Сохранить", exact: true });
+      const save = settings.getByRole("button", { name: "Сохранить", exact: true });
       await save.focus();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("heading", { name: "SDK renamed board " + width, exact: true })).toBeVisible();
       await settings.getByRole("button", { name: "Закрыть", exact: true }).click();
 
-      const create = page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first();
+      const create = page
+        .getByRole("button", { name: width === 360 ? "Создать" : "Создать в «Бэклог»", exact: true })
+        .first();
       await create.scrollIntoViewIfNeeded();
       await create.focus();
       await page.keyboard.press("Enter");

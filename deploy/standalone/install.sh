@@ -8,7 +8,7 @@ case "${1:-}" in
     ;;
   init)
     test -f .env || { echo 'Copy .env.example to .env and configure it first.' >&2; exit 1; }
-    image=$(docker compose config --images)
+    image=$(docker compose config --images yourtask)
     mkdir -p data
     docker run --rm --user 0 --entrypoint sh -v "$PWD/data:/data" "$image" -c 'chown 1000:1000 /data && chmod 700 /data'
     ;;

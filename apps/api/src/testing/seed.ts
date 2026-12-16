@@ -18,13 +18,13 @@ export function seedTestData(db: Database) {
 
   db.transaction(() => {
     db.prepare(
-      "INSERT OR IGNORE INTO spaces (id, slug, name, is_test, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+      `INSERT INTO spaces (id, slug, name, is_test, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT DO NOTHING`,
     ).run(randomUUID(), TEST_SPACE.slug, TEST_SPACE.name, now, now);
     const spaceId = (db.prepare("SELECT id FROM spaces WHERE slug = ?").get(TEST_SPACE.slug) as { id: string }).id;
 
     const insertNew = db.prepare(
-      `INSERT OR IGNORE INTO users (id, yourspace_subject, email, name, role, locale, is_test, catalog_match, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      `INSERT INTO users (id, yourspace_subject, email, name, role, locale, is_test, catalog_match, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     // Почта больше не уникальна (её ведёт каталог), поэтому повторный запуск проверяет наличие сам.
     const insertUser = (id: string, subject: string | null, email: string, ...rest: unknown[]) => {
@@ -47,8 +47,8 @@ export function seedTestData(db: Database) {
       // Тестовое пространство — песочница: тестовые аккаунты в нём админы (docs/adr/0014).
       // Права по R-5.2 проверяются в стартовых пространствах («Производство» и др.).
       db.prepare(
-        `INSERT OR IGNORE INTO access_grants (id, subject_kind, subject_id, space_id, profile_id, is_test, created_at)
-         VALUES (?, 'person', ?, ?, 'profile-space-admin', 1, ?)`,
+        `INSERT INTO access_grants (id, subject_kind, subject_id, space_id, profile_id, is_test, created_at)
+         VALUES (?, 'person', ?, ?, 'profile-space-admin', 1, ?) ON CONFLICT DO NOTHING`,
       ).run(`grant-test-${account.login}`, idByEmail(account.email), spaceId, now);
     }
     for (const person of testPeople)
@@ -80,7 +80,7 @@ export function seedTestData(db: Database) {
         ).run(id, item.name, idByEmail(item.head), now, now);
         for (const email of item.members) {
           db.prepare(
-            `INSERT OR IGNORE INTO ${group.members} (${group.column}, user_id, created_at) VALUES (?, ?, ?)`,
+            `INSERT INTO ${group.members} (${group.column}, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
           ).run(id, idByEmail(email), now);
         }
       }

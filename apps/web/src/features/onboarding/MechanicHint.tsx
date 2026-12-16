@@ -1,4 +1,5 @@
-import { Banner, Button as BannerButton } from "@yourworkspace/ui";
+import { replayTour } from "./FirstVisitTour";
+import { Disclosure, Banner, Button as BannerButton } from "@yourworkspace/ui";
 import "@yourworkspace/ui/styles.css";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { useMe } from "../../api/hooks";
@@ -76,11 +77,11 @@ const copy = {
     restore: "Показать подсказки заново",
     local: "Настройка для вашего аккаунта в этом браузере. Esc закрывает текущую подсказку.",
     board:
-      "Зоны объединяют статусы в колонки. Дорожки группируют тикеты, а чипы и поле «Уточнить» сужают выборку. Меняйте детализацию в настройках вида; открыть тикет можно по его ключу. Перенос карточки меняет статус, если это разрешено схемой и вашими правами.",
+      "Колонки показывают зоны — группы статусов. Например, зона «Производство» объединяет разработку и тестирование. Карточка на доске представляет тикет. Его ключ, например AOS-42, — постоянный идентификатор и ссылка на карточку тикета. Дорожки группируют карточки, а быстрые фильтры и поле «Уточнить» сужают выборку. Детализация меняет число видимых уровней зон. Перенос карточки меняет статус, если это разрешено схемой и вашими правами.",
     ticket:
       "Редактируемые поля и действия находятся в карточке. Сменить статус можно в блоке статуса, добавить родителя или ребёнка — в связях. Изменения доступны в пределах ваших прав; история и комментарии — ниже.",
     filters:
-      "Составьте запрос в редакторе или начните с готового примера и нажмите «Найти». После поиска задайте имя фильтра и сохраните его. Личные и общие фильтры открываются справа; общий фильтр требует прав в выбранном пространстве.",
+      "Составьте запрос в редакторе или начните с готового примера и нажмите «Найти». После поиска задайте имя фильтра и сохраните его. Личные и общие фильтры открываются справа. Для общего фильтра нужны права в выбранном пространстве.",
     tree: "Стрелки раскрывают ветки, «+» добавляет ребёнка. Перетаскивание меняет порядок или родителя. Для работы без перетаскивания выберите тикеты флажками и укажите нового родителя в панели выбора. Повторная строка — тот же тикет, а не копия.",
     create:
       "Тип определяет поля и схему статусов тикета. Если у типа есть шаблоны, выберите подходящий: он заполнит исходное описание и поля. Проверьте название перед созданием.",
@@ -103,11 +104,11 @@ const copy = {
     restore: "Show tips again",
     local: "Saved for your account in this browser. Esc dismisses the current tip.",
     board:
-      "Zones group statuses into columns. Lanes group tickets; chips and the Refine field narrow the results. Change detail using the view controls and open a ticket by its key. Moving a card changes its status when the workflow and your permissions allow it.",
+      "Columns show zones, which group statuses. For example, a Production zone can include development and testing. Each board card represents a ticket. Its key, such as AOS-42, is a permanent identifier and a link to the ticket. Lanes group cards, while quick filters and the Refine field narrow the results. Detail controls how many zone levels are visible. Moving a card changes its status when the workflow and your permissions allow it.",
     ticket:
       "Editable fields and actions are on this ticket. Change status in the status section; add a parent or child in relations. Your permissions determine available changes. History and comments are below.",
     filters:
-      "Build a query in the editor or start with a preset, then run the search. Name and save the filter after searching. Open personal and shared filters on the right; sharing requires permission in the selected space.",
+      "Build a query in the editor or start with a preset, then run the search. Name and save the filter after searching. Open personal and shared filters on the right. Sharing requires permission in the selected space.",
     tree: "Arrows expand branches; + adds a child. Drag a ticket to reorder it or change its parent. Without dragging, select tickets with checkboxes and enter a new parent in the selection toolbar. Repeated rows represent the same ticket, not a copy.",
     create:
       "The type determines the ticket fields and workflow. If the type has templates, choose one to fill its initial description and fields. Check the title before creating the ticket.",
@@ -127,9 +128,10 @@ export function useOnboardingCopy() {
 }
 
 /** Inline guidance stays beside real controls and never captures keyboard focus. */
-export function MechanicHint({ id, example }: { id: HintId; example?: ReactNode }) {
+export function MechanicHint({ id, example, compact = false }: { compact?: boolean; id: HintId; example?: ReactNode }) {
   const { userId, preferences } = usePreferences();
   const text = useOnboardingCopy();
+  const { locale } = useI18n();
   const visible = Boolean(userId) && !preferences.disabled && !preferences.dismissed.includes(id);
   const dismiss = () => {
     if (userId) write(userId, { ...read(userId), dismissed: [...new Set([...read(userId).dismissed, id])] });
@@ -138,7 +140,15 @@ export function MechanicHint({ id, example }: { id: HintId; example?: ReactNode 
     if (!visible) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+      if (compact) {
+        const help = document.querySelector<HTMLDetailsElement>(`details[open]:has([data-testid="onboarding-${id}"])`);
+        if (help && !document.querySelector("dialog[open]")) {
+          help.open = false;
+          help.querySelector("summary")?.focus();
+        }
+        return;
+      }
+      if (document.querySelector('[role="dialog"], dialog[open]')) return;
       if (
         event.target instanceof Element &&
         event.target.closest('input, textarea, select, [contenteditable="true"], [role="combobox"]')
@@ -148,9 +158,9 @@ export function MechanicHint({ id, example }: { id: HintId; example?: ReactNode 
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, [visible, userId, id]);
+  }, [visible, userId, id, compact]);
   if (!visible) return null;
-  return (
+  const banner = (
     <Banner
       tone="tip"
       color="#8655DD"
@@ -183,6 +193,13 @@ export function MechanicHint({ id, example }: { id: HintId; example?: ReactNode 
       }
     />
   );
+  return compact ? (
+    <Disclosure className="board-help" label={locale === "ru" ? "Как это работает?" : "How does this work?"}>
+      {banner}
+    </Disclosure>
+  ) : (
+    banner
+  );
 }
 
 export function OnboardingSettings() {
@@ -192,6 +209,9 @@ export function OnboardingSettings() {
   return (
     <section aria-label={text.settings} className="onboarding-settings" data-testid="onboarding-settings">
       <h2>{text.settings}</h2>
+      <Button data-testid="onboarding-replay-tour" onClick={replayTour} variant="secondary">
+        {text === copy.ru ? "Повторить знакомство с YourTask" : "Replay the YourTask introduction"}
+      </Button>
       <label className="checkbox-inline">
         <input
           checked={!preferences.disabled}

@@ -498,11 +498,11 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
   }
 }
 
-/** Reads the native ODS using a bundled Python standard-library helper. No network or formula execution. */
+/** Reads the native ODS using a bundled Node helper. No network or formula execution. */
 export function readOdsRoadmap(path: string, sheet = "2026"): unknown {
-  const helper = fileURLToPath(new URL("../../scripts/read-roadmap-ods.py", import.meta.url));
+  const helper = fileURLToPath(new URL("../../scripts/read-roadmap-ods.mjs", import.meta.url));
   try {
-    const json = execFileSync("python3", [helper, path, sheet], {
+    const json = execFileSync(process.execPath, [helper, path, sheet], {
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
       timeout: 30000,
@@ -510,6 +510,6 @@ export function readOdsRoadmap(path: string, sheet = "2026"): unknown {
     });
     return JSON.parse(json) as unknown;
   } catch {
-    throw new Error("Unable to read ODS roadmap; verify file, sheet and Python 3 availability");
+    throw new Error("Unable to read ODS roadmap; verify file, sheet and supported structure");
   }
 }

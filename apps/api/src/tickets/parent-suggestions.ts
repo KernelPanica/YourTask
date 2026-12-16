@@ -1,3 +1,5 @@
+import { isPostgresDatabase } from "../db/capabilities.js";
+import { parentTextCandidates } from "./text-search.js";
 import { performance } from "node:perf_hooks";
 import {
   PARENT_SUGGESTIONS_DEADLINE_MS,
@@ -38,15 +40,14 @@ export function parentSuggestionService(db: Database, tickets: TicketService) {
       const rows = new Map<string, TicketRow>();
       const direct = new Set<string>();
       if (terms.length) {
-        const match = terms.map((term) => `"${term}"`).join(" OR ");
-        for (const row of db
-          .prepare(
-            `SELECT t.* FROM ticket_text f JOIN tickets t ON t.rowid = f.rowid
-           WHERE ticket_text MATCH ? AND t.space_id = ? AND t.deleted_at IS NULL
-             AND t.archived_at IS NULL AND ${visibleSql(viewer, "t.is_test")}
-           ORDER BY f.rank LIMIT ?`,
-          )
-          .all(match, input.spaceId, SOURCE_LIMIT) as TicketRow[]) {
+        const query = parentTextCandidates(
+          isPostgresDatabase(db),
+          terms,
+          visibleSql(viewer, "t.is_test"),
+          input.spaceId,
+          SOURCE_LIMIT,
+        );
+        for (const row of db.prepare(query.sql).all(...query.params) as TicketRow[]) {
           rows.set(row.id, row);
           direct.add(row.id);
         }

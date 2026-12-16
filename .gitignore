@@ -109,3 +109,6 @@ desktop.ini
 
 # Демо: база пересоздаётся при каждом запуске
 tools/demo/data/
+
+# Build-selected session installation metadata
+/installation-sessions.json

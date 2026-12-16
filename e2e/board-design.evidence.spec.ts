@@ -39,7 +39,10 @@ test("board design comparable evidence", async ({ page }) => {
         animations: "disabled",
       });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first().click();
+      await page
+        .getByRole("button", { name: width <= 768 ? "Создать" : "Создать в «Бэклог»", exact: true })
+        .first()
+        .click();
       await dialog.getByLabel("Название", { exact: true }).fill("Подготовить заметки к выпуску");
       await page.screenshot({
         path: `/tmp/yw-redesign/task/${phase}/create-${width}-${theme}.png`,

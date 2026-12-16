@@ -1,3 +1,4 @@
+import { rowIdentity } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import type { CommentMentions, HistoryValue, TicketComment } from "@yourtask/contracts";
@@ -64,7 +65,9 @@ export function commentService(db: Database, keyPrefix: string) {
   function writeMentions(commentId: string, body: string) {
     const { people, tickets: found } = extract(body);
     db.prepare("DELETE FROM comment_mentions WHERE comment_id = ?").run(commentId);
-    const insert = db.prepare("INSERT OR IGNORE INTO comment_mentions (comment_id, kind, target_id) VALUES (?, ?, ?)");
+    const insert = db.prepare(
+      "INSERT INTO comment_mentions (comment_id, kind, target_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+    );
     for (const person of people) insert.run(commentId, "person", person.id);
     for (const ticket of found) insert.run(commentId, "ticket", ticket.id);
   }
@@ -149,7 +152,7 @@ export function commentService(db: Database, keyPrefix: string) {
       const ticket = tickets.get(viewer, key);
       return (
         db
-          .prepare("SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at, rowid")
+          .prepare(`SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at, ${rowIdentity(db)}`)
           .all(ticket.id) as CommentRow[]
       ).map((row) => hydrate(viewer, row));
     },

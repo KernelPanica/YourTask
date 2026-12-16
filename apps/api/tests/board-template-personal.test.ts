@@ -1,0 +1,103 @@
+import { afterEach, expect, test } from "vitest";
+import type { FastifyInstance } from "fastify";
+import type { Board } from "@yourtask/contracts";
+import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
+
+let app: FastifyInstance;
+afterEach(async () => app?.close());
+
+async function send(user: Client, method: string, url: string, body?: unknown, status = 200) {
+  const response = await user.request(method, url, body, await csrf(user));
+  expect(response.statusCode, response.body).toBe(status);
+  return response.json();
+}
+
+async function fixture() {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const anna = (await signIn(app, { login: "anna" })).user;
+  for (const profile of app.db.prepare("SELECT id,rights FROM access_profiles").all() as {
+    id: string;
+    rights: string;
+  }[]) {
+    const rights = JSON.parse(profile.rights);
+    delete rights.boards_space;
+    app.db.prepare("UPDATE access_profiles SET rights=? WHERE id=?").run(JSON.stringify(rights), profile.id);
+  }
+  const source = await send(
+    admin,
+    "POST",
+    "/api/v1/boards",
+    {
+      name: "Template source",
+      query: "type = story",
+      spaceId: "space-production",
+      lanes: "involvedTeams",
+    },
+    201,
+  );
+  const template = await send(admin, "POST", `/api/v1/boards/${source.id}/templates`, { name: "Reusable" }, 201);
+  return { admin, anna, source: source as Board, template, url: `/api/v1/board-templates/${template.id}/instantiate` };
+}
+
+test("readers without board configuration rights create private template instances and replay safely", async () => {
+  const { admin, anna, source, template, url } = await fixture();
+  const spaces = await send(anna, "GET", "/api/v1/spaces");
+  expect(spaces.items.every((space: { rights: string[] }) => !space.rights.includes("boards_space"))).toBe(true);
+  const templates = await send(anna, "GET", "/api/v1/board-templates");
+  expect(templates.items.some((item: { id: string }) => item.id === template.id)).toBe(true);
+  const options = { name: "My snapshot", requestId: "personal", version: template.version };
+  const board = await send(anna, "POST", url, options, 201);
+  const me = await send(anna, "GET", "/api/v1/me");
+  expect(board.owner).toEqual({ kind: "person", userId: me.user.id });
+  expect(board).toMatchObject({ query: source.query, lanes: source.lanes, zones: source.zones, canEdit: true });
+  expect((await send(anna, "POST", url, { ...options, spaceId: null }, 201)).id).toBe(board.id);
+  await send(anna, "POST", url, { ...options, name: "Changed request" }, 409);
+  await send(admin, "GET", `/api/v1/boards/${board.id}`, undefined, 404);
+  await send(
+    anna,
+    "POST",
+    url,
+    { name: "Unauthorized space board", requestId: "space", spaceId: "space-production" },
+    403,
+  );
+  const shared = await send(
+    admin,
+    "POST",
+    url,
+    { name: "Shared snapshot", requestId: "admin-space", spaceId: "space-production" },
+    201,
+  );
+  expect(shared.owner).toMatchObject({ kind: "space", spaceId: "space-production" });
+});
+
+test("personal template creation enforces source visibility, template version and owner input", async () => {
+  const { admin, anna, template, url } = await fixture();
+  await send(anna, "POST", url, { name: "Stale", requestId: "stale", version: template.version + 1 }, 409);
+  const forged = await send(
+    anna,
+    "POST",
+    url,
+    { name: "Forged owner", requestId: "forged", ownerId: "another-user" },
+    201,
+  );
+  const me = await send(anna, "GET", "/api/v1/me");
+  expect(forged.owner).toEqual({ kind: "person", userId: me.user.id });
+  const hidden = await send(
+    admin,
+    "POST",
+    "/api/v1/boards",
+    { name: "Hidden source", query: "", spaceId: "space-direction" },
+    201,
+  );
+  const hiddenTemplate = await send(admin, "POST", `/api/v1/boards/${hidden.id}/templates`, { name: "Hidden" }, 201);
+  const visible = await send(anna, "GET", "/api/v1/board-templates");
+  expect(visible.items.some((item: { id: string }) => item.id === hiddenTemplate.id)).toBe(false);
+  await send(
+    anna,
+    "POST",
+    `/api/v1/board-templates/${hiddenTemplate.id}/instantiate`,
+    { name: "Hidden copy", requestId: "hidden" },
+    404,
+  );
+});

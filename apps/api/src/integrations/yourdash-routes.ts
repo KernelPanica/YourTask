@@ -102,7 +102,142 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         response,
       },
     },
-    (request, reply) => tql.search(workViewer(request, reply), request.query),
+    (request, reply) => {
+      const viewer = workViewer(request, reply);
+      const result = tql.search(viewer, request.query);
+      const fullItems = result.items.filter((item) => !item.titleOnly);
+      if (!fullItems.length) return result;
+
+      const ids = fullItems.map((item) => item.id);
+      const marks = ids.map(() => "?").join(",");
+      const rows = db.prepare(
+        `SELECT t.id, t.start_date, t.end_date, t.history_incomplete, s.name AS status_name
+         FROM tickets t JOIN scheme_statuses s ON s.id = t.status_id
+         WHERE t.id IN (${marks})`,
+      ).all(...ids) as {
+        id: string;
+        start_date: string | null;
+        end_date: string | null;
+        history_incomplete: number;
+        status_name: string;
+      }[];
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const historyRows = db.prepare(
+        `SELECT ticket_id, at, to_value FROM ticket_history
+         WHERE field = 'status' AND ticket_id IN (${marks}) ORDER BY ticket_id, id`,
+      ).all(...ids) as { ticket_id: string; at: number; to_value: string | null }[];
+      const histories = new Map<string, { at: number; category: string }[]>();
+      for (const row of historyRows) {
+        if (!row.to_value) continue;
+        let category = "";
+        try {
+          const value = JSON.parse(row.to_value) as { raw?: { category?: unknown } };
+          if (typeof value.raw?.category === "string") category = value.raw.category;
+        } catch { continue; }
+        const periods = histories.get(row.ticket_id) ?? [];
+        periods.push({ at: row.at, category });
+        histories.set(row.ticket_id, periods);
+      }
+
+      return {
+        ...result,
+        items: result.items.map((item) => {
+          if (item.titleOnly) return item;
+          const row = byId.get(item.id);
+          const historyIncomplete = row?.history_incomplete === 1;
+          const periods = historyIncomplete || isAbsenceType(item.typeId)
+            ? []
+            : histories.get(item.id) ?? [];
+          const startedAt = periods.find((period) => period.category === "in_progress")?.at;
+          const doneAt = startedAt === undefined
+            ? undefined
+            : periods.find((period) => period.category === "done" && period.at >= startedAt)?.at;
+          return {
+            ...item,
+            timeline: {
+              statusName: row?.status_name ?? null,
+              startDate: row?.start_date ?? null,
+              endDate: row?.end_date ?? null,
+              observedStart: startedAt === undefined ? null : new Date(startedAt).toISOString(),
+              observedEnd: doneAt === undefined ? null : new Date(doneAt).toISOString(),
+              historyIncomplete,
+            },
+          };
+        }),
+      };
+    },
+  );
+
+  app.get<{ Querystring: { q: string; limit: number; offset: number } }>(
+    "/api/v1/integrations/yourdash/activity-tickets",
+    {
+      schema: {
+        tags: ["integrations"],
+        summary: "Bounded activity projections with the delegated viewer's ticket and history permissions",
+        security,
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            q: { type: "string", maxLength: 4000, default: "" },
+            limit: { type: "integer", minimum: 1, maximum: 20, default: 20 },
+            offset: { type: "integer", minimum: 0, default: 0 },
+          },
+        },
+        response,
+      },
+    },
+    (request, reply) => {
+      const viewer = workViewer(request, reply);
+      const result = tql.search(viewer, request.query);
+      return {
+        total: result.total,
+        items: result.items.map((summary) => {
+          if (summary.titleOnly) return { key: summary.key, titleOnly: true };
+          try {
+            // These are the same projections as the existing detail/history routes.
+            const ticket = tickets.get(viewer, summary.key);
+            const journal = projectTicketHistory(db, tickets, viewer, summary.key);
+            const { row } = tickets.load(viewer, summary.key);
+            const historyIncomplete = row.history_incomplete === 1;
+            return {
+              key: summary.key,
+              titleOnly: false,
+              detail: {
+                key: ticket.key,
+                title: ticket.title,
+                typeId: ticket.typeId,
+                statusId: ticket.statusId,
+                startDate: ticket.startDate,
+                endDate: ticket.endDate,
+                outcome: ticket.outcome,
+                cancelReason: Boolean(ticket.cancelReason),
+                updatedAt: ticket.updatedAt,
+                historyIncomplete,
+                people: { assignees: ticket.people.assignees.map(({ id }) => ({ id })) },
+              },
+              history: {
+                // Retain every timestamp so the consumer can detect changes after detail.updatedAt.
+                items: journal.items.map((entry) => ({
+                    id: entry.id,
+                    at: entry.at,
+                    field: entry.field,
+                    ...(entry.field === "people.assignees" ? { to: entry.to === null ? null : { raw: entry.to.raw } } : {}),
+                  })),
+              },
+              status: {
+                items: isAbsenceType(row.type_id) || historyIncomplete ? [] : tickets.history.statusPeriods(row.id),
+                ...(historyIncomplete ? { historyIncomplete } : {}),
+              },
+            };
+          } catch (error) {
+            if (!(error instanceof AppError) || ![403, 404].includes(error.status)) throw error;
+            // Access can be reduced after search, so omit all ticket content in that case.
+            return { key: summary.key, titleOnly: false };
+          }
+        }),
+      };
+    },
   );
 
   const params = {

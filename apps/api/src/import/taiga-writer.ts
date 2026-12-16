@@ -1,3 +1,4 @@
+import { jsonExtract } from "../db/product-sql.js";
 import type { HistoryValue } from "@yourtask/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "../db/index.js";
@@ -276,8 +277,8 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
           }
           const roadmap = db
             .prepare(
-              `SELECT max(json_extract(metadata, '$.startDate') IS NOT NULL) AS ownsStart,
-                    max(json_extract(metadata, '$.endDate') IS NOT NULL) AS ownsEnd
+              `SELECT max(CASE WHEN ${jsonExtract(db)}(metadata, '$.startDate') IS NOT NULL THEN 1 ELSE 0 END) AS "ownsStart",
+                    max(CASE WHEN ${jsonExtract(db)}(metadata, '$.endDate') IS NOT NULL THEN 1 ELSE 0 END) AS "ownsEnd"
               FROM import_records WHERE kind = 'roadmap' AND target_id = ?`,
             )
             .get(old) as { ownsStart: number | null; ownsEnd: number | null };
@@ -345,7 +346,7 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
               const user = personId(key, ticket.sourceKey);
               if (user)
                 db.prepare(
-                  "INSERT OR IGNORE INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, ?, ?)",
+                  `INSERT INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
                 ).run(old, user, role, position);
             });
           db.prepare(
@@ -358,7 +359,7 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
           emit({ kind: "ticket", sourceKey: ticket.sourceKey, state: "updated", targetId: old });
           spaces.add(space.id);
           for (const alias of ticket.aliases)
-            db.prepare("INSERT OR IGNORE INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)").run(old, alias);
+            db.prepare(`INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?) ON CONFLICT DO NOTHING`).run(old, alias);
           // Historical rows remain append-only. New comments/events are reconciled below.
           reconcileChildren(ticket, old);
           continue;
@@ -418,7 +419,7 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
             const user = personId(key, ticket.sourceKey);
             if (user)
               db.prepare(
-                "INSERT OR IGNORE INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, ?, ?)",
+                `INSERT INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
               ).run(id, user, role, position);
           });
         }
@@ -458,7 +459,7 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
         }
         reconcileChildren(ticket, id);
         for (const alias of ticket.aliases)
-          db.prepare("INSERT OR IGNORE INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?) ").run(id, alias);
+          db.prepare(`INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)  ON CONFLICT DO NOTHING`).run(id, alias);
       }
       for (const relation of input.relations) {
         if (existing("link", relation.sourceKey, relation)) continue;

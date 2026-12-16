@@ -14,3 +14,10 @@ e2e
 *.db
 .env
 .env.*
+.venv
+output
+evidence
+.audit
+.codex
+.playwright-cli
+apps/api/attachments

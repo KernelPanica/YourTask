@@ -2,7 +2,8 @@ import { recordSecurityEvent } from "../security/audit.js";
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, lt } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { LOCALES, type ErrorCode, type LoginMethod, type Me } from "@yourtask/contracts";
+import { LOCALES, isTaskLoginScreen, type ErrorCode, type LoginMethod, type Me } from "@yourtask/contracts";
+import { safeLoginReturn } from "./sdk-return-path.js";
 import type { AppConfig } from "../config.js";
 import type { Database, Orm } from "../db/index.js";
 import { authFlows, users } from "../db/schema.js";
@@ -104,9 +105,7 @@ function hash(value: string) {
 
 /** Только относительные пути внутри приложения — защита от открытого редиректа. */
 function safeReturnTo(value: unknown): string {
-  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
-  if (value.startsWith("/api/") || value.startsWith("/dev/")) return "/";
-  return value.slice(0, 500);
+  return safeLoginReturn(value, isTaskLoginScreen);
 }
 
 /** Профиль сессии; lens — «Смотреть как» / «Режим показа» (docs/adr/0014). */
@@ -149,6 +148,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     `${flowCookieName}=${value}; Max-Age=${maxAge}; Path=/api/v1/auth; HttpOnly; SameSite=Lax${config.secureCookies ? "; Secure" : ""}`;
 
   async function startFlow(reply: FastifyReply, method: LoginMethod, returnTo: string, requireMfa: boolean) {
+    returnTo = safeReturnTo(returnTo);
     const state = randomBytes(24).toString("base64url");
     const nonce = randomBytes(24).toString("base64url");
     const codeVerifier = randomBytes(48).toString("base64url");
@@ -179,14 +179,17 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       });
     } catch (error) {
       reply.log.error({ err: error }, "YourSpace authorization URL failed");
-      return failLogin(reply, "identity_provider_error");
+      return failLogin(reply, "identity_provider_error", returnTo);
     }
     return reply.header("Set-Cookie", flowCookie(state, FLOW_TTL_MS / 1000)).redirect(location, 302);
   }
 
-  function failLogin(reply: FastifyReply, code: ErrorCode) {
+  function failLogin(reply: FastifyReply, code: ErrorCode, returnTo = "/") {
     recordSecurityEvent(db, { id: null, name: "Sign-in" }, "auth.failure", { code });
-    return reply.header("Set-Cookie", flowCookie("", 0)).redirect(`/login?error=${code}`, 302);
+    const params = new URLSearchParams({ error: code });
+    const next = safeReturnTo(returnTo);
+    if (next !== "/") params.set("returnTo", next);
+    return reply.header("Set-Cookie", flowCookie("", 0)).redirect(`/login?${params}`, 302);
   }
 
   app.get(
@@ -223,7 +226,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
           additionalProperties: false,
           properties: {
             method: { type: "string", enum: ["password", "google"], default: "password" },
-            returnTo: { type: "string", maxLength: 500 },
+            returnTo: { type: "string" },
           },
         },
         response: { 302: { type: "null", description: "Redirect to YourSpace" }, ...problemResponses },
@@ -265,9 +268,9 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         .delete(authFlows)
         .where(eq(authFlows.stateHash, hash(state)))
         .run();
-      if (!flow || flow.expiresAt < Date.now()) return failLogin(reply, "login_expired");
-      if (error) return failLogin(reply, error === "mfa_unavailable" ? "mfa_required" : "login_failed");
-      if (!code) return failLogin(reply, "login_failed");
+      if (!flow || flow.expiresAt < Date.now()) return failLogin(reply, "login_expired", flow?.returnTo);
+      if (error) return failLogin(reply, error === "mfa_unavailable" ? "mfa_required" : "login_failed", flow.returnTo);
+      if (!code) return failLogin(reply, "login_failed", flow.returnTo);
 
       let identity;
       try {
@@ -275,10 +278,10 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       } catch (exchangeError) {
         if (exchangeError instanceof IdentityProviderError && exchangeError.rejected) {
           request.log.info({ reason: exchangeError.message }, "YourSpace sign-in rejected");
-          return failLogin(reply, "login_failed");
+          return failLogin(reply, "login_failed", flow.returnTo);
         }
         request.log.error({ err: exchangeError }, "YourSpace code exchange failed");
-        return failLogin(reply, "identity_provider_error");
+        return failLogin(reply, "identity_provider_error", flow.returnTo);
       }
 
       try {
@@ -298,19 +301,19 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       } catch (provisionError) {
         if (provisionError instanceof AppError) {
           request.log.warn({ subject: identity.subject, code: provisionError.code }, provisionError.message);
-          return failLogin(reply, provisionError.code);
+          return failLogin(reply, provisionError.code, flow.returnTo);
         }
         throw provisionError;
       }
       if (user.deactivatedAt !== null) {
         request.log.warn({ userId: user.id }, "Sign-in of a deactivated person was refused");
-        return failLogin(reply, "account_deactivated");
+        return failLogin(reply, "account_deactivated", flow.returnTo);
       }
       if ((user.role === "superadmin" || config.bootstrapAdminSubject === identity.subject) && !identity.mfa) {
         // Администратору нужна вторая проверка: просим YourSpace о step-up один раз.
         if (!flow.requireMfa) return startFlow(reply, flow.method, flow.returnTo, true);
         request.log.warn({ userId: user.id }, "Superadmin sign-in without a second factor was refused");
-        return failLogin(reply, "mfa_required");
+        return failLogin(reply, "mfa_required", flow.returnTo);
       }
 
       if (request.auth) sessions.revoke(request.auth.realUser.id, request.auth.session.id);
@@ -330,7 +333,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
           sessionCookie(session.token, session.maxAgeSeconds, config.secureCookies),
           flowCookie("", 0),
         ])
-        .redirect(flow.returnTo, 302);
+        .redirect(safeReturnTo(flow.returnTo), 302);
     },
   );
 

@@ -60,7 +60,7 @@ export function CatalogReportPage() {
             </Button>
           </Card>
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table responsive-records">
               <thead>
                 <tr>
                   <th scope="col">{t("catalog.person")}</th>
@@ -71,17 +71,17 @@ export function CatalogReportPage() {
               <tbody>
                 {data.rows.map((row) => (
                   <tr key={row.person.id}>
-                    <td>
+                    <td data-label={t("catalog.person")}>
                       <Link className="link-row" to={`/people/${row.person.id}`}>
                         {row.person.name}
                       </Link>
                       {row.person.email ? <span className="data-table__sub">{row.person.email}</span> : null}
                       {row.person.deactivated ? <Badge variant="warning">{t("people.deactivated")}</Badge> : null}
                     </td>
-                    <td>
+                    <td data-label={t("catalog.match")}>
                       <Badge variant={VARIANT[row.match]}>{t(`catalog.match.${row.match}` as MessageKey)}</Badge>
                     </td>
-                    <td>{row.match === "unresolved" ? <ResolveRow row={row} /> : "—"}</td>
+                    <td data-label={t("catalog.action")}>{row.match === "unresolved" ? <ResolveRow row={row} /> : "—"}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,3 +1,4 @@
+import { navigationUrl } from "./navigation-url.js";
 import type { FastifyPluginAsync } from "fastify";
 import { requireAuth, requireSuperadmin, type UserRow } from "./auth/sessions.js";
 import { accessService } from "./access/service.js";
@@ -24,37 +25,35 @@ interface Input {
   regulationUrl?: string | null;
 }
 
-/** Browser navigation only: the API never fetches regulation documents. */
-export function safeRegulationUrl(value?: string | null) {
-  if (!value?.trim()) return null;
-  const text = value.trim();
-  const invalid = () =>
-    new AppError(400, "validation_failed", "Use an HTTPS YourWiki document URL without credentials", [
-      { field: "regulationUrl", message: "unsafe URL" },
-    ]);
-  if (/[\\\u0000-\u0020\u007f]/.test(text)) throw invalid();
-  try {
-    const url = new URL(text);
-    if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw invalid();
-    return url.href;
-  } catch {
-    throw invalid();
-  }
+/** Validate against the public installation URL, including its optional mount path. */
+function regulationTarget(value: string, wikiBase?: string): string | null {
+  const target = navigationUrl(value);
+  if (!target || !wikiBase) return null;
+  const url = new URL(target);
+  const base = new URL(wikiBase);
+  const mount = base.pathname.replace(/\/+$/, "");
+  if (url.protocol !== "https:" || url.origin !== base.origin) return null;
+  if (
+    mount &&
+    (/%(?:2f|5c|25)/i.test(url.pathname) || (url.pathname !== mount && !url.pathname.startsWith(mount + "/")))
+  )
+    return null;
+  return target;
 }
 
-export function processHintService(db: Database) {
+export function processHintService(db: Database, wikiBase?: string) {
   function targets(user: UserRow): Target[] {
     const spaces = accessService(db).visibleSpaceIds(user);
     const catalog = (table: string, kind: Kind) =>
       (
-        db.prepare(`SELECT id AS targetId, name FROM ${table} WHERE ${visibleSql(user)}`).all() as Omit<
+        db.prepare(`SELECT id AS "targetId", name FROM ${table} WHERE ${visibleSql(user)}`).all() as Omit<
           Target,
           "kind"
         >[]
       ).map((row) => ({ ...row, kind, canEdit: user.role === "superadmin" }));
     const statuses = db
       .prepare(
-        `SELECT s.id AS targetId, s.name || ' · ' || t.name || CASE WHEN sp.name IS NULL THEN '' ELSE ' · ' || sp.name END AS name, sc.space_id AS spaceId FROM scheme_statuses s JOIN status_schemes sc ON sc.id = s.scheme_id JOIN ticket_types t ON t.id = sc.type_id LEFT JOIN spaces sp ON sp.id = sc.space_id WHERE ${visibleSql(user, "t.is_test")}`,
+        `SELECT s.id AS "targetId", s.name || ' · ' || t.name || CASE WHEN sp.name IS NULL THEN '' ELSE ' · ' || sp.name END AS name, sc.space_id AS "spaceId" FROM scheme_statuses s JOIN status_schemes sc ON sc.id = s.scheme_id JOIN ticket_types t ON t.id = sc.type_id LEFT JOIN spaces sp ON sp.id = sc.space_id WHERE ${visibleSql(user, "t.is_test")}`,
       )
       .all() as { targetId: string; name: string; spaceId: string | null }[];
     return [
@@ -90,7 +89,7 @@ export function processHintService(db: Database) {
       const allowed = targets(user);
       const rows = db
         .prepare(
-          `SELECT kind, target_id AS targetId, text_ru AS textRu, text_en AS textEn, regulation_url AS regulationUrl FROM process_hints WHERE ${visibleSql(user)} ORDER BY is_test DESC`,
+          `SELECT kind, target_id AS "targetId", text_ru AS "textRu", text_en AS "textEn", regulation_url AS "regulationUrl" FROM process_hints WHERE ${visibleSql(user)} ORDER BY is_test DESC`,
         )
         .all() as Hint[];
       const seen = new Set<string>();
@@ -99,7 +98,13 @@ export function processHintService(db: Database) {
         const key = `${row.kind}:${row.targetId}`;
         if (!target || seen.has(key)) return [];
         seen.add(key);
-        return [{ ...row, ...target }];
+        return [
+          {
+            ...row,
+            ...target,
+            regulationUrl: row.regulationUrl ? regulationTarget(row.regulationUrl, wikiBase) : null,
+          },
+        ];
       });
       return { items, targets: allowed };
     },
@@ -110,7 +115,12 @@ export function processHintService(db: Database) {
         const textEn = input.textEn.trim();
         if (!textRu && !textEn)
           throw new AppError(400, "validation_failed", "Enter process guidance in Russian or English");
-        const regulationUrl = safeRegulationUrl(input.regulationUrl);
+        const value = input.regulationUrl?.trim();
+        const regulationUrl = value ? regulationTarget(value, wikiBase) : null;
+        if (value && !regulationUrl)
+          throw new AppError(400, "validation_failed", "Use an HTTPS URL from the configured YourWiki installation", [
+            { field: "regulationUrl", message: "URL must belong to the configured YourWiki" },
+          ]);
         db.prepare(
           `INSERT INTO process_hints(kind,target_id,text_ru,text_en,regulation_url,is_test,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,target_id,is_test) DO UPDATE SET text_ru=excluded.text_ru,text_en=excluded.text_en,regulation_url=excluded.regulation_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
         ).run(kind, targetId, textRu, textEn, regulationUrl, user.isTest ? 1 : 0, user.id, Date.now());
@@ -128,8 +138,11 @@ export function processHintService(db: Database) {
   };
 }
 
-export const processHintRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db }) => {
-  const service = processHintService(db);
+export const processHintRoutes: FastifyPluginAsync<{ db: Database; wikiBase: string | undefined }> = async (
+  app,
+  { db, wikiBase },
+) => {
+  const service = processHintService(db, wikiBase);
   function editor(request: Parameters<typeof requireAuth>[0], kind: Kind, targetId: string) {
     const { user } = requireAuth(request);
     const target = service.target(user, kind, targetId);

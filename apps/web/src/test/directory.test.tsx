@@ -38,7 +38,7 @@ const person = {
     availabilityHours: 20,
     giteaLogin: null,
     perforceLogin: null,
-    masked: { phone: "+… 42", extraEmail: null, birthDate: "…", comments: null, unavailabilityRisk: null },
+    masked: { phone: "…", extraEmail: null, birthDate: "…", comments: null, unavailabilityRisk: null },
     profileUrl: "https://id.example.test/people/petr",
     syncedAt: "2026-11-17T10:00:00.000Z",
   },
@@ -90,7 +90,7 @@ describe("directory", () => {
     renderApp("/people/p1");
     expect(await screen.findByRole("heading", { name: "Профиль YourSpace" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "@petr_x" })).toHaveAttribute("href", "https://t.me/petr_x");
-    expect(screen.getByText("+… 42")).toBeInTheDocument();
+    expect(screen.getByText("Телефон").nextElementSibling).toHaveTextContent(/^…\s*·/);
     expect(screen.getByText("1 г 8 мес")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Открыть профиль в YourSpace" })).toHaveAttribute(
       "href",

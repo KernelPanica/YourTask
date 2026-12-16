@@ -1,3 +1,4 @@
+import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import {
   accessLevel,
   RIGHTS,
@@ -189,7 +190,7 @@ export function accessService(db: Database) {
     const coordinated = lens
       ? new Set<string>()
       : ids(
-          "SELECT id FROM tickets WHERE deleted_at IS NULL AND field_values ->> '$.team' IS NULL AND field_values ->> '$.coordinator' = ?",
+          `SELECT id FROM tickets WHERE deleted_at IS NULL AND ${jsonExtract(db)}(field_values, '$.team') IS NULL AND ${jsonExtract(db)}(field_values, '$.coordinator') = ?`,
           viewer.id,
         );
     const pmProfile = db.prepare("SELECT rights FROM access_profiles WHERE id = 'profile-team-pm'").get() as
@@ -251,7 +252,7 @@ export function accessService(db: Database) {
       }
       for (const item of db
         .prepare(
-          `WITH requested AS (SELECT value AS id FROM json_each(?))
+          `WITH requested AS (SELECT value AS id FROM ${jsonEach(db)}(?))
            SELECT r.ticket_id AS t, r.source_id AS s, src.visibility AS v FROM requested
            JOIN ticket_restrictions r ON r.ticket_id = requested.id
            JOIN tickets src ON src.id = r.source_id
@@ -386,7 +387,7 @@ export function accessService(db: Database) {
         if (
           db
             .prepare(
-              `SELECT 1 FROM spaces s WHERE s.id NOT IN (SELECT value FROM json_each(?))
+              `SELECT 1 FROM spaces s WHERE s.id NOT IN (SELECT value FROM ${jsonEach(db)}(?))
           AND EXISTS (SELECT 1 FROM tickets t WHERE t.space_id = s.id) LIMIT 1`,
             )
             .get(JSON.stringify(spaces))
@@ -400,7 +401,7 @@ export function accessService(db: Database) {
         const masks = db
           .prepare(
             `SELECT f.key FROM field_masks m JOIN ticket_fields f ON f.id = m.field_id
-           WHERE m.profile_id IN (SELECT value FROM json_each(?))`,
+           WHERE m.profile_id IN (SELECT value FROM ${jsonEach(db)}(?))`,
           )
           .all(JSON.stringify(profiles)) as { key: string }[];
         if (masks.some(({ key }) => queriedFields.has(key))) return false;
@@ -409,6 +410,18 @@ export function accessService(db: Database) {
     },
     evaluate(viewer: UserRow, ticketId: string, ctx?: ViewerContext): TicketAccess {
       return evaluateMany(viewer, [ticketId], ctx).get(ticketId) ?? NONE;
+    },
+
+    /** Only unrestricted grants can authorize delegation throughout a space. */
+    delegationRights(viewer: UserRow, spaceId: string): ProfileRights {
+      const rights: ProfileRights = {};
+      for (const grant of context(viewer).grants) {
+        if ((grant.spaceId && grant.spaceId !== spaceId) || grant.branchId || grant.fieldKey) continue;
+        for (const right of RIGHTS) {
+          rights[right] = [...new Set([...(rights[right] ?? []), ...(grant.rights[right] ?? [])])];
+        }
+      }
+      return rights;
     },
 
     /** Права в пространстве хотя бы в части тикетов: выдачи на всё пространство или шире. */
@@ -423,7 +436,11 @@ export function accessService(db: Database) {
             | undefined;
           if (branch?.space_id !== spaceId) continue;
         }
-        for (const right of RIGHTS) if (grant.rights[right]?.length) rights.add(right);
+        for (const right of RIGHTS) {
+          // Space settings and owner status require a space-wide delegation.
+          if (right === "grant" && (grant.branchId || grant.fieldKey || !grant.rights.grant?.includes("all"))) continue;
+          if (grant.rights[right]?.length) rights.add(right);
+        }
       }
       return rights;
     },
@@ -494,7 +511,9 @@ export function accessService(db: Database) {
       const parentsOf = db.prepare("SELECT parent_id AS id FROM ticket_parents WHERE child_id = ?");
       const existing = db.prepare("SELECT source_id AS id FROM ticket_restrictions WHERE ticket_id = ?");
       const remove = db.prepare("DELETE FROM ticket_restrictions WHERE ticket_id = ?");
-      const insert = db.prepare("INSERT OR IGNORE INTO ticket_restrictions (ticket_id, source_id) VALUES (?, ?)");
+      const insert = db.prepare(
+        `INSERT INTO ticket_restrictions (ticket_id, source_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+      );
       for (const id of topo(subtree)) {
         const visibility = own.get(id) ?? null;
         let list: string[];

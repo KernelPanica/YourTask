@@ -1,4 +1,8 @@
+import { onboardingRoutes } from "./onboarding.js";
+import { apiKeyRoutes } from "./api-keys/routes.js";
+import { apiKeyPagePaths } from "./sdk-api-key-management.js";
 import { sourceLinkRoutes } from "./tickets/source-links.js";
+import { installMaintenanceGate, maintenanceJob, maintenanceRoutes, maintenanceService } from "./maintenance.js";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -6,13 +10,15 @@ import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import fastifySwagger from "@fastify/swagger";
 import fastifySwaggerUi from "@fastify/swagger-ui";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { loadConfig, type AppConfig } from "./config.js";
 import { migrate, openDatabase, orm as createOrm, type Database } from "./db/index.js";
 import { problemResponses, registerErrorHandling, sendProblem } from "./errors.js";
 import { DevYourSpace, devYourSpaceRoutes } from "./auth/dev-yourspace.js";
 import { OidcYourSpace } from "./auth/oidc-provider.js";
-import type { IdentityProvider } from "./auth/provider.js";
+import { IdentityProviderError, type IdentityProvider } from "./auth/provider.js";
+import { IdentityChecks, IdentityStatusUnavailable } from "./auth/sdk-identity-freshness.js";
+import { SqlSessionOutages } from "./auth/sdk-session-outage.js";
 import { authRoutes } from "./auth/routes.js";
 import { accessRoutes } from "./access/routes.js";
 import {
@@ -58,7 +64,8 @@ import { productRoutes } from "./products.js";
 import { historyService } from "./tickets/history.js";
 import { numberingService } from "./tickets/numbering.js";
 import { treeStore } from "./tickets/tree.js";
-import { readCookie, sessionCookieName, SessionStore } from "./auth/sessions.js";
+import { createSessionRepository, sessionType } from "./auth/installed-sessions.js";
+import { clearSessionCookie, readCookie, sessionCookieName, SessionStore, type Auth } from "./auth/sessions.js";
 import { spaceRoutes } from "./spaces/routes.js";
 import { dataVolumes, monitorRoutes, monitorWebhook } from "./ops/monitor.js";
 import { spaceExportRoutes } from "./ops/space-export.js";
@@ -84,6 +91,8 @@ export const VERSION = "0.1.0";
 
 export interface CreateAppOptions {
   config?: AppConfig;
+  /** Explicit test-only migration probe. Never selected by deployment environment. */
+  databaseProbe?: { database: Database; migrate: (db: Database) => void };
   /** Каталог собранного веб-интерфейса; по умолчанию apps/web/dist. */
   webRoot?: string;
   /** Подмена провайдера YourSpace (для тестов OIDC). */
@@ -126,6 +135,7 @@ const APP_CONTENT_SECURITY_POLICY = [
 
 export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
+  if (config.sessionType !== sessionType) throw new Error("Session provider differs from the installed build");
   const app = Fastify({
     trustProxy: config.trustProxy,
     genReqId: () => randomUUID(),
@@ -149,9 +159,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     },
   });
 
-  const db = openDatabase(config.databasePath);
+  if (options.databaseProbe && config.profile !== "test")
+    throw new Error("Database probe is available only in the test profile");
+  const db = options.databaseProbe?.database ?? openDatabase(config.databasePath, config.databaseUrl);
   try {
-    migrate(db);
+    if (options.databaseProbe) options.databaseProbe.migrate(db);
+    else migrate(db);
   } catch (error) {
     db.close();
     throw error;
@@ -162,15 +175,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     db.close();
   });
   const orm = createOrm(db);
-  if (config.seedTestData) seedTestData(db);
-  // Номера в потоке: первое заполнение после миграции (YT-11, docs/adr/0017).
-  numberingService(db, treeStore(db), historyService(db)).ensure();
+  if (!maintenanceService(db).state().enabled) {
+    if (config.seedTestData) seedTestData(db);
+    // Номера в потоке: первое заполнение после миграции (YT-11, docs/adr/0017).
+    numberingService(db, treeStore(db), historyService(db)).ensure();
+  }
 
   registerErrorHandling(app);
+  let resolveMaintenanceAuth: (request: FastifyRequest) => Auth | null = () => null;
+  const installMaintenanceRelease = installMaintenanceGate(app, db, (request) => resolveMaintenanceAuth(request));
   app.addHook("onSend", async (request, reply) => {
     reply.header("x-request-id", request.id);
     reply.header("X-Content-Type-Options", "nosniff");
-    reply.header("Referrer-Policy", "no-referrer");
+    reply.header("Referrer-Policy", (apiKeyPagePaths as readonly string[]).includes(request.url.split("?")[0] ?? "") ? "same-origin" : "no-referrer");
     reply.header("X-Frame-Options", "DENY");
     if (request.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
     if (
@@ -232,6 +249,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
             bearerFormat: "Ed25519 JWT",
             description: "Short-lived YourSpace assertion bound to the real viewer and target profile",
           },
+          productApiKey: { type: "http", scheme: "bearer", description: "Local tickets:read API key issued at /API" },
           botNotificationCredential: {
             type: "http",
             scheme: "bearer",
@@ -256,11 +274,61 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(fastifySwaggerUi, { routePrefix: "/api/docs", staticCSP: true });
   app.get("/api/openapi.json", { schema: { hide: true } }, async () => app.swagger());
 
-  const sessions = new SessionStore(orm, config.secretKey, config.sessionTtlHours, config.sessionIdleMinutes);
+  const sessionRepository = createSessionRepository(orm, config);
+  if (sessionRepository)
+    beforeClose.push(async () => {
+      await sessionRepository.close();
+    });
+  const sessions = new SessionStore(
+    orm,
+    config.secretKey,
+    config.sessionTtlHours,
+    config.sessionIdleMinutes,
+    sessionRepository,
+  );
+  let provider = options.provider;
+  let devCatalog: DevCatalog | undefined;
+  if (!provider) {
+    if (config.yourspace.mode === "dev") {
+      devCatalog = new DevCatalog(db);
+      provider = new DevYourSpace(devCatalog);
+    } else {
+      provider = new OidcYourSpace(config.yourspace, fetch, config.authProvider === "external");
+    }
+  }
+  const liveProvider = provider instanceof OidcYourSpace && config.yourspace.mode === "oidc" ? provider : null;
+  const ownerIdentity = new IdentityChecks<boolean>(5_000);
+  const sessionOutages = liveProvider ? new SqlSessionOutages(db) : undefined;
+  const identitySubject = (userId: string) => {
+    if (config.yourspace.mode !== "oidc") return;
+    return (db.prepare("SELECT subject FROM identity_bindings WHERE user_id=? AND issuer=?")
+      .get(userId, config.yourspace.issuer) as { subject: string } | undefined)?.subject;
+  };
+  const ownerStatus = liveProvider ? async (userId: string) => {
+    const subject = identitySubject(userId);
+    if (!subject) return false;
+    return ownerIdentity.check(subject, async () => {
+      if (config.authProvider === "yourspace") {
+        const status = await liveProvider.directoryStatus(subject);
+        return status.active && status.role === "superadmin";
+      }
+      const status = await liveProvider.externalStatus(subject);
+      if (status) return status.active && status.admin;
+      for (const token of sessions.identityTokens(userId).slice(0, 3)) {
+        try {
+          const admin = await liveProvider.userinfoAdmin(token, subject);
+          if (admin !== undefined) return admin;
+        }
+        catch (error) { if (!(error instanceof IdentityProviderError) || !error.rejected) throw error; }
+      }
+      throw new IdentityStatusUnavailable();
+    });
+  } : undefined;
   app.decorateRequest("auth", null);
   const configuredSessionCookie = sessionCookieName(config.secureCookies);
-  app.addHook("onRequest", async (request) => {
-    if (!request.url.startsWith("/api/")) return;
+  resolveMaintenanceAuth = (request) => sessions.resolve(readCookie(request, configuredSessionCookie), false);
+  app.addHook("onRequest", async (request, reply) => {
+    if (!request.url.startsWith("/api/") && !(apiKeyPagePaths as readonly string[]).includes(request.url.split("?")[0] ?? "")) return;
     const path = request.url.split("?")[0];
     if (
       path === BOT_NOTIFICATION_FEED ||
@@ -271,8 +339,46 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     )
       return;
     const isBackgroundRead =
-      request.method === "GET" && (path === "/api/v1/events" || path === "/api/v1/notifications");
-    request.auth = sessions.resolve(readCookie(request, configuredSessionCookie), !isBackgroundRead);
+      request.method === "GET" && (path === "/api/v1/events" || path === "/api/v1/notifications" || path === "/api/session/heartbeat");
+    request.auth = sessions.resolve(
+      readCookie(request, configuredSessionCookie),
+      !isBackgroundRead && !maintenanceService(db).state().enabled,
+    );
+    const session = request.auth?.session;
+    if (session) {
+      const outage = sessionOutages?.deadline(session.id);
+      if (readCookie(request,"yws_expired_session") === session.id || (outage !== undefined && outage <= Date.now())) {
+        sessions.revoke(request.auth!.realUser.id, session.id);
+        sessionOutages?.clear(session.id);
+        request.auth = null;
+        reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
+      }
+    }
+  });
+  app.get("/api/session/heartbeat", { schema: { hide: true } }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const auth = request.auth;
+    if (!auth) return reply.code(401).send({code:"unauthenticated",requestId:request.id});
+    if (liveProvider && sessionOutages) {
+      let accepted = false;
+      try {
+        accepted = await liveProvider.checkAvailability(sessions.yourspaceToken(auth.session),identitySubject(auth.realUser.id));
+      } catch {
+        const expiresAt = sessionOutages.fail(auth.session.id,auth.session.expiresAt);
+        if (expiresAt > Date.now())
+          return reply.code(503).send({state:"degraded",code:"IDENTITY_UNAVAILABLE",expiresAt,sessionId:auth.session.id,requestId:request.id});
+      }
+      const deadline = sessionOutages.deadline(auth.session.id);
+      if (deadline !== undefined) sessionOutages.clear(auth.session.id);
+      if (!accepted || (deadline !== undefined && deadline <= Date.now())) {
+        sessions.revoke(auth.realUser.id,auth.session.id);
+        reply.header("Set-Cookie",clearSessionCookie(config.secureCookies));
+        return reply.code(401).send({code:"unauthenticated",requestId:request.id});
+      }
+      if (!sessions.resolve(readCookie(request,configuredSessionCookie),false))
+        return reply.code(401).send({code:"unauthenticated",requestId:request.id});
+    }
+    return {state:"ok",sessionId:auth.session.id};
   });
   // Пакет уведомлений на запрос (R-2.27, docs/adr/0024): события копятся до ответа; удачный ответ — одно
   // сообщение на получателя в массовой операции, ошибка — ничего (транзакция откатилась, и рассказывать не о чем).
@@ -296,6 +402,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     const path = request.url.split("?")[0] ?? "";
     if (
       !path.startsWith("/api/v1/") ||
+      path === "/api/v1/admin/maintenance" ||
+      path === "/api/v1/admin/backup" ||
+      path === "/api/v1/admin/backup/run" ||
       path.startsWith("/api/v1/auth") ||
       path.endsWith("/prefs") ||
       path === BOT_NOTIFICATION_CREDENTIALS ||
@@ -308,24 +417,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       return;
     ticketsChanged(db, request.auth?.user.id ?? null);
   });
+  installMaintenanceRelease();
 
-  let provider = options.provider;
-  let devCatalog: DevCatalog | undefined;
-  if (!provider) {
-    if (config.yourspace.mode === "dev") {
-      devCatalog = new DevCatalog(db);
-      provider = new DevYourSpace(devCatalog);
-    } else {
-      provider = new OidcYourSpace(config.yourspace, fetch, config.authProvider === "external");
-    }
-  }
   if (provider instanceof DevYourSpace) {
     devCatalog = provider.catalog;
     await app.register(devYourSpaceRoutes, { provider });
   }
   // Pin the issuer for legacy YourSpace subjects before any directory writes.
   // Changing providers must not silently transfer existing accounts or rights.
-  if (config.authProvider === "yourspace" && config.yourspace.mode === "oidc") {
+  if (
+    config.authProvider === "yourspace" &&
+    config.yourspace.mode === "oidc" &&
+    !maintenanceService(db).state().enabled
+  ) {
     const issuer = config.yourspace.issuer;
     db.transaction(() => {
       const previous = db.prepare("SELECT value FROM catalog_state WHERE key = 'identity_issuer'").get() as
@@ -333,10 +437,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
         | undefined;
       if (previous && previous.value !== issuer)
         throw new Error("YourSpace issuer changed; explicit identity migration required");
-      db.prepare("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('identity_issuer', ?)").run(issuer);
+      db.prepare(`INSERT INTO catalog_state (key, value) VALUES ('identity_issuer', ?) ON CONFLICT DO NOTHING`).run(
+        issuer,
+      );
       db.prepare(
-        `INSERT OR IGNORE INTO identity_bindings (issuer, subject, user_id)
-        SELECT ?, yourspace_subject, id FROM users WHERE yourspace_subject IS NOT NULL`,
+        `INSERT INTO identity_bindings (issuer, subject, user_id)
+        SELECT ?, yourspace_subject, id FROM users WHERE yourspace_subject IS NOT NULL ON CONFLICT DO NOTHING`,
       ).run(issuer);
     })();
   }
@@ -418,7 +524,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   );
 
   await app.register(authRoutes, { db, config, orm, provider, sessions, catalog: catalogSync });
-  const backups = backupService(db, config.backup, config.databasePath, config.attachmentsPath);
+  await app.register(maintenanceRoutes, { db });
+  await app.register(onboardingRoutes, { db });
+  await app.register(apiKeyRoutes, { db, origin: new URL(config.publicUrl).origin, ownerStatus });
+  const backups = backupService(db, config.backup, config.databasePath, config.attachmentsPath, config.databaseUrl);
   await app.register(backupRoutes, { service: backups });
   app.addHook("onReady", async () => backups.start());
   beforeClose.push(() => backups.stop());
@@ -513,7 +622,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     });
     notifier(db).enableEmailQueue();
     const timer = setInterval(() => {
-      void worker.run().catch(() => app.log.error("Notification email worker failed"));
+      void maintenanceJob(db, () => worker.run()).catch(() => app.log.error("Notification email worker failed"));
     }, 60_000);
     timer.unref();
     beforeClose.push(async () => {
@@ -530,7 +639,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       sessions.resolve(readCookie(request, configuredSessionCookie), false)?.session.id === request.auth?.session.id,
   });
   await app.register(boardTemplateRoutes, { db, keyPrefix: config.ticketKeyPrefix });
-  await app.register(processHintRoutes, { db });
+  await app.register(processHintRoutes, {
+    db,
+    wikiBase: config.yourwiki.mode === "api" ? config.yourwiki.url : config.siteUrls.yourwiki,
+  });
   await app.register(milestoneRoutes, { db });
   await app.register(pinnedLinkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   // Переключатель сайтов YourSpace (docs/site-switcher.md в YourSpace).

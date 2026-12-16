@@ -172,9 +172,11 @@ test("snapshot rejects missing attachment bytes instead of publishing an incompl
   simple.exec(
     "CREATE TABLE attachments(storage_key TEXT,sha256 TEXT,size INTEGER); INSERT INTO attachments VALUES('missing','abc',1)",
   );
+  simple.exec(readFileSync("drizzle/0044_maintenance.sql", "utf8"));
   const staging = join(root, "stage");
   mkdirSync(staging);
   await expect(stageBackup(simple, join(root, "attachments"), staging)).rejects.toThrow();
+  expect(readdirSync(staging)).toContain("yourtask.db");
   simple.close();
 });
 

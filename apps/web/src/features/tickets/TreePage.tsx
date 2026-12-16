@@ -40,7 +40,7 @@ export function TreePage() {
       {tree.isError ? <ErrorState error={tree.error} /> : null}
       {tree.data ? (
         <>
-          <MechanicHint id="tree" />
+          <MechanicHint compact id="tree" />
           <TreeView tree={tree.data} />
           {!tree.data.roots.length ? (
             <div className="form-stack">

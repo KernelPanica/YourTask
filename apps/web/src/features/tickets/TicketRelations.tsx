@@ -35,6 +35,7 @@ import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
 import { ParentTraces } from "../trash/Trash";
 import "./ticket-detail.css";
+import { EmptyTicketSection } from "./TicketDetailControls";
 
 /** Полоса прогресса: дети и пункты чеклиста, общие считаются один раз (R-2.12). Число рядом — не только цвет. */
 export function ProgressBar({ progress, label }: { progress: Progress; label?: string }) {
@@ -179,26 +180,35 @@ export function QuickLinkCreate({
       <CreateRecordForm
         label={label}
         pending={create.isPending}
-        titleField={{ label, hint: t("relations.quickHint"), value: title, onChange: setTitle, maxLength: 500, required: true, autoFocus: true }}
-        actions={        <div className="dialog-actions">
-          <Button disabled={create.isPending} onClick={close} type="button" variant="secondary">
-            {t("common.cancel")}
-          </Button>
-          <Button
-            aria-label={t("relations.create")}
-            disabled={!title.trim()}
-            loading={create.isPending}
-            type="submit"
-            variant="secondary"
-          >
-            <Plus aria-hidden="true" size={16} /> {t("relations.create")}
-          </Button>
-        </div>
-}
+        titleField={{
+          label,
+          hint: t("relations.quickHint"),
+          value: title,
+          onChange: setTitle,
+          maxLength: 500,
+          required: true,
+          autoFocus: true,
+        }}
+        actions={
+          <div className="dialog-actions">
+            <Button disabled={create.isPending} onClick={close} type="button" variant="secondary">
+              {t("common.cancel")}
+            </Button>
+            <Button
+              aria-label={t("relations.create")}
+              disabled={!title.trim()}
+              loading={create.isPending}
+              type="submit"
+              variant="secondary"
+            >
+              <Plus aria-hidden="true" size={16} /> {t("relations.create")}
+            </Button>
+          </div>
+        }
         className="form-stack"
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
-          if (!title.trim() || create.isPending || !allowed.some(space => space.id === spaceId)) return;
+          if (!title.trim() || create.isPending || !allowed.some((space) => space.id === spaceId)) return;
           create.mutate(
             {
               title: title.trim(),
@@ -226,12 +236,32 @@ export function QuickLinkCreate({
             onChange={setTypeId}
           />
           {relation === "child" && siblings.length ? (
-            <OptionPicker label={t("flow.place")} value={beforeKey} onChange={setBeforeKey} options={[{value:"",label:t("flow.atEnd")}, ...siblings.map(sibling => ({value:sibling.key,label:t("flow.before",{what:`${sibling.number ? `${sibling.number} · ` : ""}${sibling.key} ${sibling.title}`})}))]} />
+            <OptionPicker
+              label={t("flow.place")}
+              value={beforeKey}
+              onChange={setBeforeKey}
+              options={[
+                { value: "", label: t("flow.atEnd") },
+                ...siblings.map((sibling) => ({
+                  value: sibling.key,
+                  label: t("flow.before", {
+                    what: `${sibling.number ? `${sibling.number} · ` : ""}${sibling.key} ${sibling.title}`,
+                  }),
+                })),
+              ]}
+            />
           ) : null}
-          <OptionPicker label={t("relations.space")} value={spaceId} onChange={setSpaceId} options={[
-            ...(allowed.some(space => space.id === ticket.spaceId) ? [] : [{ value: ticket.spaceId, label: t("relations.noCreateHere"), disabled: true }]),
-            ...allowed.map(space => ({value: space.id, label:space.name})),
-          ]} />
+          <OptionPicker
+            label={t("relations.space")}
+            value={spaceId}
+            onChange={setSpaceId}
+            options={[
+              ...(allowed.some((space) => space.id === ticket.spaceId)
+                ? []
+                : [{ value: ticket.spaceId, label: t("relations.noCreateHere"), disabled: true }]),
+              ...allowed.map((space) => ({ value: space.id, label: space.name })),
+            ]}
+          />
         </div>
       </CreateRecordForm>
     </Dialog>
@@ -370,11 +400,11 @@ export function RelationsCard({ ticket, spaceSlug }: { ticket: Ticket; spaceSlug
       <ParentTraces spaceSlug={spaceSlug} ticket={ticket} />
       <div className="page-actions">
         <Button onClick={() => setAdding(adding === "child" ? null : "child")} variant="secondary">
-          <Plus aria-hidden="true" size={16} /> {t("relations.newChild")}
+          {t("relations.newChild")}
         </Button>
         {canMove ? (
           <Button onClick={() => setAdding(adding === "parent" ? null : "parent")} variant="secondary">
-            <Plus aria-hidden="true" size={16} /> {t("relations.newParent")}
+            {t("relations.newParent")}
           </Button>
         ) : null}
       </div>
@@ -445,121 +475,123 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
   const failed = [add, remove, request].find((mutation) => mutation.isError);
   const items = links.data?.items ?? [];
   return (
-    <Card className="ticket-section">
-      <h2>{t("weblinks.title")}</h2>
-      <Notice
-        error={failed ? errorText(failed.error) : null}
-        onDismiss={() => [add, remove, request].forEach((m) => m.reset())}
-      />
-      {items.length ? (
-        <ul className="relation-list">
-          {items.map((link) => {
-            const doc = link.document;
-            const title = link.kind === "web" ? (link.title ?? link.url) : (link.title ?? t("weblinks.wikiDocument"));
-            const href = link.kind === "web" ? link.url : (doc?.wikiUrl ?? null);
-            return (
-              <li className="relation weblink" key={link.id}>
-                <span className="relation__main">
-                  {href ? (
-                    <a className="link-row" href={href} rel="noopener noreferrer nofollow" target="_blank">
-                      {title}
-                    </a>
-                  ) : (
-                    <span>{title}</span>
-                  )}{" "}
-                  <span className="relation__meta">
-                    ·{" "}
-                    {link.kind === "web"
-                      ? t("weblinks.external")
-                      : doc?.source && doc.source.type !== "local"
-                        ? `YourWiki · ${doc.source.name}`
-                        : "YourWiki"}
-                  </span>
-                </span>
-                {link.kind === "yourwiki" ? (
-                  <span className="weblink__state">
-                    {link.unavailable ? (
-                      <Badge variant="warning">{t(`weblinks.unavailable.${link.unavailable}` as MessageKey)}</Badge>
-                    ) : doc?.state === "trashed" ? (
-                      <Badge variant="warning">{t("weblinks.trashed")}</Badge>
-                    ) : doc?.state === "deleted" ? (
-                      <Badge variant="danger">{t("weblinks.deleted")}</Badge>
-                    ) : doc?.state === "unavailable" ? (
-                      <Badge variant="danger">
-                        <LockSimple aria-hidden="true" size={12} /> {t("weblinks.noAccess")}
-                      </Badge>
-                    ) : doc ? (
-                      <Badge variant="success">{t("weblinks.hasAccess")}</Badge>
-                    ) : null}
-                    {doc?.originalUrl ? (
-                      <a
-                        className="ui-button ui-button--ghost"
-                        href={doc.originalUrl}
-                        rel="noopener noreferrer"
-                        target="_blank"
-                      >
-                        {t("weblinks.openOriginal")}
+    <EmptyTicketSection empty={!items.length && !links.isPending && !links.isError} label={t("weblinks.title")}>
+      <Card className="ticket-section">
+        <h2>{t("weblinks.title")}</h2>
+        <Notice
+          error={failed ? errorText(failed.error) : null}
+          onDismiss={() => [add, remove, request].forEach((m) => m.reset())}
+        />
+        {items.length ? (
+          <ul className="relation-list">
+            {items.map((link) => {
+              const doc = link.document;
+              const title = link.kind === "web" ? (link.title ?? link.url) : (link.title ?? t("weblinks.wikiDocument"));
+              const href = link.kind === "web" ? link.url : (doc?.wikiUrl ?? null);
+              return (
+                <li className="relation weblink" key={link.id}>
+                  <span className="relation__main">
+                    {href ? (
+                      <a className="link-row" href={href} rel="noopener noreferrer nofollow" target="_blank">
+                        {title}
                       </a>
-                    ) : null}
-                    {doc?.state === "unavailable" && doc.canRequestAccess ? (
-                      doc.requested ? (
-                        <span className="ui-field__hint">{t("weblinks.requested")}</span>
-                      ) : (
-                        <Button
-                          loading={request.isPending && request.variables === link.id}
-                          onClick={() => request.mutate(link.id)}
-                          variant="secondary"
-                        >
-                          {t("weblinks.request")}
-                        </Button>
-                      )
-                    ) : null}
+                    ) : (
+                      <span>{title}</span>
+                    )}{" "}
+                    <span className="relation__meta">
+                      ·{" "}
+                      {link.kind === "web"
+                        ? t("weblinks.external")
+                        : doc?.source && doc.source.type !== "local"
+                          ? `YourWiki · ${doc.source.name}`
+                          : "YourWiki"}
+                    </span>
                   </span>
-                ) : null}
-                {link.warning ? (
-                  <p className="weblink__warning" role="note">
-                    <Warning aria-hidden="true" size={14} /> {t(`weblinks.warning.${link.warning}` as MessageKey)}
-                  </p>
-                ) : null}
-                {ticket.permissions.edit ? (
-                  <Button
-                    aria-label={t("weblinks.remove", { title })}
-                    loading={remove.isPending && remove.variables === link.id}
-                    onClick={() => remove.mutate(link.id)}
-                    variant="ghost"
-                  >
-                    <Trash aria-hidden="true" size={16} />
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : links.isPending ? null : (
-        <p className="ui-field__hint">{t("weblinks.empty")}</p>
-      )}
-      {ticket.permissions.edit ? (
-        <form
-          className="ticket-inline-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (url.trim()) add.mutate({ url: url.trim() }, { onSuccess: () => setUrl("") });
-          }}
-        >
-          <Input
-            hint={t("weblinks.hint")}
-            label={t("weblinks.add")}
-            maxLength={2000}
-            onChange={(e) => setUrl(e.target.value)}
-            type="url"
-            value={url}
-          />
-          <Button loading={add.isPending} type="submit" variant="secondary">
-            {t("weblinks.addButton")}
-          </Button>
-        </form>
-      ) : null}
-    </Card>
+                  {link.kind === "yourwiki" ? (
+                    <span className="weblink__state">
+                      {link.unavailable ? (
+                        <Badge variant="warning">{t(`weblinks.unavailable.${link.unavailable}` as MessageKey)}</Badge>
+                      ) : doc?.state === "trashed" ? (
+                        <Badge variant="warning">{t("weblinks.trashed")}</Badge>
+                      ) : doc?.state === "deleted" ? (
+                        <Badge variant="danger">{t("weblinks.deleted")}</Badge>
+                      ) : doc?.state === "unavailable" ? (
+                        <Badge variant="danger">
+                          <LockSimple aria-hidden="true" size={12} /> {t("weblinks.noAccess")}
+                        </Badge>
+                      ) : doc ? (
+                        <Badge variant="success">{t("weblinks.hasAccess")}</Badge>
+                      ) : null}
+                      {doc?.originalUrl ? (
+                        <a
+                          className="ui-button ui-button--ghost"
+                          href={doc.originalUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          {t("weblinks.openOriginal")}
+                        </a>
+                      ) : null}
+                      {doc?.state === "unavailable" && doc.canRequestAccess ? (
+                        doc.requested ? (
+                          <span className="ui-field__hint">{t("weblinks.requested")}</span>
+                        ) : (
+                          <Button
+                            loading={request.isPending && request.variables === link.id}
+                            onClick={() => request.mutate(link.id)}
+                            variant="secondary"
+                          >
+                            {t("weblinks.request")}
+                          </Button>
+                        )
+                      ) : null}
+                    </span>
+                  ) : null}
+                  {link.warning ? (
+                    <p className="weblink__warning" role="note">
+                      <Warning aria-hidden="true" size={14} /> {t(`weblinks.warning.${link.warning}` as MessageKey)}
+                    </p>
+                  ) : null}
+                  {ticket.permissions.edit ? (
+                    <Button
+                      aria-label={t("weblinks.remove", { title })}
+                      loading={remove.isPending && remove.variables === link.id}
+                      onClick={() => remove.mutate(link.id)}
+                      variant="ghost"
+                    >
+                      <Trash aria-hidden="true" size={16} />
+                    </Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : links.isPending ? null : (
+          <p className="ui-field__hint">{t("weblinks.empty")}</p>
+        )}
+        {ticket.permissions.edit ? (
+          <form
+            className="ticket-inline-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (url.trim()) add.mutate({ url: url.trim() }, { onSuccess: () => setUrl("") });
+            }}
+          >
+            <Input
+              hint={t("weblinks.hint")}
+              label={t("weblinks.add")}
+              maxLength={2000}
+              onChange={(e) => setUrl(e.target.value)}
+              type="url"
+              value={url}
+            />
+            <Button loading={add.isPending} type="submit" variant="secondary">
+              {t("weblinks.addButton")}
+            </Button>
+          </form>
+        ) : null}
+      </Card>
+    </EmptyTicketSection>
   );
 }
 

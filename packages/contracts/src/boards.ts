@@ -282,6 +282,11 @@ export interface BoardMoveInput {
 }
 
 export interface BoardCreateTicketInput {
+  /** Omit to keep the selected template description. */
+  description?: string;
+  /** Required period for absence tickets; validated by the ticket service. */
+  startDate?: string;
+  endDate?: string;
   typeId: string;
   title: string;
   templateId?: string;

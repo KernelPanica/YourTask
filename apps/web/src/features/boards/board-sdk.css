@@ -100,3 +100,178 @@
     min-height: 2.75rem;
   }
 }
+
+.board-workflows {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  margin-block: 0.75rem;
+}
+
+.board-workflows > span {
+  font-weight: 600;
+}
+
+.board-workflows a {
+  overflow-wrap: anywhere;
+}
+
+.board-create .board-create__actions:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.board-create__placement {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.board-create__placement input {
+  flex: none;
+  margin: 0.1rem 0 0;
+  width: 1.1rem;
+  height: 1.1rem;
+}
+.board-create .yws-create-record-fields {
+  gap: 0.75rem;
+}
+.board-create .board-create__details,
+.board-create .board-help {
+  border-top: 1px solid var(--color-border);
+}
+.board-create .board-help {
+  margin-top: -0.75rem;
+}
+.board-help > summary {
+  color: var(--color-text-secondary);
+  width: fit-content;
+}
+.board-help > summary:hover {
+  color: var(--color-text);
+}
+.board-create .yws-create-record-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--color-surface);
+  padding-block: 0.625rem;
+  border-top: 1px solid var(--color-border);
+  z-index: 2;
+}
+.board-create-dialog .yws-dialog-body {
+  padding-bottom: 0.25rem;
+}
+.board-create-dialog > .yws-card-header h2 {
+  margin: 0;
+}
+.board-create-dialog .yws-field,
+.board-create-dialog input {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (min-width: 24rem) {
+  .board-create .board-create__dates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+  .board-create__dates input {
+    padding-inline: 0.4rem;
+  }
+}
+@media (max-width: 48rem) {
+  .board-heading__actions > button:last-child[title] {
+    margin-inline-start: auto;
+    min-width: 44px;
+  }
+  .board-heading__actions > button {
+    white-space: nowrap;
+  }
+  .board-drawer .board-controls,
+  .board-drawer .board-toolbar {
+    margin: 0;
+    padding-block: 0.75rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .board-drawer .board-filter--base {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.625rem;
+    align-items: center;
+  }
+  .board-drawer .board-filter--base .board-chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-height: 0;
+  }
+  .board-drawer .board-filter--base .board-select {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .board-drawer .board-filter--base > button {
+    grid-column: 1/-1;
+    justify-self: start;
+  }
+  .board-drawer .board-filter--refine .board-filter__label {
+    flex-basis: 100%;
+  }
+  .board-drawer .board-filter--refine input {
+    min-width: 0;
+    flex: 1 1 8rem;
+  }
+  .board-drawer .board-workflows {
+    margin: 0;
+    gap: 0.25rem 1rem;
+  }
+  .board-drawer .board-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .board-drawer .board-segment,
+  .board-drawer .bulk-bar__all {
+    flex-basis: 100%;
+  }
+}
+.board-drawer .board-zone-remove.yws-button {
+  color: var(--color-danger);
+  justify-self: start;
+}
+.board-drawer .board-settings__footer .board-settings__actions {
+  border-top: none;
+}
+@media (max-width: 48rem) {
+  .board-drawer .board-filter--base {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .board-drawer .board-filter--base > span.board-chip--static {
+    grid-column: 1/-1;
+    justify-self: start;
+  }
+  .board-drawer .board-filter--base > code {
+    justify-self: start;
+  }
+  .board-drawer .board-filter--base .board-select {
+    width: 100%;
+  }
+  .board-drawer .board-controls-fold {
+    border-top: 1px solid var(--color-border);
+  }
+  .board-drawer .board-controls-fold summary {
+    padding-block: 1rem;
+  }
+  .board-drawer .board-controls-fold .board-controls {
+    border: 0;
+  }
+  .board-drawer > .yws-dialog-body:has(.board-toolbar) {
+    gap: 0.875rem;
+  }
+  .board-drawer .board-filter--refine .ui-input {
+    min-height: 44px;
+  }
+  .board-drawer .board-filter--refine button {
+    min-height: 44px;
+  }
+}

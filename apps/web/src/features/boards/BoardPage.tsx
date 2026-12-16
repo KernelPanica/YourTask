@@ -1,9 +1,12 @@
-import { CreateRecordForm, OptionPicker, useRecordSubmission } from "@yourworkspace/ui";
+import { FilterTemplates } from "../search/FilterTemplates";
+import { CreateTicketDescription, DESCRIPTION_LIMIT } from "../tickets/CreateTicketDescription";
+import { Disclosure, CreateRecordForm, OptionPicker, useRecordSubmission } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "../tickets/TicketTypeSelect";
 import { ParentSuggestions, useParentSuggestions } from "../tickets/ParentSuggestions";
 import { ProcessHints } from "../onboarding/ProcessHints";
 import { MechanicHint, useOnboardingCopy } from "../onboarding/MechanicHint";
 import {
+  SlidersHorizontal,
   ArrowsOutCardinal,
   LinkSimple,
   PushPin,
@@ -47,15 +50,16 @@ import {
 import { useBoard, useCreateOnBoard, useMoveCard, useSavePrefs, type LoadedBoard } from "../../api/boards";
 import { ApiError } from "../../api/client";
 import { useMyRework, useReworkAction } from "../../api/rework";
-import { useFields, useScheme, useSpaces, useTicketTypes } from "../../api/hooks";
+import { useFields, useMe, useScheme, useSpaces, useTicketTypes } from "../../api/hooks";
 import { ErrorState, Loading } from "../../app/states";
-import { Button, Dialog, Select, TextField as Input } from "@yourworkspace/ui";
-import { Badge } from "../../components/ui";
+import { Button, Dialog } from "@yourworkspace/ui";
+import { Badge, Input } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
 import { BulkActions } from "../tickets/BulkActions";
 import { BoardSettings } from "./BoardSettings";
+import { BoardDrawer, BoardViewTools, useCompactBoard } from "./BoardDrawer";
 import { WipExceptionDialog } from "./WipExceptionDialog";
 import { lanesFor, valuesOf } from "./lanes";
 import "./board-create.css";
@@ -65,6 +69,7 @@ import "./board-wip.css";
 import "@yourworkspace/tokens/styles.css";
 import "@yourworkspace/ui/styles.css";
 import "./board-sdk.css";
+import "./board-mobile.css";
 
 /**
  * Доска (R-2.18, R-2.19; YT-16): базовый фильтр TQL, колонки-зоны с деревом и детализацией 1 / 2 / 3,
@@ -146,18 +151,20 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   const errorText = useErrorText();
   const types = useTicketTypes();
   const fields = useFields();
+  const readOnly = useMe().data?.lens?.kind === "person";
   const { board, cards, schemes } = data;
   const personalRework = useMyRework(board.kind === "mine");
   const spaces = useSpaces();
   const ownerSpaceId = board.owner.kind === "space" ? board.owner.spaceId : null;
   const ownerSpace = ownerSpaceId ? spaces.data?.items.find((space) => space.id === ownerSpaceId) : null;
   const canCreateOnBoard =
-    board.owner.kind === "space"
+    !readOnly &&
+    (board.owner.kind === "space"
       ? Boolean(ownerSpace?.rights.includes("create"))
-      : Boolean(spaces.data?.items.some((space) => space.rights.includes("create")));
+      : Boolean(spaces.data?.items.some((space) => space.rights.includes("create"))));
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectable = (card: BoardCard) =>
-    spaces.data?.items.find((space) => space.id === card.spaceId)?.rights.includes("bulk") ?? false;
+    !readOnly && Boolean(spaces.data?.items.find((space) => space.id === card.spaceId)?.rights.includes("bulk"));
   const selectedKeys = cards.filter((card) => selected.has(card.key) && selectable(card)).map((card) => card.key);
   const [params, setParams] = useSearchParams();
   const prefs = useMemo(() => readUrl(data.prefs, params), [data.prefs, params]);
@@ -172,11 +179,16 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     choice: Choice;
     beforeKey: string | null;
   } | null>(null);
+  const spaceWorkload = board.owner.kind === "space" ? data.wip : undefined;
   const overloaded = useMemo(
-    () => new Map(data.wip?.panel.filter((item) => item.level === "over").map((item) => [item.person.id, item])),
-    [data.wip],
+    () => new Map(spaceWorkload?.panel.filter((item) => item.level === "over").map((item) => [item.person.id, item])),
+    [spaceWorkload],
   );
-  const [panel, setPanel] = useState<"settings" | null>(null);
+  const [panel, setPanel] = useState<"settings" | "view" | null>(null);
+  const compact = useCompactBoard();
+  const viewLabel = locale === "en" ? "View & filters" : "Вид и фильтры";
+  const settingsClose = useRef<null | (() => void)>(null);
+  const scrollArea = useRef<HTMLDivElement>(null);
   const [createColumn, setCreateColumn] = useState<string | null>(null);
 
   // Адрес меняется в переходе (startTransition), поэтому два быстрых клика подряд видели бы старое состояние:
@@ -188,13 +200,31 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   const setPrefs = (patch: Partial<BoardPrefs>) => {
     const next = { ...(pending.current ?? prefs), ...patch };
     pending.current = next;
-    savePrefs.mutate(next);
+    if (!readOnly) savePrefs.mutate(next);
     setParams((current) => writeUrl(current, next), { replace: true });
   };
 
   const typeOf = (id: string) => types.data?.items.find((item) => item.id === id);
   const boardName = board.kind === "mine" ? t("boards.mine") : board.name;
   const lanesMode = prefs.lanes ?? board.lanes;
+  // Use the ticket's space even on personal boards: each type can have a space-specific workflow.
+  const workflowTickets = [...new Map(cards.map((card) => [card.scheme, card])).values()];
+  const workflows = workflowTickets.length
+    ? workflowTickets.map((card) => {
+        const space = spaces.data?.items.find((item) => item.id === card.spaceId);
+        return {
+          id: card.scheme,
+          href: `/types/${encodeURIComponent(card.typeId)}/scheme?space=${encodeURIComponent(card.spaceId)}`,
+          label: `${typeOf(card.typeId)?.name ?? card.typeId} · ${space?.name ?? card.key}`,
+        };
+      })
+    : board.owner.kind === "space"
+      ? (types.data?.items ?? []).map((type) => ({
+          id: type.id,
+          href: `/types/${encodeURIComponent(type.id)}/scheme?space=${encodeURIComponent(ownerSpaceId!)}`,
+          label: `${type.name} · ${board.owner.kind === "space" ? board.owner.spaceName : ""}`,
+        }))
+      : [];
 
   const layout = useMemo(
     () => boardLayout(board.zones, prefs, [...new Set(cards.map((card) => card.statusName))]),
@@ -488,8 +518,20 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     });
   };
 
-  const grid = { gridTemplateColumns: `repeat(${layout.columns.length}, minmax(13.5rem, 1fr))` };
+  const grid = {
+    gridTemplateColumns: `repeat(${layout.columns.length}, minmax(${compact ? "min(80vw, 24rem)" : "13.5rem"}, 1fr))`,
+  };
   const composerLaneId = lanes.find((lane) => !prefs.lanesCollapsed.includes(lane.id))?.id;
+  function createHere() {
+    const area = scrollArea.current;
+    const columns = layout.columns;
+    const firstCell = area?.querySelector<HTMLElement>(".board-head");
+    const width = (firstCell?.scrollWidth ?? 0) / columns.length;
+    const index = width && area ? Math.round(area.scrollLeft / width) : 0;
+    const current = columns[index];
+    const target = current && current.id !== UNMAPPED_ZONE ? current : columns.find((c) => c.id !== UNMAPPED_ZONE);
+    if (target) setCreateColumn(target.id);
+  }
   const selectedCreateColumn = layout.columns.find((column) => column.id === createColumn);
   const createButton = (column: BoardColumn) => (
     <button
@@ -509,248 +551,316 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   const outcomeLabel = (card: BoardCard, key: string) =>
     typeOf(card.typeId)?.outcomes.find((item) => item.key === key)?.label ?? key;
 
+  const displayControls = (
+    <div className="board-controls">
+      {cards.some((card) => card.rework || card.reworkStoryIds?.length) ? (
+        <button
+          aria-pressed={Boolean(prefs.bugsSeparate)}
+          className={`board-chip ${prefs.bugsSeparate ? "is-on" : ""}`}
+          onClick={() => setPrefs({ bugsSeparate: !prefs.bugsSeparate })}
+          type="button"
+        >
+          {t("board.rework.separate")}
+        </button>
+      ) : null}
+      {cards.some(selectable) ? (
+        <label className="bulk-bar__all">
+          <input
+            type="checkbox"
+            checked={
+              cards.filter(selectable).length > 0 && cards.filter(selectable).every((card) => selected.has(card.key))
+            }
+            onChange={(event) =>
+              setSelected(event.target.checked ? new Set(cards.filter(selectable).map((card) => card.key)) : new Set())
+            }
+          />
+          {t("bulk.selectAll")}
+        </label>
+      ) : null}
+      <div aria-label={t("board.detail")} className="board-segment" role="group">
+        <span className="board-filter__label">{t("board.detail")}</span>
+        {DETAIL_LEVELS.map((level) => (
+          <button
+            aria-pressed={prefs.detail === level}
+            className={`board-segment__item ${prefs.detail === level ? "is-on" : ""}`}
+            key={level}
+            onClick={() => setPrefs({ detail: level, expanded: [] })}
+            type="button"
+          >
+            {level}
+          </button>
+        ))}
+      </div>
+      {layout.levels.length > 1
+        ? layout.levels.map((level) => {
+            const hidden = prefs.hiddenLevels.includes(level);
+            const lastVisible = !hidden && layout.levels.filter((l) => !prefs.hiddenLevels.includes(l)).length === 1;
+            return (
+              <Button
+                aria-pressed={hidden}
+                disabled={lastVisible}
+                key={level}
+                onClick={() =>
+                  setPrefs({
+                    hiddenLevels: hidden
+                      ? prefs.hiddenLevels.filter((item) => item !== level)
+                      : [...prefs.hiddenLevels, level],
+                  })
+                }
+                variant="ghost"
+              >
+                {t(hidden ? "board.showLevel" : "board.hideLevel", { level })}
+              </Button>
+            );
+          })
+        : null}
+      <label className="board-filter__label" htmlFor="board-density">
+        {t("board.density")}
+      </label>
+      <select
+        className="board-select"
+        id="board-density"
+        onChange={(event) => setPrefs({ density: event.target.value as CardDensity })}
+        value={prefs.density}
+      >
+        {CARD_DENSITIES.map((density) => (
+          <option key={density} value={density}>
+            {t(`board.density.${density}` as MessageKey)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
   return (
     <section className="page board-page">
       <nav aria-label={t("board.breadcrumbs")} className="board-crumbs">
         {board.owner.kind === "space" ? (
-          <Link to={`/spaces/${board.owner.spaceSlug}`}>{board.owner.spaceName}</Link>
+          <Link className="board-crumbs__owner" to={`/spaces/${board.owner.spaceSlug}`}>
+            {board.owner.spaceName}
+          </Link>
         ) : (
-          <span>{t("boards.personal")}</span>
+          <span className="board-crumbs__owner">{t("boards.personal")}</span>
         )}
-        <span aria-hidden="true"> › </span>
+        <span className="board-crumbs__separator" aria-hidden="true">
+          {" "}
+          ›{" "}
+        </span>
         <Link to="/boards">{t("boards.title")}</Link>
+        <span className="board-visible-count">
+          {shown.length} / {cards.length}
+        </span>
       </nav>
       <header className="board-heading">
         <h1>{boardName}</h1>
         <div className="board-heading__actions">
-          {board.canEdit ? (
+          {compact ? (
             <Button
+              aria-haspopup="dialog"
+              aria-expanded={panel === "view"}
+              onClick={() => setPanel("view")}
+              variant="secondary"
+            >
+              <SlidersHorizontal aria-hidden="true" size={18} />
+              {viewLabel}
+            </Button>
+          ) : null}
+          {compact && canCreateOnBoard && layout.columns.some((c) => c.id !== UNMAPPED_ZONE) ? (
+            <Button aria-haspopup="dialog" onClick={createHere}>
+              <Plus aria-hidden="true" size={17} />
+              {t("board.create")}
+            </Button>
+          ) : null}
+          {!readOnly && board.canEdit ? (
+            <Button
+              aria-haspopup="dialog"
               aria-expanded={panel === "settings"}
+              aria-label={t("board.settings")}
+              title={t("board.settings")}
               onClick={() => setPanel(panel === "settings" ? null : "settings")}
               variant="secondary"
             >
               <GearSix aria-hidden="true" size={18} />
-              {t("board.settings")}
+              {!compact && t("board.settings")}
             </Button>
           ) : null}
         </div>
       </header>
 
-      <MechanicHint
-        id="board"
-        example={
-          cards[0] ? (
-            <Link to={`/tickets/${cards[0].key}`}>
-              {cards[0].key} · {cards[0].title}
-            </Link>
-          ) : undefined
-        }
-      />
-      {data.wip ? <BoardWorkload wip={data.wip} /> : null}
-      <div className="board-toolbar" data-onboarding-anchor="board">
-        <div className="board-filter board-filter--base">
-          {board.query ? (
-            <>
-              <span className="board-filter__label">{t("board.filter")}</span>
-              <code className="board-chip board-chip--static" title={board.query}>
-                {board.query}
-              </code>
-            </>
-          ) : null}
-          <span className="board-chip board-chip--static">{t("board.archiveHidden")}</span>
-          <label className="board-filter__label" htmlFor="board-lanes">
-            {t("board.lanes")}
-          </label>
-          <select
-            className="board-select"
-            id="board-lanes"
-            onChange={(event) => setPrefs({ lanes: event.target.value as BoardLanes })}
-            value={lanesMode}
-          >
-            {BOARD_LANES.map((mode) => (
-              <option key={mode} value={mode}>
-                {t(`board.lanes.${mode}` as MessageKey)}
-              </option>
+      <BoardViewTools
+        compact={compact}
+        open={panel === "view"}
+        title={viewLabel}
+        closeLabel={t("board.close")}
+        onClose={() => setPanel(null)}
+      >
+        <MechanicHint
+          compact
+          id="board"
+          example={
+            cards[0] ? (
+              <Link to={`/tickets/${cards[0].key}`}>
+                {cards[0].key} · {cards[0].title}
+              </Link>
+            ) : undefined
+          }
+        />
+        {workflows.length ? (
+          <nav className="board-workflows" aria-label={t("board.workflows")}>
+            <span>{t("board.workflows")}</span>
+            {workflows.map((workflow) => (
+              <Link key={workflow.id} to={workflow.href}>
+                {workflow.label}
+              </Link>
             ))}
-            {data.dimensions.map((dimension) => (
-              <option key={dimension.key} value={`field:${dimension.key}`}>
-                {t("board.lanes.byField", { name: dimension.name })}
-              </option>
-            ))}
-          </select>
-          <Button onClick={() => void copyLink()} variant="secondary">
-            <LinkSimple aria-hidden="true" size={16} />
-            {t("board.copyLink")}
-          </Button>
-          {copied ? <span role="status">{t("board.linkCopied")}</span> : null}
-        </div>
-        <form className="board-filter board-filter--refine" onSubmit={applyRefine} role="search">
-          <label className="board-filter__label" htmlFor="board-refine">
-            {t("board.refine")}
-          </label>
-          <input
-            className="ui-input board-refine"
-            id="board-refine"
-            onChange={(event) => setRefine(event.target.value)}
-            placeholder="priority = Urgent"
-            value={refine}
-          />
-          <Button type="submit" variant="secondary">
-            {t("board.refineApply")}
-          </Button>
-          {data.refine ? (
-            <Button
-              onClick={() => {
-                setRefine("");
-                const next = new URLSearchParams(params);
-                next.delete("q");
-                setParams(next, { replace: true });
-              }}
-              variant="ghost"
+          </nav>
+        ) : null}
+        {spaceWorkload ? <BoardWorkload wip={spaceWorkload} /> : null}
+        <div className="board-toolbar" data-onboarding-anchor="board">
+          <div className="board-filter board-filter--base">
+            {board.query ? (
+              <>
+                <span className="board-filter__label">{t("board.filter")}</span>
+                <code className="board-chip board-chip--static" title={board.query}>
+                  {board.query}
+                </code>
+              </>
+            ) : null}
+            <span className="board-chip board-chip--static">{t("board.archiveHidden")}</span>
+            <label className="board-filter__label" htmlFor="board-lanes">
+              {t("board.lanes")}
+            </label>
+            <select
+              className="board-select"
+              id="board-lanes"
+              onChange={(event) => setPrefs({ lanes: event.target.value as BoardLanes })}
+              value={lanesMode}
             >
-              {t("board.refineClear")}
+              {BOARD_LANES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {t(`board.lanes.${mode}` as MessageKey)}
+                </option>
+              ))}
+              {data.dimensions.map((dimension) => (
+                <option key={dimension.key} value={`field:${dimension.key}`}>
+                  {t("board.lanes.byField", { name: dimension.name })}
+                </option>
+              ))}
+            </select>
+            <Button onClick={() => void copyLink()} variant="secondary">
+              <LinkSimple aria-hidden="true" size={16} />
+              {t("board.copyLink")}
             </Button>
-          ) : null}
-        </form>
-      </div>
+            {copied ? <span role="status">{t("board.linkCopied")}</span> : null}
+          </div>
+          <form className="board-filter board-filter--refine" onSubmit={applyRefine} role="search">
+            <label className="board-filter__label" htmlFor="board-refine">
+              {t("board.refine")}
+            </label>
+            <input
+              className="ui-input board-refine"
+              id="board-refine"
+              onChange={(event) => setRefine(event.target.value)}
+              placeholder="priority = Urgent"
+              value={refine}
+            />
+            <Button type="submit" variant="secondary">
+              {t("board.refineApply")}
+            </Button>
+            <FilterTemplates query={refine} onApply={setRefine} />
+            {data.refine ? (
+              <Button
+                onClick={() => {
+                  setRefine("");
+                  const next = new URLSearchParams(params);
+                  next.delete("q");
+                  setParams(next, { replace: true });
+                }}
+                variant="ghost"
+              >
+                {t("board.refineClear")}
+              </Button>
+            ) : null}
+          </form>
+        </div>
 
-      {chipGroups.some((group) => group.values.length) || board.tqlChips.length ? (
-        <div className="board-filter">
-          {chipGroups.map((group) =>
-            group.values.length ? (
-              <div aria-label={group.label} className="board-chips" key={group.dim} role="group">
-                <span className="board-filter__label">{group.label}</span>
-                {group.values.map((value) => {
-                  const id = `${group.dim}:${value.id}`;
-                  const on = !off.has(id);
+        {chipGroups.some((group) => group.values.length) || board.tqlChips.length ? (
+          <div className="board-filter">
+            {chipGroups.map((group) =>
+              group.values.length ? (
+                <div aria-label={group.label} className="board-chips" key={group.dim} role="group">
+                  <span className="board-filter__label">{group.label}</span>
+                  {group.values.map((value) => {
+                    const id = `${group.dim}:${value.id}`;
+                    const on = !off.has(id);
+                    return (
+                      <button
+                        aria-pressed={on}
+                        className={`board-chip ${on ? "is-on" : ""}`}
+                        key={id}
+                        onClick={() =>
+                          setPrefs({
+                            chipsOff: on ? [...prefs.chipsOff, id] : prefs.chipsOff.filter((item) => item !== id),
+                          })
+                        }
+                        type="button"
+                      >
+                        {value.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null,
+            )}
+            {board.tqlChips.length ? (
+              <div aria-label={t("board.chips.more")} className="board-chips" role="group">
+                <span className="board-filter__label">{t("board.chips.more")}</span>
+                {board.tqlChips.map((chip) => {
+                  const on = tqlOn.includes(chip.id);
                   return (
                     <button
                       aria-pressed={on}
-                      className={`board-chip ${on ? "is-on" : ""}`}
-                      key={id}
+                      className={`board-chip board-chip--filter ${on ? "is-on" : ""}`}
+                      key={chip.id}
                       onClick={() =>
-                        setPrefs({
-                          chipsOff: on ? [...prefs.chipsOff, id] : prefs.chipsOff.filter((item) => item !== id),
-                        })
+                        setPrefs({ tqlOn: on ? prefs.tqlOn.filter((id) => id !== chip.id) : [...prefs.tqlOn, chip.id] })
                       }
+                      title={chip.query}
                       type="button"
                     >
-                      {value.name}
+                      {chip.name}
                     </button>
                   );
                 })}
               </div>
-            ) : null,
-          )}
-          {board.tqlChips.length ? (
-            <div aria-label={t("board.chips.more")} className="board-chips" role="group">
-              <span className="board-filter__label">{t("board.chips.more")}</span>
-              {board.tqlChips.map((chip) => {
-                const on = tqlOn.includes(chip.id);
-                return (
-                  <button
-                    aria-pressed={on}
-                    className={`board-chip board-chip--filter ${on ? "is-on" : ""}`}
-                    key={chip.id}
-                    onClick={() =>
-                      setPrefs({ tqlOn: on ? prefs.tqlOn.filter((id) => id !== chip.id) : [...prefs.tqlOn, chip.id] })
-                    }
-                    title={chip.query}
-                    type="button"
-                  >
-                    {chip.name}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          <span className="board-hint">{t("board.chipsHint")}</span>
-        </div>
-      ) : null}
+            ) : null}
+            <span className="board-hint">{t("board.chipsHint")}</span>
+          </div>
+        ) : null}
 
+        {compact ? (
+          <Disclosure label={locale === "ru" ? "Отображение карточек" : "Card display"} className="board-controls-fold">
+            {displayControls}
+          </Disclosure>
+        ) : (
+          displayControls
+        )}
+      </BoardViewTools>
       <BulkActions keys={selectedKeys} parent onClear={() => setSelected(new Set())} />
-      <div className="board-controls">
-        {cards.some((card) => card.rework || card.reworkStoryIds?.length) ? (
-          <button
-            aria-pressed={Boolean(prefs.bugsSeparate)}
-            className={`board-chip ${prefs.bugsSeparate ? "is-on" : ""}`}
-            onClick={() => setPrefs({ bugsSeparate: !prefs.bugsSeparate })}
-            type="button"
-          >
-            {t("board.rework.separate")}
-          </button>
-        ) : null}
-        {cards.some(selectable) ? (
-          <label className="bulk-bar__all">
-            <input
-              type="checkbox"
-              checked={
-                cards.filter(selectable).length > 0 && cards.filter(selectable).every((card) => selected.has(card.key))
-              }
-              onChange={(event) =>
-                setSelected(
-                  event.target.checked ? new Set(cards.filter(selectable).map((card) => card.key)) : new Set(),
-                )
-              }
-            />
-            {t("bulk.selectAll")}
-          </label>
-        ) : null}
-        <div aria-label={t("board.detail")} className="board-segment" role="group">
-          <span className="board-filter__label">{t("board.detail")}</span>
-          {DETAIL_LEVELS.map((level) => (
-            <button
-              aria-pressed={prefs.detail === level}
-              className={`board-segment__item ${prefs.detail === level ? "is-on" : ""}`}
-              key={level}
-              onClick={() => setPrefs({ detail: level, expanded: [] })}
-              type="button"
-            >
-              {level}
-            </button>
-          ))}
-        </div>
-        {layout.levels.length > 1
-          ? layout.levels.map((level) => {
-              const hidden = prefs.hiddenLevels.includes(level);
-              const lastVisible = !hidden && layout.levels.filter((l) => !prefs.hiddenLevels.includes(l)).length === 1;
-              return (
-                <Button
-                  aria-pressed={hidden}
-                  disabled={lastVisible}
-                  key={level}
-                  onClick={() =>
-                    setPrefs({
-                      hiddenLevels: hidden
-                        ? prefs.hiddenLevels.filter((item) => item !== level)
-                        : [...prefs.hiddenLevels, level],
-                    })
-                  }
-                  variant="ghost"
-                >
-                  {t(hidden ? "board.showLevel" : "board.hideLevel", { level })}
-                </Button>
-              );
-            })
-          : null}
-        <label className="board-filter__label" htmlFor="board-density">
-          {t("board.density")}
-        </label>
-        <select
-          className="board-select"
-          id="board-density"
-          onChange={(event) => setPrefs({ density: event.target.value as CardDensity })}
-          value={prefs.density}
+      {!readOnly && board.canEdit && panel === "settings" ? (
+        <BoardDrawer
+          title={t("board.settings")}
+          closeLabel={t("board.close")}
+          onClose={() => (settingsClose.current ? settingsClose.current() : setPanel(null))}
         >
-          {CARD_DENSITIES.map((density) => (
-            <option key={density} value={density}>
-              {t(`board.density.${density}` as MessageKey)}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {panel === "settings" ? <BoardSettings data={data} onClose={() => setPanel(null)} /> : null}
+          <BoardSettings
+            registerCloseGuard={(handler) => {
+              settingsClose.current = handler;
+            }}
+            data={data}
+            onClose={() => setPanel(null)}
+          />
+        </BoardDrawer>
+      ) : null}
       {board.kind === "mine" && personalRework.isError ? (
         <ErrorState error={personalRework.error} onRetry={() => void personalRework.refetch()} />
       ) : null}
@@ -760,7 +870,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
             {t("board.rework.personal")} · {personalRework.data.items.length}
           </h2>
           {personalRework.data.items.map((bug) => (
-            <PersonalReworkRow bug={bug} key={bug.ticket.id} />
+            <PersonalReworkRow bug={readOnly ? { ...bug, canFix: false } : bug} key={bug.ticket.id} />
           ))}
         </section>
       ) : null}
@@ -811,7 +921,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         </p>
       ) : null}
 
-      <div className="board-scroll">
+      <div className="board-scroll" ref={scrollArea}>
         <div className="board-head" role="row" style={{ ...grid, gridTemplateRows: `repeat(${layout.rows}, auto)` }}>
           {layout.cells.map((cell) => {
             const count = cellCount(cell.statuses);
@@ -893,7 +1003,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           </div>
         ) : null}
 
-        {!composerLaneId && canCreateOnBoard ? (
+        {!compact && !composerLaneId && canCreateOnBoard ? (
           <div className="board-row" style={grid}>
             {layout.columns.map((column) => (
               <div className="board-cell" key={column.id}>
@@ -960,7 +1070,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                       >
                         {entries.map(({ card, repeat }) => (
                           <CardView
-                            card={card}
+                            card={readOnly ? { ...card, canMove: false } : card}
                             selected={selected.has(card.key)}
                             onSelect={
                               selectable(card)
@@ -1008,7 +1118,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                             }
                           />
                         ))}
-                        {canCreateOnBoard && lane.id === composerLaneId && column.id !== UNMAPPED_ZONE
+                        {!compact && canCreateOnBoard && lane.id === composerLaneId && column.id !== UNMAPPED_ZONE
                           ? createButton(column)
                           : null}
                       </div>
@@ -1039,6 +1149,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
       {selectedCreateColumn && canCreateOnBoard ? (
         <CreateOnBoard
           boardId={board.id}
+          columns={layout.columns}
           column={selectedCreateColumn}
           key={selectedCreateColumn.id}
           ownerSpaceId={ownerSpaceId}
@@ -1217,7 +1328,7 @@ function CardView({
           <LockSimple aria-label={t("board.cannotMove")} className="board-card__lock" size={14} />
         )}
       </div>
-      <Link className="board-card__title" to={`/tickets/${card.key}`}>
+      <Link className="board-card__title" title={card.title} to={`/tickets/${card.key}`}>
         {card.title}
       </Link>
       {overload.map(({ person, load, norm }) => (
@@ -1450,22 +1561,28 @@ function StatusChooser({
 function CreateOnBoard({
   boardId,
   column,
+  columns,
   ownerSpaceId,
   onDone,
   onClose,
 }: {
   boardId: string;
   column: BoardColumn;
+  columns: BoardColumn[];
   ownerSpaceId: string | null;
   onDone(notice: NoticeState): void;
   onClose(): void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const errorText = useErrorText();
   const types = useTicketTypes();
   const create = useCreateOnBoard(boardId);
   const [typeId, setTypeId] = useState("");
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [useInitialStatus, setUseInitialStatus] = useState(false);
   const [templateId, setTemplateId] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const spaces = useSpacesForCreate(!ownerSpaceId);
@@ -1479,6 +1596,12 @@ function CreateOnBoard({
   const statuses = (scheme.data?.statuses ?? []).filter((status) => column.statuses.includes(status.name));
   const [statusId, setStatusId] = useState("");
   const [outcome, setOutcome] = useState("");
+  const absence = chosenType === "type-absence";
+  const fallbackStatus = absence && !statuses.length ? scheme.data?.statuses[0] : undefined;
+  const destination =
+    (fallbackStatus && columns.find((c) => c.id !== UNMAPPED_ZONE && c.statuses.includes(fallbackStatus.name))?.name) ||
+    t("board.unmapped");
+  const initialPlacement = Boolean(fallbackStatus && useInitialStatus);
   const selectedStatus = statuses.find((status) => status.id === statusId) ?? statuses[0];
   const selectedOutcome = selectedStatus?.outcomes.includes(outcome) ? outcome : "";
   const suggestions = useParentSuggestions(
@@ -1493,18 +1616,21 @@ function CreateOnBoard({
   const availableOutcomes = (selectedStatus?.outcomes ?? []).filter((key) => key !== CANCELLED_OUTCOME);
   const ready = Boolean(
     !scheme.isFetching &&
-      title.trim() &&
+      (absence || (title.trim() && description.length <= DESCRIPTION_LIMIT)) &&
+      (!absence || (startDate && endDate && startDate <= endDate)) &&
       chosenType &&
-      selectedStatus &&
+      (selectedStatus || initialPlacement) &&
       (spaceBoard || spaceId) &&
-      (selectedStatus.category !== "done" || selectedOutcome),
+      (selectedStatus?.category !== "done" || selectedOutcome),
   );
   const draft: BoardCreateTicketInput = {
     typeId: chosenType,
-    title: title.trim(),
+    title:
+      title.trim() || (absence ? (types.data?.items.find((type) => type.id === chosenType)?.name ?? "Absence") : ""),
+    ...(!absence && description.trim() ? { description } : {}),
+    ...(absence ? { startDate, endDate } : {}),
     ...(suggestions.parentKey ? { parentKey: suggestions.parentKey } : {}),
-    zoneId: column.zoneId,
-    statusId: selectedStatus?.id ?? "",
+    ...(!initialPlacement ? { zoneId: column.zoneId, statusId: selectedStatus?.id ?? "" } : {}),
     ...(selectedOutcome ? { outcome: selectedOutcome } : {}),
     ...(templateId ? { templateId } : {}),
     ...(spaceBoard ? {} : { spaceId }),
@@ -1550,7 +1676,7 @@ function CreateOnBoard({
           label: t("board.createTitle"),
           value: title,
           onChange: setTitle,
-          required: true,
+          required: !absence,
           maxLength: 500,
           autoFocus: true,
         }}
@@ -1570,7 +1696,7 @@ function CreateOnBoard({
             {t("board.created", { key: submission.result.ticket.key })} {errorText(submission.completionError)}
           </p>
         ) : null}
-        <MechanicHint id="create" />
+
         <div className="board-create__actions">
           <TicketTypeSelect
             label={t("board.createType")}
@@ -1578,6 +1704,7 @@ function CreateOnBoard({
             value={chosenType}
             onChange={(id) => {
               setTypeId(id);
+              setUseInitialStatus(false);
               setTemplateId("");
               setStatusId("");
               setOutcome("");
@@ -1589,6 +1716,7 @@ function CreateOnBoard({
               value={spaceId}
               onChange={(value) => {
                 setSpaceId(value);
+                setUseInitialStatus(false);
                 setStatusId("");
                 setOutcome("");
               }}
@@ -1623,12 +1751,50 @@ function CreateOnBoard({
             />
           ) : null}
         </div>
+        {absence ? (
+          <div className="board-create__actions board-create__dates">
+            <Input
+              label={t("absence.start")}
+              type="date"
+              required
+              value={startDate}
+              max={endDate || undefined}
+              onChange={(event) => setStartDate(event.target.value)}
+            />
+            <Input
+              label={t("absence.end")}
+              type="date"
+              required
+              value={endDate}
+              min={startDate || undefined}
+              onChange={(event) => setEndDate(event.target.value)}
+            />
+          </div>
+        ) : null}
         {scheme.isPending ? <Loading /> : null}
         {scheme.isError ? <ErrorState error={scheme.error} onRetry={() => void scheme.refetch()} /> : null}
-        {scheme.data && !statuses.length ? <p className="ui-field__hint">{t("board.createNoStatus")}</p> : null}
+        {scheme.data && !statuses.length && !fallbackStatus ? (
+          <p className="ui-field__hint">{t("board.createNoStatus")}</p>
+        ) : null}
+        {fallbackStatus ? (
+          <label className="board-create__placement">
+            <input
+              type="checkbox"
+              checked={useInitialStatus}
+              onChange={(event) => setUseInitialStatus(event.target.checked)}
+            />{" "}
+            <span>
+              {locale === "ru"
+                ? `Создать в начальном статусе «${fallbackStatus.name}» в колонке «${destination}» вместо «${column.name}».`
+                : `Create in the initial status “${fallbackStatus.name}” in “${destination}” instead of “${column.name}”.`}
+            </span>
+          </label>
+        ) : null}
+        {!absence ? (
+          <CreateTicketDescription value={description} onChange={setDescription} disabled={submission.pending} />
+        ) : null}
         <ParentSuggestions suggestions={suggestions} />
-        <details className="board-create__details">
-          <summary>{t("board.createDetails")}</summary>
+        <Disclosure className="board-create__details" label={locale === "ru" ? "Подробности" : "Details"}>
           <OptionPicker
             label={t("tickets.template")}
             value={templateId}
@@ -1641,7 +1807,8 @@ function CreateOnBoard({
               })),
             ]}
           />
-        </details>
+        </Disclosure>
+        <MechanicHint compact id="create" />
       </CreateRecordForm>
     </Dialog>
   );

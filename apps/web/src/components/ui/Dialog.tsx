@@ -1,3 +1,4 @@
+import { mountDialog } from '../../sdk/interactions';
 import { X } from "@phosphor-icons/react";
 import { useEffect, useId, useRef } from "react";
 import type { ReactNode, RefObject } from "react";
@@ -12,15 +13,6 @@ interface DialogProps {
   title: string;
 }
 
-const focusableSelector = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(",");
-
 export function Dialog({ children, className, initialFocus, onClose, open, title }: DialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -31,48 +23,11 @@ export function Dialog({ children, className, initialFocus, onClose, open, title
   }, [onClose]);
 
   useEffect(() => {
-    if (!open) return;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const dialog = dialogRef.current;
-    const focusable = dialog?.querySelectorAll<HTMLElement>(focusableSelector);
-    if (initialFocus?.current || !dialog?.contains(previousFocus)) {
-      (initialFocus?.current ?? focusable?.[0] ?? dialog)?.focus();
-    }
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== "Tab" || !dialog) return;
-
-      const elements = Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector));
-      const first = elements[0];
-      const last = elements.at(-1);
-      if (!first || !last) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previousFocus?.focus();
-    };
+    if (!open || !dialogRef.current) return;
+    return mountDialog(dialogRef.current, {
+      initialFocus: initialFocus?.current ?? null,
+      requestClose: () => onCloseRef.current(),
+    });
   }, [open, initialFocus]);
 
   if (!open) return null;

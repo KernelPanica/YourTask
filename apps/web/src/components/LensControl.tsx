@@ -1,5 +1,7 @@
 import { Eye, EyeSlash, Presentation } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import "./lens-compact.css";
 import type { Me } from "@yourtask/contracts";
 import { useLens, useProfiles } from "../api/hooks";
 import { useI18n } from "../i18n";
@@ -80,13 +82,13 @@ export function ShowModeButton({ me }: { me: Me }) {
 
 /** Плашка «Режим показа: роль» / «Вы смотрите глазами: человек» — видна на каждом экране. */
 export function LensBanner({ me }: { me: Me }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { on, off } = useLens();
   const profiles = useProfiles(Boolean(me.lens));
   if (!me.lens) return null;
   const lens = me.lens;
   return (
-    <div className="lens-banner" role="status">
+    <div className="lens-banner lens-banner--compact">
       {lens.kind === "person" ? <Eye aria-hidden="true" size={18} /> : <EyeSlash aria-hidden="true" size={18} />}
       <strong>
         {lens.show
@@ -95,21 +97,31 @@ export function LensBanner({ me }: { me: Me }) {
             ? t("lens.viewPersonBanner", { name: lens.name })
             : t("lens.viewRoleBanner", { name: lens.name })}
       </strong>
-      <span className="lens-banner__hint">{lens.kind === "person" ? t("lens.readOnly") : t("lens.showHint")}</span>
-      {lens.kind === "profile" ? (
-        <select
-          aria-label={t("lens.changeRole")}
-          className="ui-select lens-banner__select"
-          onChange={(event) => on.mutate({ kind: "profile", id: event.target.value, show: lens.show })}
-          value={lens.id}
-        >
-          {(profiles.data?.items ?? []).map((profile) => (
-            <option key={profile.id} value={profile.id}>
-              {profile.name}
-            </option>
-          ))}
-        </select>
-      ) : null}
+      <details className="lens-banner__details">
+        <summary>{locale === "ru" ? "Изучить права" : "Inspect permissions"}</summary>
+        <div className="lens-banner__panel">
+          <span className="lens-banner__hint">{lens.kind === "person" ? t("lens.readOnly") : t("lens.showHint")}</span>
+          {lens.kind === "profile" ? (
+            <select
+              aria-label={t("lens.changeRole")}
+              className="ui-select lens-banner__select"
+              onChange={(event) => on.mutate({ kind: "profile", id: event.target.value, show: lens.show })}
+              value={lens.id}
+            >
+              {(profiles.data?.items ?? []).map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {lens.kind === "profile" ? (
+            <Link to={`/access/profiles/${lens.id}`}>{locale === "ru" ? "Права профиля" : "Profile permissions"}</Link>
+          ) : (
+            <Link to={`/people/${lens.id}`}>{locale === "ru" ? "Профиль коллеги" : "Person profile"}</Link>
+          )}
+        </div>
+      </details>
       <Button loading={off.isPending} onClick={() => off.mutate()} variant="secondary">
         {t("lens.off")}
       </Button>

@@ -1,0 +1,53 @@
+.lens-banner--compact {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+  padding-block: 0.35rem;
+}
+.lens-banner--compact > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+}
+.lens-banner--compact > .ui-button {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.lens-banner__details {
+  position: relative;
+  font-size: 0.875rem;
+}
+.lens-banner__details > summary {
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0.5rem;
+}
+.lens-banner__panel {
+  position: absolute;
+  z-index: 20;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  display: grid;
+  gap: 0.75rem;
+  width: min(22rem, calc(100vw - 2rem));
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-soft);
+}
+@media (max-width: 600px) {
+  .lens-banner--compact {
+    flex-wrap: wrap;
+    padding-inline: 0.75rem;
+  }
+  .lens-banner--compact > strong {
+    flex: 1;
+  }
+  .lens-banner__details {
+    order: 2;
+  }
+  .lens-banner__panel {
+    inset-inline-end: auto;
+    inset-inline-start: 0;
+  }
+}

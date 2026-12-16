@@ -1,3 +1,4 @@
+import { oidcStatusUrl } from "./auth/sdk-identity-freshness.js";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,7 +17,7 @@ export type Profile = "development" | "test" | "production";
 
 export type YourSpaceConfig =
   | { mode: "dev" }
-  | { mode: "oidc"; issuer: string; clientId: string; clientSecret: string; scopes: string };
+  | { mode: "oidc"; issuer: string; clientId: string; clientSecret: string; scopes: string; statusUrl?: string | undefined };
 
 export interface AppConfig {
   profile: Profile;
@@ -26,6 +27,10 @@ export interface AppConfig {
   backup: { destination: string; keyFile: string; offHost: boolean };
   notificationEmail: { sendmailPath: string; from: string; batchMinutes: number };
   databasePath: string;
+  databaseUrl?: string;
+  sessionType: "integrated" | "redis";
+  sessionUrl: string;
+  sessionNamespace: string;
   secretKey: string;
   publicUrl: string;
   secureCookies: boolean;
@@ -179,6 +184,7 @@ function yourspaceFrom(env: NodeJS.ProcessEnv, profile: Profile): YourSpaceConfi
     issuer: external ? issuer : issuer.replace(/\/+$/, ""),
     clientId,
     clientSecret,
+    statusUrl: external ? oidcStatusUrl(env.YOURTASK_OIDC_STATUS_URL) : undefined,
     scopes: (external ? env.YOURTASK_OIDC_SCOPES : env.YOURTASK_YOURSPACE_SCOPES) ?? "openid email profile",
   };
 }
@@ -208,6 +214,20 @@ export function validateConfig(config: AppConfig): AppConfig {
   if (config.secretKey.length < 32) {
     throw new ConfigError("YOURTASK_SECRET_KEY must be a random value of at least 32 characters");
   }
+  if (!["integrated", "redis"].includes(config.sessionType))
+    throw new ConfigError("YOURTASK_SESSION_TYPE must be integrated or redis");
+  if (config.sessionType === "redis") {
+    if (!/^[a-zA-Z0-9._-]{1,128}$/.test(config.sessionNamespace))
+      throw new ConfigError("YOURTASK_SESSION_NAMESPACE must identify this installation");
+    let url: URL;
+    try {
+      url = new URL(config.sessionUrl);
+    } catch {
+      throw new ConfigError("YOURTASK_SESSION_URL must use redis or rediss");
+    }
+    if (!["redis:", "rediss:"].includes(url.protocol))
+      throw new ConfigError("YOURTASK_SESSION_URL must use redis or rediss");
+  } else if (config.sessionUrl) throw new ConfigError("Integrated sessions do not use a session URL");
   if (!config.databasePath) throw new ConfigError("YOURTASK_DATABASE_PATH must not be empty");
   const { sendmailPath, from, batchMinutes } = config.notificationEmail;
   if (Boolean(sendmailPath) !== Boolean(from) || (sendmailPath && !isAbsolute(sendmailPath))) {
@@ -308,15 +328,31 @@ export function validateConfig(config: AppConfig): AppConfig {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  for (const name of ["YOURTASK_DATABASE_TYPE", "YOURTASK_SESSION_TYPE"]) {
-    const type = env[name] ?? "integrated";
-    if (type !== "integrated" && type !== "sqlite") {
-      throw new ConfigError(name + " must be integrated or sqlite");
-    }
-  }
-  if (env.YOURTASK_DATABASE_URL || env.YOURTASK_SESSION_URL || env.YOURTASK_DATABASE_PATH?.includes("://")) {
-    throw new ConfigError("Integrated storage requires a filesystem path; external database/session URLs are unsupported");
-  }
+  const databaseType = env.YOURTASK_DATABASE_TYPE ?? "integrated";
+  if (!["integrated", "sqlite", "postgres"].includes(databaseType))
+    throw new ConfigError("YOURTASK_DATABASE_TYPE must be integrated, sqlite or postgres");
+  if (env.YOURTASK_DATABASE_URL && env.YOURTASK_DATABASE_URL_FILE)
+    throw new ConfigError("Configure only one PostgreSQL URL source");
+  const databaseUrl = env.YOURTASK_DATABASE_URL_FILE
+    ? readFileSync(env.YOURTASK_DATABASE_URL_FILE, "utf8").trim()
+    : (env.YOURTASK_DATABASE_URL ?? "").trim();
+  if (databaseType === "postgres") {
+    let url: URL;
+    try { url = new URL(databaseUrl); } catch { throw new ConfigError("YOURTASK_DATABASE_URL must use postgres or postgresql"); }
+    if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || url.pathname.length < 2)
+      throw new ConfigError("YOURTASK_DATABASE_URL must use postgres or postgresql");
+  } else if (databaseUrl) throw new ConfigError("Integrated primary database does not use YOURTASK_DATABASE_URL");
+  if (env.YOURTASK_DATABASE_PATH?.includes("://")) throw new ConfigError("YOURTASK_DATABASE_PATH requires a filesystem path");
+  const sessionType = env.YOURTASK_SESSION_TYPE ?? "integrated";
+  if (!["integrated", "redis"].includes(sessionType))
+    throw new ConfigError("YOURTASK_SESSION_TYPE must be integrated or redis");
+  const sessionUrl = env.YOURTASK_SESSION_URL_FILE
+    ? readFileSync(env.YOURTASK_SESSION_URL_FILE, "utf8").trim()
+    : (env.YOURTASK_SESSION_URL ?? "");
+  const sessionNamespace = env.YOURTASK_SESSION_NAMESPACE ?? "";
+  if (sessionType === "redis" && (!sessionUrl || !sessionNamespace))
+    throw new ConfigError("Redis sessions require YOURTASK_SESSION_URL and YOURTASK_SESSION_NAMESPACE");
+  if (sessionType === "integrated" && sessionUrl) throw new ConfigError("Integrated sessions do not use a session URL");
   const profile = profileFrom(env);
   const databasePath =
     env.YOURTASK_DATABASE_PATH ?? (profile === "test" ? ":memory:" : resolve(repoRoot, "data", "yourtask.db"));
@@ -333,6 +369,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     authProvider: (env.YOURTASK_AUTH_PROVIDER ?? "yourspace") as AppConfig["authProvider"],
     bootstrapAdminSubject: env.YOURTASK_BOOTSTRAP_ADMIN_SUBJECT?.trim() ?? "",
     databasePath,
+    ...(databaseUrl ? { databaseUrl } : {}),
+    sessionType: sessionType as AppConfig["sessionType"],
+    sessionUrl,
+    sessionNamespace,
     backup: {
       destination: env.YOURTASK_BACKUP_DESTINATION ?? "",
       keyFile: env.YOURTASK_BACKUP_KEY_FILE ?? "",
@@ -378,6 +418,9 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     authProvider: "yourspace",
     bootstrapAdminSubject: "",
     databasePath: ":memory:",
+    sessionType: "integrated",
+    sessionUrl: "",
+    sessionNamespace: "",
     backup: { destination: "", keyFile: "", offHost: false },
     notificationEmail: { sendmailPath: "", from: "", batchMinutes: 15 },
     secretKey: "test-secret-key-that-is-at-least-32-characters",

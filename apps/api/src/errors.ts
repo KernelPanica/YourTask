@@ -27,6 +27,7 @@ const TITLES: Record<ErrorCode, string> = {
   view_as_read_only: "Look-only mode",
   link_exists: "These tickets are already linked",
   integration_unavailable: "An external service did not answer",
+  maintenance: "Maintenance",
   upload_refused: "The file cannot be attached",
   file_type_mismatch: "The file is not what its extension says",
   children_choice_required: "Choose what happens to the children",

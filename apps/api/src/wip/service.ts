@@ -1,3 +1,4 @@
+import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import { canSeeOverload } from "./audience.js";
 import {
   byLoad,
@@ -31,18 +32,18 @@ export function allLoads(db: Database, isTest = true, now = Date.now(), personId
   const rows = db
     .prepare(
       `SELECT id,name,email,deactivated_at IS NOT NULL AS deactivated,wip_limit
-    FROM users WHERE deactivated_at IS NULL AND (? OR is_test=0)
-      ${scopedIds === null ? "" : "AND id IN (SELECT value FROM json_each(?))"}`,
+    FROM users WHERE deactivated_at IS NULL AND (? = 1 OR is_test=0)
+      ${scopedIds === null ? "" : `AND id IN (SELECT value FROM ${jsonEach(db)}(?))`}`,
     )
     .all(+isTest, ...scopeParams) as (PersonRefRow & { wip_limit: number | null })[];
   const absent = new Set(
     (
       db
         .prepare(
-          `SELECT DISTINCT ap.user_id FROM tickets a INDEXED BY tickets_type_idx
-    CROSS JOIN ticket_people ap ON ap.ticket_id=a.id AND ap.role='assignee'
+          `SELECT DISTINCT ap.user_id FROM tickets a
+    JOIN ticket_people ap ON ap.ticket_id=a.id AND ap.role='assignee'
     JOIN scheme_statuses ast ON ast.id=a.status_id WHERE a.type_id=? AND a.deleted_at IS NULL
-    AND ast.category<>'done' AND a.start_date<=? AND a.end_date>=? AND (? OR a.is_test=0)`,
+    AND ast.category<>'done' AND a.start_date<=? AND a.end_date>=? AND (? = 1 OR a.is_test=0)`,
         )
         .all(ABSENCE_TYPE_ID, day, day, +isTest) as { user_id: string }[]
     ).map((x) => x.user_id),
@@ -51,13 +52,13 @@ export function allLoads(db: Database, isTest = true, now = Date.now(), personId
   // ticket/person pair before JavaScript projects people and team totals.
   const contributions = db
     .prepare(
-      `SELECT p.user_id,json_extract(t.field_values,'$.team') AS team_id,
+      `SELECT p.user_id,${jsonExtract(db)}(t.field_values,'$.team') AS team_id,
     ft.name AS team_name,count(DISTINCT t.id) AS count FROM ticket_people p
-    CROSS JOIN tickets t ON t.id=p.ticket_id JOIN scheme_statuses s ON s.id=t.status_id
-    LEFT JOIN feature_teams ft ON ft.id=json_extract(t.field_values,'$.team')
-    WHERE p.role IN ('assignee','tester') AND ${ACTIVE_WIP} AND (? OR t.is_test=0)
-      ${scopedIds === null ? "" : "AND p.user_id IN (SELECT value FROM json_each(?))"}
-    GROUP BY p.user_id,json_extract(t.field_values,'$.team')`,
+    JOIN tickets t ON t.id=p.ticket_id JOIN scheme_statuses s ON s.id=t.status_id
+    LEFT JOIN feature_teams ft ON ft.id=${jsonExtract(db)}(t.field_values,'$.team')
+    WHERE p.role IN ('assignee','tester') AND ${ACTIVE_WIP} AND (? = 1 OR t.is_test=0)
+      ${scopedIds === null ? "" : `AND p.user_id IN (SELECT value FROM ${jsonEach(db)}(?))`}
+    GROUP BY p.user_id,${jsonExtract(db)}(t.field_values,'$.team'),ft.name`,
     )
     .all(+isTest, ...scopeParams) as {
     user_id: string;
@@ -112,7 +113,7 @@ export function workload(db: Database, viewer: UserRow, spaceId?: string): Board
   const access = accessService(db);
   if (spaceId) {
     const spaces = access.visibleSpaceIds(viewer);
-    const exists = db.prepare("SELECT 1 FROM spaces WHERE id=? AND (? OR is_test=0)").get(spaceId, +viewer.isTest);
+    const exists = db.prepare("SELECT 1 FROM spaces WHERE id=? AND (? = 1 OR is_test=0)").get(spaceId, +viewer.isTest);
     if (!exists || (spaces !== "all" && !spaces.has(spaceId))) throw new AppError(404, "not_found", "Space not found");
   }
   const admin =
@@ -140,7 +141,7 @@ export function workload(db: Database, viewer: UserRow, spaceId?: string): Board
   const panel = all.filter((load) => admin || responsible(load));
   const banner = admin ? [] : panel.filter((load) => load.level === "over").sort(bySeverity);
   const teams = (
-    db.prepare(`SELECT id,name FROM feature_teams WHERE (? OR is_test=0)`).all(+viewer.isTest) as {
+    db.prepare(`SELECT id,name FROM feature_teams WHERE (? = 1 OR is_test=0)`).all(+viewer.isTest) as {
       id: string;
       name: string;
     }[]
@@ -149,7 +150,7 @@ export function workload(db: Database, viewer: UserRow, spaceId?: string): Board
       db
         .prepare(
           `SELECT m.user_id AS id FROM feature_team_members m JOIN users u ON u.id=m.user_id
-           WHERE m.team_id=? AND u.deactivated_at IS NULL AND (? OR u.is_test=0)`,
+           WHERE m.team_id=? AND u.deactivated_at IS NULL AND (? = 1 OR u.is_test=0)`,
         )
         .all(team.id, +viewer.isTest) as { id: string }[]
     ).map((x) => x.id);
@@ -226,7 +227,7 @@ export function enforceWip(
   const count = (
     db
       .prepare(
-        `SELECT count(*) AS n FROM tickets t JOIN scheme_statuses s ON s.id=t.status_id WHERE ${ACTIVE_WIP} AND s.scheme_id=? AND t.space_id=? AND (? OR t.is_test=0)`,
+        `SELECT count(*) AS n FROM tickets t JOIN scheme_statuses s ON s.id=t.status_id WHERE ${ACTIVE_WIP} AND s.scheme_id=? AND t.space_id=? AND (? = 1 OR t.is_test=0)`,
       )
       .get(scheme.id, after.spaceId, +viewer.isTest) as { n: number }
   ).n;
@@ -239,7 +240,7 @@ export function enforceWip(
       : null;
   let zoneBlocked: WipBlocked["zone"] = null;
   const boards = db
-    .prepare("SELECT id,query,zones FROM boards WHERE space_id=? AND (? OR is_test=0)")
+    .prepare("SELECT id,query,zones FROM boards WHERE space_id=? AND (? = 1 OR is_test=0)")
     .all(after.spaceId, +viewer.isTest) as { id: string; query: string; zones: string }[];
   if (isActive && boards.length) {
     const internal = { ...viewer, role: "superadmin", lensProfileId: null } as UserRow;
@@ -274,7 +275,7 @@ export function enforceWip(
           db
             .prepare(
               `SELECT count(*) AS n FROM tickets t JOIN scheme_statuses s ON s.id=t.status_id
-          JOIN json_each(?) j ON j.value=t.id WHERE ${ACTIVE_WIP} AND s.name IN (SELECT value FROM json_each(?))`,
+          JOIN ${jsonEach(db)}(?) j ON j.value=t.id WHERE ${ACTIVE_WIP} AND s.name IN (SELECT value FROM ${jsonEach(db)}(?))`,
             )
             .get(JSON.stringify(members), JSON.stringify([...statuses])) as { n: number }
         ).n;

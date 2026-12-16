@@ -1,3 +1,4 @@
+import { decodeApiError } from "../sdk/api-error.js";
 import { CSRF_HEADER, ERROR_CODES, type ErrorCode, type Problem } from "@yourtask/contracts";
 
 /** Ошибка API в едином формате (docs/adr/0004): интерфейс показывает текст по `code`. */
@@ -17,11 +18,14 @@ export function isErrorCode(value: unknown): value is ErrorCode {
 }
 
 let csrfToken: string | null = null;
+let sessionExpired = false;
+export function setSessionExpired(expired: boolean) { sessionExpired = expired; }
 export function setCsrfToken(token: string | null) {
   csrfToken = token;
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (sessionExpired) throw new ApiError(401, "unauthenticated");
   const method = (init.method ?? "GET").toUpperCase();
   let response: Response;
   try {
@@ -39,6 +43,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new ApiError(0, "network");
   }
+  if (sessionExpired) throw new ApiError(401, "unauthenticated");
+  if (response.status === 401) window.dispatchEvent(new Event("yourtask:session-rejected"));
   if (!response.ok) {
     let problem: Problem | undefined;
     try {
@@ -46,10 +52,19 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       problem = undefined;
     }
-    throw new ApiError(response.status, isErrorCode(problem?.code) ? problem.code : "internal_error", problem);
+    if (
+      response.status === 503 &&
+      (response.headers.get("X-YourTask-Maintenance") === "true" ||
+        (problem?.code as string | undefined) === "maintenance")
+    )
+      window.dispatchEvent(new Event("yourtask:maintenance"));
+    const decoded = decodeApiError(response.status, problem);
+    throw new ApiError(response.status, isErrorCode(decoded.code) ? decoded.code : "internal_error", problem);
   }
   if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  const data = (await response.json()) as T;
+  if (sessionExpired) throw new ApiError(401, "unauthenticated");
+  return data;
 }
 
 /** Ошибки интерфейса уходят в журнал сервера (docs/adr/0007). */

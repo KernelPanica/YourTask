@@ -96,7 +96,7 @@ export function scaleService(db: Database) {
     const ids = rows.map((row) => row.id);
     const values = db
       .prepare(
-        `SELECT id, scale_id AS scaleId, label FROM estimate_scale_values WHERE scale_id IN (${placeholders(ids)}) ORDER BY position`,
+        `SELECT id, scale_id AS "scaleId", label FROM estimate_scale_values WHERE scale_id IN (${placeholders(ids)}) ORDER BY position`,
       )
       .all(...ids) as { id: string; scaleId: string; label: string }[];
     return rows.map((row) => ({
@@ -115,7 +115,7 @@ export function scaleService(db: Database) {
   function readEntries(spaceId: string | null): ConverterEntry[] {
     return db
       .prepare(
-        `SELECT scale_id AS scaleId, value_id AS valueId, min_days AS minDays, max_days AS maxDays
+        `SELECT scale_id AS "scaleId", value_id AS "valueId", min_days AS "minDays", max_days AS "maxDays"
          FROM estimate_converter_entries WHERE ${spaceId === null ? "space_id IS NULL" : "space_id = ?"}`,
       )
       .all(...(spaceId === null ? [] : [spaceId])) as ConverterEntry[];
@@ -124,9 +124,7 @@ export function scaleService(db: Database) {
   const service = {
     list(viewer: UserRow) {
       return hydrate(
-        db
-          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, name COLLATE NOCASE`)
-          .all() as ScaleRow[],
+        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`).all() as ScaleRow[],
       );
     },
     get(viewer: UserRow, id: string) {

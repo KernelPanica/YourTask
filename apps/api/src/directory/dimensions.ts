@@ -71,13 +71,13 @@ function normalizeOptions(options: readonly string[]) {
   return result;
 }
 
-export function dimensionService(db: Database) {
+export function dimensionService(db: Pick<Database, "prepare" | "transaction">) {
   function hydrate(rows: DimensionRow[]): Dimension[] {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const options = db
       .prepare(
-        `SELECT id, dimension_id AS dimensionId, label FROM dimension_options WHERE dimension_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
+        `SELECT id, dimension_id AS "dimensionId", label FROM dimension_options WHERE dimension_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
       )
       .all(...ids) as { id: string; dimensionId: string; label: string }[];
     return rows.map((row) => ({
@@ -112,7 +112,7 @@ export function dimensionService(db: Database) {
     list(viewer: UserRow) {
       return hydrate(
         db
-          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, name COLLATE NOCASE`)
+          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`)
           .all() as DimensionRow[],
       );
     },

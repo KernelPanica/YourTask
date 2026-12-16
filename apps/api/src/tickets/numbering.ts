@@ -95,7 +95,7 @@ export function numberingService(db: Database, tree: TreeStore, history: ReturnT
 
     const remove = db.prepare("DELETE FROM ticket_numbers WHERE ticket_id = ?");
     const insert = db.prepare(
-      "INSERT OR IGNORE INTO ticket_numbers (ticket_id, number, parent_id, sort_key) VALUES (?, ?, ?, ?)",
+      `INSERT INTO ticket_numbers (ticket_id, number, parent_id, sort_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     const now = Date.now();
     let changed = 0;

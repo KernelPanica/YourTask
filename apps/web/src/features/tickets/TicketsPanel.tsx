@@ -1,3 +1,4 @@
+import { CreateTicketDescription, DESCRIPTION_LIMIT } from "./CreateTicketDescription";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "./TicketTypeSelect";
 import { ParentSuggestions, useParentSuggestions } from "./ParentSuggestions";
@@ -185,6 +186,7 @@ function CreateTicketDialog({
   const create = useCreateTicket();
   const errorText = useErrorText();
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [typeId, setTypeId] = useState("");
   const [templateId, setTemplateId] = useState("");
   const type =
@@ -218,7 +220,7 @@ function CreateTicketDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!type || create.isPending || (isAbsence ? !absenceReady : !title.trim())) return;
+    if (!type || create.isPending || (isAbsence ? !absenceReady : !title.trim() || description.length > DESCRIPTION_LIMIT)) return;
     create.mutate(
       isAbsence
         ? {
@@ -234,6 +236,7 @@ function CreateTicketDialog({
             spaceId: space.id,
             typeId: type.id,
             title: title.trim(),
+            ...(description.trim() ? { description } : {}),
             ...(templateId ? { templateId } : {}),
             ...(suggestions.parentKey ? { parentKey: suggestions.parentKey } : {}),
           },
@@ -266,7 +269,7 @@ function CreateTicketDialog({
               {t("common.cancel")}
             </Button>
             <Button
-              disabled={!type || (isAbsence ? !absenceReady : !title.trim())}
+              disabled={!type || (isAbsence ? !absenceReady : !title.trim() || description.length > DESCRIPTION_LIMIT)}
               loading={create.isPending}
               type="submit"
             >
@@ -275,7 +278,6 @@ function CreateTicketDialog({
           </div>
         }
       >
-        <MechanicHint id="create" />
         <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
         <fieldset className="form-stack ticket-create-form" disabled={create.isPending}>
           <div className="yws-create-record-selectors">
@@ -300,6 +302,7 @@ function CreateTicketDialog({
               />
             ) : null}
           </div>
+          {!isAbsence ? <CreateTicketDescription value={description} onChange={setDescription} /> : null}
           <ParentSuggestions suggestions={suggestions} />
           {isAbsence ? (
             <>
@@ -315,6 +318,7 @@ function CreateTicketDialog({
             </>
           ) : null}
         </fieldset>
+        <MechanicHint compact id="create" />
       </CreateRecordForm>
     </Dialog>
   );

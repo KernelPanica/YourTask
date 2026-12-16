@@ -73,32 +73,35 @@ function Composer({ ticket }: { ticket: Ticket }) {
     { body: text },
   ]);
   return (
-    <form
-      className="form-stack comment-composer"
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        if (body.trim()) create.mutate(body, { onSuccess: () => setBody("") });
-      }}
-    >
-      <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-      <TicketMarkdownEditor
-        scopeKey={ticket.key + "-new-comment"}
-        mentions={{ people: [], tickets: [], attachments: attachments.data?.items ?? [] }}
-        hint={t("comment.hint")}
-        label={t("comment.new")}
-        onChange={setBody}
-        onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
-        value={body}
-      />
-      {uploads.map((upload) => (
-        <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
-      ))}
-      <div className="page-actions">
-        <Button disabled={!body.trim()} loading={create.isPending} type="submit">
-          {t("comment.send")}
-        </Button>
-      </div>
-    </form>
+    <details className="ticket-comment-compose">
+      <summary>{t("comment.new")}</summary>
+      <form
+        className="form-stack comment-composer"
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          if (body.trim()) create.mutate(body, { onSuccess: () => setBody("") });
+        }}
+      >
+        <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
+        <TicketMarkdownEditor
+          scopeKey={ticket.key + "-new-comment"}
+          mentions={{ people: [], tickets: [], attachments: attachments.data?.items ?? [] }}
+          hint={t("comment.hint")}
+          label={t("comment.new")}
+          onChange={setBody}
+          onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
+          value={body}
+        />
+        {uploads.map((upload) => (
+          <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
+        ))}
+        <div className="page-actions">
+          <Button disabled={!body.trim()} loading={create.isPending} type="submit">
+            {t("comment.send")}
+          </Button>
+        </div>
+      </form>
+    </details>
   );
 }
 

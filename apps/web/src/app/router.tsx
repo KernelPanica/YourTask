@@ -1,8 +1,12 @@
+import {useSessionHeartbeat} from './useSessionHeartbeat';
 import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
+import { isTaskLoginScreen } from "@yourtask/contracts";
+import { safeLoginReturn } from "../sdk/return-path";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useMe } from "../api/hooks";
 import { useI18n } from "../i18n";
 import { ErrorState, Loading } from "./states";
+import { MaintenanceGate } from "../features/maintenance/MaintenanceGate";
 
 const LoginPage = lazy(() => import("../features/auth/LoginPage").then((m) => ({ default: m.LoginPage })));
 const AppShell = lazy(() => import("../components/AppShell").then((m) => ({ default: m.AppShell })));
@@ -79,14 +83,20 @@ function useProfileAppearance() {
 
 function PublicOnly() {
   const me = useMe();
+  const location = useLocation();
+  const returnTo = safeLoginReturn(new URLSearchParams(location.search).get("returnTo"), isTaskLoginScreen);
   if (me.isPending) return <Loading />;
-  if (me.data) return <Navigate replace to="/" />;
+  if (me.data && new URLSearchParams(location.search).get("force") !== "1") {
+    return <Navigate replace to={returnTo} />;
+  }
   return <LoginPage />;
 }
 
 function Protected() {
   const me = useMe();
   const location = useLocation();
+  const expired=useSessionHeartbeat(me.data?.session.id);
+  if(expired)return null;
   if (me.isPending) return <Loading />;
   if (me.isError)
     return (
@@ -95,13 +105,13 @@ function Protected() {
       </main>
     );
   if (!me.data) {
-    const returnTo = `${location.pathname}${location.search}`;
+    const returnTo = safeLoginReturn(`${location.pathname}${location.search}${location.hash}`, isTaskLoginScreen);
     return <Navigate replace to={returnTo === "/" ? "/login" : `/login?returnTo=${encodeURIComponent(returnTo)}`} />;
   }
   return <AppShell me={me.data} />;
 }
 
-export function AppRoutes() {
+function ProductRoutes() {
   useProfileAppearance();
   return (
     <Suspense fallback={<Loading />}>
@@ -148,6 +158,14 @@ export function AppRoutes() {
         </Route>
       </Routes>
     </Suspense>
+  );
+}
+
+export function AppRoutes() {
+  return (
+    <MaintenanceGate>
+      <ProductRoutes />
+    </MaintenanceGate>
   );
 }
 

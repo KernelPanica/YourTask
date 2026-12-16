@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { maintenanceJob } from "../maintenance.js";
 import type { Database } from "../db/index.js";
 import { changeBus } from "../events.js";
 import { requireAuth } from "../auth/sessions.js";
@@ -8,24 +9,19 @@ import { scanOverload } from "./notifications.js";
 import { workload } from "./service.js";
 
 export const wipRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db }) => {
-  const timer = setInterval(() => {
-    try {
-      scanOverload(db);
-    } catch (error) {
-      app.log.error({ err: error }, "Overload scan failed");
-    }
-  }, 60_000);
+  const scan = () => {
+    void maintenanceJob(db, () => scanOverload(db)).catch((error) =>
+      app.log.error({ err: error }, "Overload scan failed"),
+    );
+  };
+  const timer = setInterval(scan, 60_000);
   timer.unref();
   let queued: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
     if (!queued) {
       queued = setTimeout(() => {
         queued = undefined;
-        try {
-          scanOverload(db);
-        } catch (error) {
-          app.log.error({ err: error }, "Overload scan failed");
-        }
+        scan();
       }, 1000);
       queued.unref();
     }
@@ -56,7 +52,7 @@ export const wipRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db 
   const settings = () =>
     db
       .prepare(
-        "SELECT default_norm AS defaultNorm,window_minutes AS windowMinutes,team_share AS teamShare,digest_hour AS digestHour FROM wip_settings WHERE id=1",
+        `SELECT default_norm AS "defaultNorm",window_minutes AS "windowMinutes",team_share AS "teamShare",digest_hour AS "digestHour" FROM wip_settings WHERE id=1`,
       )
       .get();
   app.get("/api/v1/wip/settings", { schema: { tags: ["boards"], response } }, async (request) => {

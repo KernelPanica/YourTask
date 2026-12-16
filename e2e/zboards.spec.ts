@@ -100,7 +100,7 @@ test("board filter presets fill the draft and select the intended tickets after 
   await createForm.getByLabel("Название доски").fill("Проверка TQL-шаблонов");
   await createForm.getByLabel("Владелец").selectOption("space-production");
   await createForm.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты фичекоманд в пространстве" });
-  await expect(query).toHaveValue("");
+  await expect(query).toHaveValue('space = "production"');
   await createForm.getByRole("button", { name: "Подставить в фильтр" }).click();
   await expect(query).toHaveValue(/space\s*=\s*"?production"? and team is not empty/);
   await createForm.getByRole("button", { name: "Создать доску", exact: true }).click();
@@ -110,7 +110,8 @@ test("board filter presets fill the draft and select the intended tickets after 
   await expect(cardOf(page, "Тикет без команды в Производстве")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Настроить", exact: true }).click();
-  const settings = page.getByRole("region", { name: "Настроить" }).locator("form").filter({ has: query });
+  const settings = page.getByRole("region", { name: "Настроить" });
+  await settings.getByText("Фильтр карточек", { exact: true }).click();
   await settings.getByLabel("Шаблон фильтра").selectOption({ label: "Тикеты пространства" });
   await settings.getByRole("button", { name: "Подставить в фильтр" }).click();
   await expect(query).toHaveValue(/^space\s*=\s*"?production"?$/);
@@ -212,15 +213,12 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
 
   // 1. Создание доски — фильтр TQL и дорожки по родителю; это фильтр, а не копия тикетов.
   await page.goto("/boards");
-  await page.getByLabel("Название доски").fill("Жабы — поток");
-  await page.getByLabel("Фильтр TQL").fill("team = Frogs or involvedTeams = Frogs");
-  await page.getByLabel("Владелец").selectOption({ label: "Производство" });
-  await page.getByLabel("Дорожки:").selectOption("parent");
-  await page
-    .locator("form")
-    .filter({ has: page.getByLabel("Фильтр TQL") })
-    .getByRole("button", { name: "Создать доску", exact: true })
-    .click();
+  const createForm = page.locator("form").filter({ has: page.getByLabel("Фильтр TQL", { exact: true }) });
+  await createForm.getByLabel("Название доски").fill("Жабы — поток");
+  await createForm.getByLabel("Фильтр TQL").fill("team = Frogs or involvedTeams = Frogs");
+  await createForm.getByLabel("Владелец").selectOption({ label: "Производство" });
+  await createForm.getByLabel("Дорожки:").selectOption("parent");
+  await createForm.getByRole("button", { name: "Создать доску", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Жабы — поток", level: 1 })).toBeVisible();
   const boardUrl = page.url();
 

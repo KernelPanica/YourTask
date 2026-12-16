@@ -63,7 +63,7 @@ export function fieldService(db: Database) {
     const ids = rows.map((row) => row.id);
     const options = db
       .prepare(
-        `SELECT id, field_id AS fieldId, label FROM ticket_field_options WHERE field_id IN (${placeholders(ids)}) ORDER BY position`,
+        `SELECT id, field_id AS "fieldId", label FROM ticket_field_options WHERE field_id IN (${placeholders(ids)}) ORDER BY position`,
       )
       .all(...ids) as { id: string; fieldId: string; label: string }[];
     return rows.map((row) => ({
@@ -84,9 +84,7 @@ export function fieldService(db: Database) {
   const service = {
     list(viewer: UserRow) {
       return hydrate(
-        db
-          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, name COLLATE NOCASE`)
-          .all() as FieldRow[],
+        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`).all() as FieldRow[],
       );
     },
     get(viewer: UserRow, id: string) {

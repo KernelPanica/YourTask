@@ -1,3 +1,4 @@
+import { isPostgresDatabase } from "../db/capabilities.js";
 import type { Database } from "../db/index.js";
 import { notifier, type NotifyEvent } from "../notifications/service.js";
 import { ACTIVE_WIP, allLoads } from "./service.js";
@@ -10,6 +11,7 @@ export function scanOverload(db: Database, now = Date.now()) {
   };
   const day = new Date(now).toISOString().slice(0, 10);
   db.transaction(() => {
+    if (isPostgresDatabase(db)) db.prepare("SELECT id FROM wip_settings WHERE id=1 FOR UPDATE").get();
     const loads = allLoads(db, true, now);
     const grouped = new Map<string, NotifyEvent>();
     const triggered = new Set<string>();
@@ -77,7 +79,7 @@ export function scanOverload(db: Database, now = Date.now()) {
       if (!activeTargets.length) continue;
       const tickets = db
         .prepare(
-          `SELECT DISTINCT t.id FROM ticket_people p CROSS JOIN tickets t ON t.id=p.ticket_id
+          `SELECT DISTINCT t.id, t.number FROM ticket_people p JOIN tickets t ON t.id=p.ticket_id
         JOIN scheme_statuses s ON s.id=t.status_id WHERE p.role IN ('assignee','tester') AND ${ACTIVE_WIP} AND p.user_id=? ORDER BY t.number`,
         )
         .all(load.person.id) as { id: string }[];

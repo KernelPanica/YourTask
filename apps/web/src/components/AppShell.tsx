@@ -1,5 +1,7 @@
+import { FirstVisitTour } from "../features/onboarding/FirstVisitTour";
 import {
   BookOpen,
+  CaretRight,
   Database,
   Columns,
   Kanban,
@@ -29,20 +31,22 @@ import { AccountMenu } from "./AccountMenu";
 import { UndoToast } from "../features/trash/Trash";
 import { NotificationBell } from "../features/notifications/Bell";
 import { CommandPalette } from "../features/search/CommandPalette";
-import type { Me } from "@yourtask/contracts";
+import type { BoardSummary, Me } from "@yourtask/contracts";
 import { useBoards, useLiveTickets } from "../api/boards";
 import { useSpaces } from "../api/hooks";
 import { usePinnedLinks } from "../api/pinned-links";
 import { useI18n } from "../i18n";
 import { BrandMark } from "./Brand";
 import { SpaceWorkspaceNav, type SpaceTab } from "./SpaceWorkspaceNav";
+import { groupBoards } from "../features/boards/board-groups";
+import { canAdministerTask } from "../features/directory/shared";
 const SIDEBAR_MIN = 72;
 const SIDEBAR_MAX = 360;
 const SIDEBAR_KEY = "yourtask.sidebar-width";
 const boundWidth = (width: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, width));
 
 export function AppShell({ me }: { me: Me }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const drawerClose = useRef<HTMLButtonElement>(null);
@@ -69,6 +73,7 @@ export function AppShell({ me }: { me: Me }) {
   const spaces = useSpaces();
   const boardId = location.pathname.match(/^\/boards\/([^/]+)/)?.[1];
   const activeBoard = boards.data?.items.find((board) => board.id === boardId);
+  const groupedBoards = groupBoards(boards.data?.items ?? [], locale);
   const spaceSlug = location.pathname.match(/^\/spaces\/([^/]+)/)?.[1];
   const activeSpaceId = activeBoard?.owner.kind === "space" ? activeBoard.owner.spaceId : undefined;
   const activeSpace = activeSpaceId
@@ -119,6 +124,7 @@ export function AppShell({ me }: { me: Me }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [dismissDrawer, open]);
 
+  const canAdminister = canAdministerTask(me);
   const organization = [
     { to: "/", label: t("shell.spaces"), icon: SquaresFour, end: true },
     { to: "/boards", label: t("shell.boards"), icon: Kanban, end: true },
@@ -131,7 +137,7 @@ export function AppShell({ me }: { me: Me }) {
     { to: "/teams", label: t("shell.teams"), icon: UsersFour, end: false },
     { to: "/guilds", label: t("shell.guilds"), icon: Stack, end: false },
     { to: "/dimensions", label: t("shell.dimensions"), icon: ListBullets, end: false },
-    ...(me.user.role !== "superadmin" && spaces.data?.items.some((space) => space.rights?.includes("tags"))
+    ...(!canAdminister && spaces.data?.items.some((space) => space.rights?.includes("tags"))
       ? [{ to: "/tags", label: t("ticket.tags"), icon: Shapes, end: false }]
       : []),
     { to: "/trash", label: t("shell.trash"), icon: Trash, end: false },
@@ -140,9 +146,9 @@ export function AppShell({ me }: { me: Me }) {
   const processEditor = { to: "/process-hints", label: t("shell.processHints"), icon: ChatText, end: false };
   const canConfigureProcess =
     !me.lens &&
-    (me.user.role === "superadmin" || spaces.data?.items.some((space) => space.rights?.includes("configure")));
+    (canAdminister || spaces.data?.items.some((space) => space.rights?.includes("configure")));
   const setup =
-    me.user.role === "superadmin"
+    canAdminister
       ? [
           { to: "/types", label: t("shell.types"), icon: Shapes, end: false },
           { to: "/fields", label: t("shell.fields"), icon: Rows, end: false },
@@ -172,11 +178,30 @@ export function AppShell({ me }: { me: Me }) {
       </NavLink>
     ));
 
+  const renderBoard = (board: BoardSummary) => {
+    const label = board.kind === "mine" ? t("boards.mine") : board.name;
+    return (
+      <NavLink
+        aria-label={label}
+        className={({ isActive }) =>
+          `app-navigation__link app-navigation__link--board ${isActive ? "is-active" : ""}`
+        }
+        key={board.id}
+        title={label}
+        to={`/boards/${board.id}`}
+      >
+        <Columns aria-hidden="true" size={18} />
+        <span>{label}</span>
+      </NavLink>
+    );
+  };
+
   return (
     <div
       className={`app-shell with-appbar ${sidebarWidth < 160 ? "is-sidebar-compact" : ""}`}
       style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
     >
+      <FirstVisitTour me={me} />
       <a className="skip-link" href="#main-content">
         {t("app.skipToContent")}
       </a>
@@ -233,19 +258,20 @@ export function AppShell({ me }: { me: Me }) {
           </div>
           <div aria-label={t("shell.myBoards")} className="app-navigation__group" role="group">
             <span className="ui-eyebrow app-navigation__section">{t("shell.myBoards")}</span>
-            {boards.data?.items.map((board) => (
-              <NavLink
-                className={({ isActive }) =>
-                  `app-navigation__link app-navigation__link--board ${isActive ? "is-active" : ""}`
-                }
-                aria-label={board.kind === "mine" ? t("boards.mine") : board.name}
-                title={board.kind === "mine" ? t("boards.mine") : board.name}
-                key={board.id}
-                to={`/boards/${board.id}`}
+            {groupedBoards.personal.map(renderBoard)}
+            {groupedBoards.spaces.map((group) => (
+              <details
+                className="app-navigation__board-space"
+                key={group.id}
+                open={group.boards.some((board) => board.id === boardId) || undefined}
               >
-                <Columns aria-hidden="true" size={18} />
-                <span>{board.kind === "mine" ? t("boards.mine") : board.name}</span>
-              </NavLink>
+                <summary aria-label={group.name} className="app-navigation__link" title={group.name}>
+                  <Stack aria-hidden="true" size={18} />
+                  <span>{group.name}</span>
+                  <CaretRight aria-hidden="true" className="app-navigation__board-caret" size={14} />
+                </summary>
+                <div className="app-navigation__space-boards">{group.boards.map(renderBoard)}</div>
+              </details>
             ))}
           </div>
           {activeSpace && spacePins.data?.items.length ? (
@@ -293,7 +319,7 @@ export function AppShell({ me }: { me: Me }) {
             <NotificationBell sidebar />
             {renderLinks(meLinks)}
           </div>
-          {me.user.role === "superadmin" && !me.lens ? (
+          {canAdminister ? (
             <div aria-label={t("shell.administration")} className="app-navigation__group" role="group">
               <span className="ui-eyebrow app-navigation__section">{t("shell.administration")}</span>
               {renderLinks([{ to: "/settings/backup", label: t("backup.title"), icon: Database, end: false }])}
@@ -303,7 +329,7 @@ export function AppShell({ me }: { me: Me }) {
             <div aria-label={t("shell.setup")} className="app-navigation__group" role="group">
               <span className="ui-eyebrow app-navigation__section">{t("shell.setup")}</span>
               {renderLinks(setup)}
-              {me.user.role === "superadmin" ? (
+              {canAdminister ? (
                 <a
                   aria-label={t("shell.apiDocs")}
                   title={t("shell.apiDocs")}
@@ -374,10 +400,10 @@ export function AppShell({ me }: { me: Me }) {
         />
       ) : null}
       <div className="app-frame">
-        <div className="app-header" ref={header}>
+        <div className="app-header" data-yws-session-host="" ref={header}>
           <LensBanner me={me} />
         </div>
-        {activeSpace ? <SpaceWorkspaceNav activeTab={activeSpaceTab} space={activeSpace} /> : null}
+        {activeSpace ? <SpaceWorkspaceNav compact={Boolean(boardId)} activeTab={activeSpaceTab} space={activeSpace} /> : null}
         <main className="app-main" id="main-content" tabIndex={-1}>
           <Outlet />
         </main>

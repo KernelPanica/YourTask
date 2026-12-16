@@ -36,3 +36,27 @@ Verification covers no-network external callback/session creation, issuer/subjec
 separation, email/role spoofing, retained rights, bootstrap MFA, and existing YourSpace
 OIDC/auth/catalog tests. The standalone kit is built and exercised from a clean
 source-free directory with a production configuration.
+
+Login destinations use the canonical SDK `safeLoginReturn` helper and the shared
+`isTaskLoginScreen` client-route policy in both provider modes. Anonymous protected
+navigation and explicit login links retain the complete product path, encoded query
+filters and fragment. An authenticated visitor to `/login?returnTo=...` returns to
+that screen immediately. Paths outside the product route map, API/dev/login paths,
+external URLs, control characters, malformed escapes and traversal segments fall
+back to `/`. Destinations are validated when starting login, retrying an expired
+bound flow or MFA, and completing the callback; long valid filters are preserved
+up to the SDK's 4096-character limit without truncation. Redirect selection never
+grants screen access: existing session, MFA, CSRF, role and API permission checks
+continue to apply.
+
+OIDC signing keys retain their five-minute cache. The canonical SDK
+`withSigningKeyRefresh` helper selects exactly one eligible RSA signing key;
+an unknown nonempty `kid` triggers one fresh, uncached read of the trusted issuer's
+discovered JWKS endpoint. A persistently unknown or ambiguous key fails closed.
+Refreshing keys never skips the RS256 signature, configured issuer/client,
+expiration, nonce or subject checks. Compact-token/header shapes and audience
+element types are validated, while optional `typ` remains compatible with existing
+providers. Synthetic normal-callback tests cover rotation in YourSpace and external
+OIDC modes (including identities without email), persistent unknown and ambiguous
+keys, forged signatures and invalid claims; failures create no session and preserve
+previously authenticated sessions. Live Microsoft tenant rotation was not tested.

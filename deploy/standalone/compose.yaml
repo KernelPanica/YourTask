@@ -9,6 +9,8 @@ x-yourworkspace:
   database:
     type: &database-type ${YOURTASK_DATABASE_TYPE:-integrated}
     path: &database-path ${YOURTASK_DATABASE_PATH:-/data/yourtask.db}
+    url: &database-url ${YOURTASK_DATABASE_URL:-}
+    url_file: &database-url-file ${YOURTASK_DATABASE_URL_FILE:-}
   sessions:
     type: &session-type ${YOURTASK_SESSION_TYPE:-integrated}
     lifetime_hours: &session-hours ${YOURTASK_SESSION_TTL_HOURS:-168}
@@ -36,7 +38,13 @@ services:
       YWS_CACHE_URL: *cache-url
       YWS_CACHE_URL_FILE: *cache-url-file
       YOURTASK_DATABASE_TYPE: *database-type
+      YWS_POSTGRES_QUERY_TIMEOUT_MS: ${YWS_POSTGRES_QUERY_TIMEOUT_MS:-30000}
       YOURTASK_DATABASE_PATH: *database-path
+      YOURTASK_DATABASE_URL: *database-url
+      YOURTASK_DATABASE_URL_FILE: *database-url-file
+      YOURTASK_SESSION_URL: ${YOURTASK_SESSION_URL:-}
+      YOURTASK_SESSION_URL_FILE: ${YOURTASK_SESSION_URL_FILE:-}
+      YOURTASK_SESSION_NAMESPACE: ${YOURTASK_SESSION_NAMESPACE:-}
       YOURTASK_SESSION_TYPE: *session-type
       YOURTASK_SESSION_TTL_HOURS: *session-hours
       YOURTASK_SESSION_IDLE_MINUTES: *idle-minutes

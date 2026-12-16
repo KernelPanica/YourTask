@@ -60,6 +60,10 @@ export function SpacesPage() {
   return (
     <section className="page">
       <PageHeader description={t("spaces.description")} title={t("spaces.title")} />
+      <nav aria-label={t("spaces.groupDirectory")} className="space-group-directory">
+        <Link to="/teams">{t("shell.teams")}</Link>
+        <Link to="/guilds">{t("shell.guilds")}</Link>
+      </nav>
       {spaces.isPending ? <Loading /> : null}
       {spaces.isError ? <ErrorState error={spaces.error} onRetry={() => void spaces.refetch()} /> : null}
       {spaces.data?.items.length === 0 && !isSuperadmin ? (
@@ -69,9 +73,9 @@ export function SpacesPage() {
           <p>{t("spaces.none.text")}</p>
         </Card>
       ) : null}
-      {spaces.data && (spaces.data.items.length > 0 || isSuperadmin) ? (
+      {spaces.data?.items.length || isSuperadmin ? (
         <ul className="space-grid">
-          {spaces.data.items.map((space) => (
+          {(spaces.data?.items ?? []).map((space) => (
             <li key={space.id}>
               <Link className="ui-card space-card" to={`/spaces/${encodeURIComponent(space.slug)}`}>
                 <strong>{space.name}</strong>

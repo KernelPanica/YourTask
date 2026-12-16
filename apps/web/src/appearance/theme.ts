@@ -1,3 +1,4 @@
+import { resolveTheme } from "../sdk/theme";
 import { selectedColorMode } from "@yourworkspace/tokens/palettes";
 export const THEMES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
@@ -7,13 +8,8 @@ const darkQuery = "(prefers-color-scheme: dark)";
 let currentTheme: Theme = "system";
 
 function applyTheme() {
-  if (String(selectedColorMode) !== "adaptive") {
-    currentTheme = selectedColorMode as Theme;
-    document.documentElement.dataset.theme = selectedColorMode;
-    return;
-  }
-  document.documentElement.dataset.theme =
-    currentTheme === "system" ? (window.matchMedia?.(darkQuery).matches ? "dark" : "light") : currentTheme;
+  if (String(selectedColorMode) !== "adaptive") currentTheme = selectedColorMode as Theme;
+  document.documentElement.dataset.theme = resolveTheme(selectedColorMode, currentTheme, window.matchMedia?.(darkQuery)?.matches ?? false);
 }
 
 export function getTheme() {

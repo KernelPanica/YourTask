@@ -15,7 +15,14 @@ export function mockApi(routes: Record<string, Handler>) {
     const path = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     calls.push({ method, path, init });
-    const handler = routes[`${method} ${path}`];
+    const handler =
+      routes[`${method} ${path}`] ??
+      (method === "GET" && path === "/api/session/heartbeat"
+        ? () => ({ status: 200, body: { state: "ok", sessionId: "yourtask-test-session-id" } })
+        : undefined) ??
+      (method === "GET" && path === "/api/v1/maintenance"
+        ? () => ({ status: 200, body: { enabled: false, manual: false, backup: false, message: "" } })
+        : undefined);
     if (!handler)
       return Response.json(
         { status: 404, code: "not_found", title: "Not found", type: "x", requestId: "r" },

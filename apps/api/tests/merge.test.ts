@@ -253,6 +253,91 @@ test("bulk clone rolls back an earlier clone when a later graph fails validation
   expect(app.db.prepare("SELECT count(*) AS n FROM ticket_operations").get()).toEqual(operations);
 });
 
+test.each(["clone", "bulk clone"])("%s replay survives source edits and a later merge", async (operation) => {
+  const source = await create("Original source");
+  const master = await create("Later master");
+  const sources = operation === "clone" ? [source] : [source, await create("Second source")];
+  const url = operation === "clone" ? `/api/v1/tickets/${source.key}/clone` : "/api/v1/tickets/bulk/clone";
+  const input =
+    operation === "clone"
+      ? { version: source.version, requestId: "lost-clone-result" }
+      : { tickets: sources.map(({ key, version }) => ({ key, version })), requestId: "lost-clone-result" };
+  const result = await send("POST", url, input);
+  expect(result.status).toBe(200);
+  app.db.prepare("UPDATE tickets SET version = version + 1 WHERE id = ?").run(source.id);
+  const editedReplay = await send("POST", url, input);
+  expect(editedReplay.status).toBe(200);
+  expect(editedReplay.body).toEqual(result.body);
+  const merged = await send("POST", `/api/v1/tickets/${master.key}/merge`, {
+    version: (await fresh(master)).version,
+    requestId: "later-source-merge",
+    duplicates: await Promise.all(
+      sources.map(async (ticket) => ({ key: ticket.key, version: (await fresh(ticket)).version })),
+    ),
+  });
+  expect(merged.status, JSON.stringify(merged.body)).toBe(200);
+  const before = app.db.prepare("SELECT count(*) AS n FROM tickets").get();
+  const replay = await send("POST", url, input);
+  expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+  if (operation === "clone") expect(replay.body.key).toBe(result.body.key);
+  else
+    expect(replay.body.items.map((ticket: Ticket) => ticket.key)).toEqual(
+      result.body.items.map((ticket: Ticket) => ticket.key),
+    );
+  expect(app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
+});
+
+test("merge replay survives later edits and redirection of its master", async () => {
+  const master = await create("First master");
+  const duplicate = await create("Duplicate");
+  const input = {
+    version: master.version,
+    requestId: "lost-merge-result",
+    duplicates: [{ key: duplicate.key, version: duplicate.version }],
+  };
+  const result = await send("POST", `/api/v1/tickets/${master.key}/merge`, input);
+  expect(result.status).toBe(200);
+  app.db.prepare("UPDATE tickets SET version = version + 1 WHERE id IN (?, ?)").run(master.id, duplicate.id);
+  const edited = await send("POST", `/api/v1/tickets/${master.key}/merge`, input);
+  expect(edited.status).toBe(200);
+  expect(edited.body.version).toBe(result.body.version + 1);
+  const survivor = await create("Final master");
+  const later = await send("POST", `/api/v1/tickets/${survivor.key}/merge`, {
+    version: survivor.version,
+    requestId: "later-master-merge",
+    duplicates: [{ key: master.key, version: edited.body.version }],
+  });
+  expect(later.status, JSON.stringify(later.body)).toBe(200);
+  const replay = await send("POST", `/api/v1/tickets/${master.key}/merge`, input);
+  expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+  expect(replay.body.key).toBe(survivor.key);
+});
+
+test.each(["clone", "bulk clone"])("%s request ids are scoped to the authenticated actor", async (operation) => {
+  const source = await create("Shared source");
+  const anna = (await signIn(app, { login: "anna" })).user;
+  app.db
+    .prepare(
+      "INSERT INTO access_grants (id,subject_kind,subject_id,space_id,profile_id,created_at) SELECT 'retry-actor-grant','person',id,?,'profile-space-admin',1 FROM users WHERE email LIKE 'anna@%'",
+    )
+    .run(source.spaceId);
+  const url = operation === "clone" ? `/api/v1/tickets/${source.key}/clone` : "/api/v1/tickets/bulk/clone";
+  const input =
+    operation === "clone"
+      ? { version: source.version, requestId: "same-id-different-actor" }
+      : { tickets: [{ key: source.key, version: source.version }], requestId: "same-id-different-actor" };
+  const first = await send("POST", url, input);
+  expect(first.status).toBe(200);
+  const second = await anna.request("POST", url, input, await csrf(anna));
+  expect(second.statusCode, second.body).toBe(200);
+  const result = second.json();
+  if (operation === "clone") expect(result.key).not.toBe(first.body.key);
+  else expect(result.items[0].key).not.toBe(first.body.items[0].key);
+  expect(
+    app.db.prepare("SELECT count(*) AS n FROM ticket_operations WHERE request_id = ?").get(input.requestId),
+  ).toEqual({ n: 2 });
+});
+
 test("bulk status changes produce one notification per recipient with every selected ticket", async () => {
   const a = await create("Notify A");
   const b = await create("Notify B");

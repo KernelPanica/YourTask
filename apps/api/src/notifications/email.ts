@@ -8,6 +8,10 @@ import type { UserRow } from "../auth/sessions.js";
 import { visibleSql } from "../directory/common.js";
 import { requireVisibleSpace } from "../spaces/routes.js";
 import type { QueuedMessage } from "./service.js";
+import { leaseExpiresAt, retryAvailableAt } from "./sdk-queue-timing.js";
+
+const maxAttempts = 10;
+const leaseDuration = 120_000;
 
 export interface EmailMessage {
   from: string;
@@ -88,27 +92,36 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
   const finish = (rows: QueueRow[], now: number) => {
     db.transaction(() => {
       for (const row of rows)
-        db.prepare("UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL WHERE id = ?").run(
+        db.prepare(`UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
+          WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND lease_until > ?`).run(
           now,
           row.id,
+          row.attempts,
+          now,
         );
     })();
   };
   async function process() {
     const now = clock();
+    db.prepare(`UPDATE event_queue SET lease_until = NULL, last_error = ?
+      WHERE channel = 'email' AND delivered_at IS NULL AND attempts >= ? AND lease_until <= ?`).run(
+      "Email retries exhausted", maxAttempts, now,
+    );
     // Schedule bounded new work separately: a large future morning digest cannot hide ready mail.
     const unscheduled = db
       .prepare(
         `SELECT * FROM event_queue WHERE channel = 'email' AND delivered_at IS NULL
-      AND attempts < 10 AND next_attempt_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)
+      AND attempts < ? AND next_attempt_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)
       ORDER BY created_at, id LIMIT 1000`,
       )
-      .all(now) as QueueRow[];
+      .all(maxAttempts, now) as QueueRow[];
     const scheduleCache = new Map<string, number>();
     for (const row of unscheduled) {
       const pref = settings(row.user_id);
       if (!pref?.enabled) {
-        finish([row], now);
+        db.prepare(`UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
+          WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND next_attempt_at IS NULL
+          AND (lease_until IS NULL OR lease_until <= ?)`).run(now, row.id, row.attempts, now);
         continue;
       }
       const key = `${Math.floor(row.created_at / 60_000)}:${pref.timezone}:${pref.morning_hour}`;
@@ -125,10 +138,10 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
     const rows = db
       .prepare(
         `SELECT * FROM event_queue WHERE channel = 'email' AND delivered_at IS NULL
-      AND attempts < 10 AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
+      AND attempts < ? AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
       ORDER BY next_attempt_at, created_at, id LIMIT 1000`,
       )
-      .all(now, now) as QueueRow[];
+      .all(maxAttempts, now, now) as QueueRow[];
     const groups = new Map<string, QueueRow[]>();
     for (const row of rows) {
       const group = groups.get(row.user_id) ?? [];
@@ -153,10 +166,15 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
       // Claim synchronously before awaiting transport so another worker cannot send the same rows.
       const claimed = db.transaction(() => {
         const claim = db.prepare(
-          `UPDATE event_queue SET lease_until = ? WHERE id = ? AND delivered_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)`,
+          `UPDATE event_queue SET lease_until = ?, attempts = attempts + 1
+           WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND attempts < ?
+           AND (lease_until IS NULL OR lease_until <= ?)`,
         );
         const claimTime = clock();
-        return group.filter((row) => claim.run(claimTime + 120_000, row.id, claimTime).changes === 1);
+        const expires = leaseExpiresAt(claimTime, leaseDuration);
+        return group
+          .filter((row) => claim.run(expires, row.id, row.attempts, maxAttempts, claimTime).changes === 1)
+          .map((row) => ({ ...row, attempts: row.attempts + 1 }));
       })();
       if (!claimed.length) continue;
       try {
@@ -224,11 +242,19 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
         finish(claimed, clock());
       } catch {
         // Deliberately omit transport diagnostics: some transports echo recipients or credentials.
+        const failedAt = clock();
         db.transaction(() => {
           for (const row of claimed)
             db.prepare(
-              "UPDATE event_queue SET attempts = attempts + 1, lease_until = NULL, next_attempt_at = ?, last_error = ? WHERE id = ?",
-            ).run(clock() + Math.min(3_600_000, 60_000 * 2 ** row.attempts), "Email delivery failed", row.id);
+              `UPDATE event_queue SET lease_until = NULL, next_attempt_at = ?, last_error = ?
+               WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND lease_until > ?`,
+            ).run(
+              retryAvailableAt(failedAt, Math.min(3_600_000, 60_000 * 2 ** (row.attempts - 1))),
+              "Email delivery failed",
+              row.id,
+              row.attempts,
+              failedAt,
+            );
         })();
       }
     }
@@ -278,7 +304,7 @@ function subscriptionAvailable(db: Database, subscriptionId: string, user: UserR
       `SELECT f.shared, f.space_id, f.owner_id FROM filter_subscriptions s
     JOIN saved_filters f ON f.id = s.filter_id WHERE s.id = ? AND s.user_id = ?
     AND ${visibleSql(user, "f.is_test")} AND s.query_snapshot = f.query
-    AND s.space_id_snapshot IS f.space_id`,
+    AND s.space_id_snapshot IS NOT DISTINCT FROM f.space_id`,
     )
     .get(subscriptionId, user.id) as { shared: number; space_id: string | null; owner_id: string } | undefined;
   if (!row) return false;

@@ -5,7 +5,10 @@ import { SPACE_RIGHTS, meFixture, mockApi, problem, renderApp } from "./utils";
 
 describe("login", () => {
   test("anonymous user is sent to the YourSpace login page", async () => {
-    mockApi({ "GET /api/v1/me": () => problem(401, "unauthenticated") });
+    mockApi({
+      "GET /api/v1/me": () => problem(401, "unauthenticated"),
+      "GET /api/v1/auth/config": () => ({ status: 200, body: { provider: "yourspace" } }),
+    });
     renderApp("/", "ru");
     expect(await screen.findByRole("heading", { name: "Вход в YourTask" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Войти через YourSpace" })).toHaveAttribute("href", "/api/v1/auth/login");
@@ -15,16 +18,22 @@ describe("login", () => {
   });
 
   test("deep link survives the login round-trip", async () => {
-    mockApi({ "GET /api/v1/me": () => problem(401, "unauthenticated") });
+    mockApi({
+      "GET /api/v1/me": () => problem(401, "unauthenticated"),
+      "GET /api/v1/auth/config": () => ({ status: 200, body: { provider: "yourspace" } }),
+    });
     renderApp("/spaces/test", "en");
     const link = await screen.findByRole("link", { name: "Sign in with YourSpace" });
     expect(link).toHaveAttribute("href", "/api/v1/auth/login?returnTo=%2Fspaces%2Ftest");
   });
 
   test("login errors from the callback are translated by code", async () => {
-    mockApi({ "GET /api/v1/me": () => problem(401, "unauthenticated") });
+    mockApi({
+      "GET /api/v1/me": () => problem(401, "unauthenticated"),
+      "GET /api/v1/auth/config": () => ({ status: 200, body: { provider: "yourspace" } }),
+    });
     renderApp("/login?error=mfa_required", "en");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Superadmins and admins need a second sign-in factor");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Administrator sign-in requires a second factor from your identity provider.");
   });
 });
 
@@ -72,7 +81,10 @@ describe("workspace", () => {
     mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru") }),
       "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
-      "GET /api/v1/boards": () => ({ status: 200, body: { items: [{ id: "b1", name: "Моя доска", kind: "mine" }] } }),
+      "GET /api/v1/boards": () => ({
+        status: 200,
+        body: { items: [{ id: "b1", name: "Моя доска", kind: "mine", owner: { kind: "person", userId: "u1" } }] },
+      }),
     });
     renderApp("/");
     const nav = await screen.findByRole("navigation", { name: "Навигация" });
@@ -104,6 +116,40 @@ describe("workspace", () => {
     expect(nav.querySelector('a[href="/api/docs"]')).toBeNull();
   });
 
+  test("personal boards are separate and space boards are grouped both in navigation and in the catalog", async () => {
+    const core = { kind: "space", spaceId: "sp1", spaceSlug: "core", spaceName: "Core" };
+    const infra = { kind: "space", spaceId: "sp2", spaceSlug: "infra", spaceName: "Infra" };
+    mockApi({
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru") }),
+      "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
+      "GET /api/v1/boards": () => ({
+        status: 200,
+        body: {
+          items: [
+            { id: "b1", name: "Core", kind: "custom", owner: core },
+            { id: "b2", name: "Инфраструктура", kind: "custom", owner: infra },
+            { id: "b3", name: "Юрмала", kind: "custom", owner: core },
+            { id: "b4", name: "Мои задачи", kind: "mine", owner: { kind: "person", userId: "u1" } },
+          ],
+        },
+      }),
+    });
+    const user = userEvent.setup();
+    renderApp("/boards", "ru");
+    const nav = await screen.findByRole("navigation", { name: "Навигация" });
+    const boards = within(nav).getByRole("group", { name: "Мои доски" });
+    expect(await within(boards).findByRole("link", { name: "Мои задачи" })).toHaveAttribute("href", "/boards/b4");
+    const disclosure = boards.querySelector<HTMLDetailsElement>("details:has(summary[aria-label='Core'])");
+    expect(disclosure?.open).toBe(false);
+    await user.click(disclosure!.querySelector("summary")!);
+    expect(disclosure?.open).toBe(true);
+    expect(new Set(within(disclosure!).getAllByRole("link").map((link) => link.textContent))).toEqual(new Set(["Core", "Юрмала"]));
+    const main = await screen.findByRole("main");
+    const coreGroup = await within(main).findByRole("region", { name: "Core" });
+    expect(new Set(within(coreGroup).getAllByRole("link").map((link) => link.textContent))).toEqual(new Set(["Core", "Юрмала"]));
+    expect(within(coreGroup).queryByRole("link", { name: "Инфраструктура" })).not.toBeInTheDocument();
+  });
+
   test("superadmin sees the full ticket setup and API docs", async () => {
     mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("en", "superadmin") }),
@@ -123,6 +169,20 @@ describe("workspace", () => {
     expect(nav.querySelector('a[href="/api/docs"]')).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Account: Анна Тестова" }));
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/people/u1");
+  });
+
+  test("a failed spaces list does not hide space creation from a superadmin", async () => {
+    mockApi({
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru", "superadmin") }),
+      "GET /api/v1/spaces": () => problem(500, "internal_error"),
+    });
+    const user = userEvent.setup();
+    renderApp("/", "ru");
+    const main = await screen.findByRole("main");
+    const create = await within(main).findByRole("button", { name: "Создать пространство" });
+    await user.click(create);
+    expect(await within(main).findByRole("button", { name: "С нуля" })).toBeVisible();
+    expect(within(main).getByRole("button", { name: "Из шаблона" })).toBeVisible();
   });
 
   test("self profile activates account Profile without activating People", async () => {

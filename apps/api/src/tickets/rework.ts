@@ -1,3 +1,4 @@
+import { jsonEach } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { BUG_DECISIONS, type BugDecision, type ReworkBug, type ReworkView, type Ticket } from "@yourtask/contracts";
@@ -56,7 +57,7 @@ export function reworkService(db: Database, keyPrefix: string) {
     const streams = Array.isArray(feature.values.stream) ? feature.values.stream : [];
     const guilds = db
       .prepare(
-        "SELECT key, name, lead_id FROM guilds WHERE id IN (SELECT value FROM json_each(?)) AND lead_id IS NOT NULL ORDER BY id",
+        `SELECT key, name, lead_id FROM guilds WHERE id IN (SELECT value FROM ${jsonEach(db)}(?)) AND lead_id IS NOT NULL ORDER BY id`,
       )
       .all(JSON.stringify(streams)) as { key: string | null; name: string; lead_id: string }[];
     return (

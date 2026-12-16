@@ -22,6 +22,8 @@ interface Props {
   mentions?: MarkdownMentions;
   readOnly?: boolean;
   split?: boolean;
+  baseline?: string;
+  compact?: boolean;
 }
 
 export function TicketMarkdownEditor({
@@ -35,14 +37,18 @@ export function TicketMarkdownEditor({
   mentions,
   readOnly = false,
   split = false,
+  baseline,
+  compact = false,
 }: Props) {
   const { locale } = useI18n();
   const people = usePeople();
   return (
-    <div className="ticket-markdown-field">
+    <div className="ticket-markdown-field" data-session-draft={readOnly?undefined:""}>
       <span className="ui-field__label">{label}</span>
       <MarkdownEditor
         source={value}
+        compact={compact}
+        {...(baseline !== undefined ? { baseline } : {})}
         scopeKey={scopeKey}
         language={locale === "ru" ? "ru" : "en"}
         ariaLabel={label}

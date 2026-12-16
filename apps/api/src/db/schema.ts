@@ -40,6 +40,19 @@ export const users = sqliteTable(
   ],
 );
 
+/** Local read-only integration credentials. Plain tokens are never persisted. */
+export const productApiKeys = sqliteTable("product_api_keys", {
+  id: text("id").primaryKey(),
+  label: text("label").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  audience: text("audience").notNull(),
+  operations: text("operations").notNull(),
+  ownerId: text("owner_id").notNull().references(() => users.id),
+  createdAt: integer("created_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  revokedAt: integer("revoked_at"),
+});
+
 /** Stable OIDC identity; email is never an account-linking key. */
 export const identityBindings = sqliteTable(
   "identity_bindings",

@@ -54,7 +54,7 @@ interface UpdateInput extends Partial<CaptureInput> {
 }
 interface InstantiateInput {
   name: string;
-  spaceId: string;
+  spaceId?: string | null;
   requestId: string;
   version?: number;
   parameterId?: string;
@@ -202,7 +202,7 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
       if (spaceId) requireVisibleSpace(db, viewer, spaceId);
       const rows = db
         .prepare(
-          `SELECT * FROM board_templates WHERE ${visibleSql(viewer)} ${spaceId ? "AND space_id = ?" : ""} ORDER BY name COLLATE NOCASE`,
+          `SELECT * FROM board_templates WHERE ${visibleSql(viewer)} ${spaceId ? "AND space_id = ?" : ""} ORDER BY lower(name)`,
         )
         .all(...(spaceId ? [spaceId] : [])) as TemplateRow[];
       const visible = access.visibleSpaceIds(viewer);
@@ -256,9 +256,12 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
           parameterize(config, kind, "template-parameter");
           const name = (input.name ?? current.name).trim();
           if (!name) invalid("name", "A template name is required");
-          db.prepare(
-            "UPDATE board_templates SET name=?,config=?,parameter_kind=?,version=version+1,updated_at=? WHERE id=?",
-          ).run(name, JSON.stringify(config), kind, Date.now(), id);
+          const updated = db
+            .prepare(
+              "UPDATE board_templates SET name=?,config=?,parameter_kind=?,version=version+1,updated_at=? WHERE id=? AND version=?",
+            )
+            .run(name, JSON.stringify(config), kind, Date.now(), id, input.version);
+          if (!updated.changes) checkVersion(load(viewer, id), input.version);
           return output(viewer, load(viewer, id));
         })();
       } catch (error) {
@@ -275,11 +278,11 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
     instantiate(viewer: UserRow, id: string, input: InstantiateInput): Board {
       return db.transaction(() => {
         const current = load(viewer, id);
-        requireEdit(viewer, input.spaceId);
+        if (input.spaceId) requireEdit(viewer, input.spaceId);
         const fingerprint = JSON.stringify({
           id,
           name: input.name.trim(),
-          spaceId: input.spaceId,
+          spaceId: input.spaceId ?? null,
           parameterId: input.parameterId ?? null,
           version: input.version ?? null,
         });
@@ -306,7 +309,7 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
         } else if (input.parameterId) invalid("parameterId", "This template has no team or well parameter");
         const config = parameterize(JSON.parse(current.config) as BoardTemplateConfig, current.parameter_kind, value);
         if (config.schemaVersion !== 1) throw new AppError(409, "conflict", "Unsupported board template version");
-        const board = boards.create(viewer, { ...config, name: input.name, spaceId: input.spaceId });
+        const board = boards.create(viewer, { ...config, name: input.name, spaceId: input.spaceId ?? null });
         boards.setZones(viewer, board.id, config.zones);
         db.prepare(
           "INSERT INTO board_template_instances (actor_id,request_id,template_id,fingerprint,board_id,created_at) VALUES (?,?,?,?,?,?)",
@@ -418,10 +421,10 @@ export const boardTemplateRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: 
         body: {
           type: "object",
           additionalProperties: false,
-          required: ["name", "spaceId", "requestId"],
+          required: ["name", "requestId"],
           properties: {
             name,
-            spaceId: { type: "string", minLength: 1, maxLength: 64 },
+            spaceId: { anyOf: [{ type: "null" }, { type: "string", minLength: 1, maxLength: 64 }] },
             requestId: { type: "string", minLength: 1, maxLength: 100 },
             parameterId: { type: "string", minLength: 1, maxLength: 64 },
             version: { type: "integer", minimum: 1 },

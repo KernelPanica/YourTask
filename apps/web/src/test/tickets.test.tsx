@@ -133,6 +133,52 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket card", () => {
+  test("properties start as readable rows; searchable assignment saves a versioned change", async () => {
+    let submitted: Record<string, unknown> | null = null;
+    api({
+      "GET /api/v1/people": () => ({
+        status: 200,
+        body: { items: [person("anna", "Анна"), person("boris", "Борис")] },
+      }),
+      "PATCH /api/v1/tickets/AOS-7": (init) => {
+        submitted = JSON.parse(String(init?.body));
+        return {
+          status: 200,
+          body: { ...ticket, version: 4, people: { ...ticket.people, assignees: [person("anna", "Анна")] } },
+        };
+      },
+    });
+    renderApp("/tickets/AOS-7");
+    const properties = (await screen.findByRole("heading", { name: "Свойства" })).closest(
+      ".ticket-properties",
+    ) as HTMLElement;
+    expect(within(properties).queryByRole("searchbox")).toBeNull();
+    expect(within(properties).queryByRole("button", { name: "Сохранить" })).toBeNull();
+    await userEvent.click(within(properties).getByText("Исполнители").closest("summary")!);
+    const search = await within(properties).findByRole("searchbox");
+    await userEvent.type(search, "Анна");
+    expect(within(properties).queryByLabelText("Борис")).toBeNull();
+    await userEvent.click(within(properties).getByLabelText(/Анна/));
+    await userEvent.click(within(properties).getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(submitted).toMatchObject({ version: 3, people: { assigneeIds: ["anna"] } }));
+    await waitFor(() => expect(within(properties).queryByRole("searchbox")).toBeNull());
+  });
+
+  test("discarding property edits restores the readable value without a request", async () => {
+    const calls = api();
+    renderApp("/tickets/AOS-7");
+    const properties = (await screen.findByRole("heading", { name: "Свойства" })).closest(
+      ".ticket-properties",
+    ) as HTMLElement;
+    await userEvent.click(within(properties).getByText("Приоритет").closest("summary")!);
+    const select = await within(properties).findByLabelText("Приоритет");
+    await userEvent.selectOptions(select, "high");
+    await userEvent.click(within(properties).getByRole("button", { name: "Отмена" }));
+    expect(within(properties).queryByLabelText("Приоритет")).toBeNull();
+    expect(within(properties).getByText("обычный")).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "PATCH" && call.path === "/api/v1/tickets/AOS-7")).toBe(false);
+  });
+
   test("frozen requirements use a reasoned action while checklist completion stays available", async () => {
     const frozenTicket = { ...ticket, permissions: { ...ticket.permissions, frozen: true } };
     let submitted: Record<string, unknown> | null = null;
@@ -395,6 +441,7 @@ describe("comments and actions (YT-07)", () => {
       }),
     });
     renderApp("/tickets/AOS-7");
+    await userEvent.click(await screen.findByText("Комментарий", { selector: "summary" }));
     const field = await screen.findByLabelText("Комментарий");
     const view = replaceMarkdown(field, "Привет, @be");
     act(() => {

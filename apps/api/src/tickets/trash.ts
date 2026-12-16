@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyPluginAsync } from "fastify";
+import { maintenanceJob } from "../maintenance.js";
 import {
   CHILDREN_MODES,
   type ChecklistItem,
@@ -803,7 +804,9 @@ export const trashRoutes: FastifyPluginAsync<{
 }> = async (app, { service, sweepMs }) => {
   if (sweepMs > 0) {
     const sweep = () =>
-      service.purgeExpired().catch((error: unknown) => app.log.error({ err: error }, "trash clean-up failed"));
+      maintenanceJob(app.db, () => service.purgeExpired()).catch((error: unknown) =>
+        app.log.error({ err: error }, "trash clean-up failed"),
+      );
     const timer = setInterval(sweep, sweepMs);
     timer.unref();
     app.addHook("onReady", async () => void sweep());

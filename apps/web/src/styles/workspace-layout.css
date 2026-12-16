@@ -1,0 +1,304 @@
+/* Shared page rhythm; no restriction on the board canvas. */
+.page > .page-heading,
+.page > .page-heading > div:first-child {
+  min-width: 0;
+  text-align: start;
+  justify-content: flex-start;
+  align-items: flex-start;
+}
+.page > .page-heading:has(> h1 + p) {
+  flex-direction: column;
+  gap: 4px;
+}
+.page > .page-heading h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.page > .page-heading p {
+  max-width: 76ch;
+  margin-block: 4px 0;
+  line-height: 1.5;
+}
+.page .page-toolbar[role="search"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 42rem;
+  flex-wrap: nowrap;
+}
+.page .page-toolbar[role="search"] input {
+  flex: 1;
+  min-width: 0;
+}
+.page .page-toolbar[role="search"] button {
+  flex: none;
+}
+.page .session-card__main strong {
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.page .session-card__main {
+  min-width: 0;
+  gap: 8px;
+}
+.page .session-list {
+  padding: 0;
+  margin: 0;
+}
+.page .inline-form {
+  max-width: 48rem;
+}
+.page:has(> .boards-list) > form {
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.page:has(> .boards-list) > form h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+.page .board-template-create {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  align-items: start;
+}
+.page .board-template-create > :is(h2, button, p) {
+  grid-column: 1/-1;
+  justify-self: start;
+}
+.page .board-help {
+  margin: 0;
+  padding: 0;
+}
+.page .space-card {
+  min-height: 72px;
+  justify-content: center;
+  overflow-wrap: anywhere;
+}
+.page .space-create-card {
+  align-items: center;
+}
+.page .space-grid > li {
+  min-width: 0;
+}
+.page .space-group-directory {
+  gap: 16px;
+}
+.page[data-testid="process-hints-settings"] {
+  max-width: 56rem;
+}
+.page .process-hint-form textarea.ui-input {
+  min-height: 7rem;
+  resize: vertical;
+  line-height: 1.5;
+}
+.page .ui-field select.ui-select {
+  color-scheme: inherit;
+}
+.page .responsive-records td {
+  overflow-wrap: anywhere;
+}
+.page .responsive-records th {
+  vertical-align: middle;
+}
+.page .responsive-records td:first-child a {
+  font-weight: 600;
+}
+.page .responsive-records td .data-table__sub {
+  word-break: break-word;
+}
+.page .ui-card:has(> .inline-form) {
+  min-width: 0;
+}
+@media (max-width: 48rem) {
+  .page .page-heading {
+    width: 100%;
+    align-items: flex-start;
+    text-align: start;
+  }
+  .page
+    :is(
+      .ui-button,
+      .ui-input:not(textarea),
+      select.ui-select,
+      .ui-icon-button,
+      .back-link,
+      .link-action,
+      .ui-tabs__tab,
+      .checkbox-inline,
+      .type-icon-editor__option,
+      .yws-button,
+      .board-select
+    ) {
+    min-height: 44px;
+  }
+  .page :is(.ui-icon-button, .type-icon-editor__option, .ticket-overflow > summary) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .page .type-icon-editor__choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .page :is(.back-link, .link-action, .checkbox-inline) {
+    display: inline-flex;
+    align-items: center;
+  }
+  .page .board-help > summary,
+  .page .yws-disclosure > summary {
+    min-height: 44px;
+    line-height: 1.5;
+    padding-block: 12px;
+  }
+  .page .space-card {
+    min-height: 60px;
+  }
+  .space-workspace:not(.space-workspace--board) .space-workspace__tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 4px;
+    margin: 0;
+    padding: 0;
+  }
+  .space-workspace:not(.space-workspace--board) .space-workspace__tab {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 6px;
+    min-height: 44px;
+  }
+  .page .ticket-header__title .ticket-title {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+  .page .ticket-title h1 {
+    width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .page .page-toolbar {
+    gap: 8px;
+  }
+  .page .inline-form {
+    gap: 8px;
+  }
+  .page .table-wrap .responsive-records.data-table,
+  .page .access-matrix-scroll .access-matrix.data-table {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .page :is(.responsive-records, .access-matrix) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .page :is(.responsive-records, .access-matrix) tbody {
+    display: grid;
+    min-width: 0;
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .page :is(.responsive-records, .access-matrix) tbody tr {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    background: var(--color-surface-raised);
+  }
+  .page .responsive-records tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .page .responsive-records.data-table tbody td {
+    display: block;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    white-space: normal;
+  }
+  .page .responsive-records.data-table tbody td:first-child {
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .page .responsive-records.data-table tbody td:not(:first-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+  }
+  .page .responsive-records td:not(:first-child)::before {
+    content: attr(data-label);
+    font-size: 0.8125rem;
+    color: var(--color-text-secondary);
+  }
+  .page .responsive-records td:has(form) form {
+    grid-column: 1/-1;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .page .responsive-records td :is(input, select) {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .page .access-matrix tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 8px;
+  }
+  .page .access-matrix tbody th:first-child {
+    grid-column: 1/-1;
+    position: static;
+    background: transparent;
+    min-width: 0;
+    padding: 4px 0 8px;
+    text-align: start;
+  }
+  .page .access-matrix.data-table td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    text-align: start;
+  }
+  .page .access-matrix__toggle {
+    gap: 6px;
+    justify-content: start;
+    width: 100%;
+    font-size: 0.8125rem;
+  }
+  .page .access-matrix__toggle::after {
+    content: attr(data-scope);
+    overflow-wrap: anywhere;
+  }
+  .page .session-card {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 48rem) {
+  .page .responsive-records td:has(.resolve-row) .resolve-row {
+    grid-column: 1/-1;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .page .responsive-records .resolve-row .ui-field {
+    min-width: 0;
+  }
+  .page .responsive-records .resolve-row__actions .ui-button {
+    white-space: normal;
+    height: auto;
+  }
+  .page :is(.responsive-records, .access-matrix) thead {
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .page .responsive-records .ui-badge {
+    justify-self: start;
+    white-space: normal;
+  }
+}

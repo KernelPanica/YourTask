@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { BOARD_SORTS, CARD_DENSITIES, DETAIL_LEVELS } from "@yourtask/contracts";
+import { BOARD_LANES, BOARD_SORTS, CARD_DENSITIES, DETAIL_LEVELS } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { problemResponses } from "../errors.js";
 import { requireAuth } from "../auth/sessions.js";
@@ -15,7 +15,7 @@ const idParams = {
   properties: { id: { type: "string", maxLength: 64 } },
 } as const;
 /** Дорожки и чипы: системные разрезы или «field:<ключ>» любого измерения (R-2.14). */
-const LANE_PATTERN = "^(none|parent|team|stream|assignee|tags|field:[a-z][a-z0-9_]{1,39})$";
+const LANE_PATTERN = `^(${BOARD_LANES.join("|")}|field:[a-z][a-z0-9_]{1,39})$`;
 const CHIP_PATTERN = "^(type|stream|team|assignee|tags|field:[a-z][a-z0-9_]{1,39})$";
 const filterList = {
   type: "array",
@@ -290,7 +290,10 @@ export const boardRoutes: FastifyPluginAsync<{
           properties: {
             typeId: { type: "string", maxLength: 64 },
             title: { type: "string", minLength: 1, maxLength: 500 },
+            description: { type: "string", maxLength: 100_000 },
             templateId: { type: "string", maxLength: 64 },
+            startDate: { type: "string", format: "date" },
+            endDate: { type: "string", format: "date" },
             parentKey: { type: "string", minLength: 1, maxLength: 64 },
             zoneId: { type: "string", maxLength: 64 },
             statusId: { type: "string", maxLength: 64 },

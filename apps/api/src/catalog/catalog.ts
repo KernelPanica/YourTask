@@ -71,16 +71,12 @@ export const SENSITIVE_FIELDS = ["phone", "extraEmail", "birthDate", "comments",
 export type SensitiveField = (typeof SENSITIVE_FIELDS)[number];
 
 /**
- * Маска как в YourSpace: телефон «+… 42», почта «a…@domain», остальное «…».
+ * Маска как в YourSpace: телефон «…», почта «a…@domain», остальное «…».
  * Идемпотентна: маска от маски даёт ту же маску, поэтому применяем её всегда.
  */
 export function maskValue(field: SensitiveField, value: unknown): string | null {
   if (value === null || value === undefined || value === "") return null;
   const text = String(value);
-  if (field === "phone") {
-    const digits = text.replace(/\D/g, "");
-    return `${text.trim().startsWith("+") ? "+" : ""}… ${digits.slice(-2)}`;
-  }
   if (field === "extraEmail") {
     const [name, domain] = text.split("@");
     return `${name?.[0] ?? ""}…@${domain ?? "…"}`;

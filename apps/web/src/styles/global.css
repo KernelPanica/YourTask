@@ -4903,6 +4903,18 @@ button.board-chip--filter:not(.is-on) {
   text-decoration: none;
 }
 
+.board-card:is(.board-card--normal, .board-card--detailed) > .board-card__title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.board-card.board-card--detailed > .board-card__title {
+  -webkit-line-clamp: 6;
+}
+
 .board-card--compact .board-card__title {
   overflow: hidden;
   font-size: var(--text-sm);
@@ -5238,9 +5250,40 @@ button.board-chip--filter:not(.is-on) {
   font-size: var(--text-xs);
 }
 
+.boards-list__space + .boards-list__space {
+  margin-block-start: var(--space-4);
+}
+
+.boards-list__space h3 {
+  margin-block: 0 var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .app-navigation__link--board {
   min-height: 44px;
   font-size: var(--text-sm);
+}
+
+.app-navigation__board-space > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.app-navigation__board-space > summary::-webkit-details-marker {
+  display: none;
+}
+
+.app-navigation__board-caret {
+  margin-inline-start: auto;
+}
+
+.app-navigation__board-space[open] .app-navigation__board-caret {
+  transform: rotate(90deg);
+}
+
+.app-navigation__space-boards {
+  margin-inline-start: var(--space-3);
 }
 
 .board-settings__filters {
@@ -5471,6 +5514,14 @@ button.board-chip--filter:not(.is-on) {
   .is-sidebar-compact .app-navigation__link > span:not(.bell__count) {
     display: none;
   }
+  .is-sidebar-compact .app-navigation__board-caret {
+    position: absolute;
+    inset-inline-end: 2px;
+    width: 10px;
+  }
+  .is-sidebar-compact .app-navigation__space-boards {
+    margin-inline-start: 0;
+  }
   .is-sidebar-compact .bell__button--sidebar .bell__count {
     position: absolute;
     top: 0;
@@ -5527,3 +5578,52 @@ button.board-chip--filter:not(.is-on) {
   --yws-color-focus: var(--color-primary);
 }
 .yws-create-record-form .yws-field { min-width: 0; }
+
+/* The board owns the page heading. Keep the workspace switcher on one row. */
+.space-workspace__toggle { display: none; }
+.space-workspace--board {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding-block: 0;
+}
+.space-workspace--board .space-workspace__heading {
+  min-width: 0;
+  max-width: 28%;
+  margin: 0;
+  padding: 0;
+}
+.space-workspace--board .space-workspace__title h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1rem;
+}
+.space-workspace--board .space-workspace__crumbs { display: none; }
+@media (max-width: 760px) {
+  .space-workspace--board { display: block; }
+  .space-workspace--board .space-workspace__heading,
+  .space-workspace__toggle[aria-expanded="false"] ~ .space-workspace__tabs { display: none; }
+  .space-workspace__toggle {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 44px;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .space-workspace__toggle span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .space-workspace__toggle svg { flex: none; }
+  .space-workspace__toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .space-workspace--board .space-workspace__tabs { flex-wrap: wrap; }
+}

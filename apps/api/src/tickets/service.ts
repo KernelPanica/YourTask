@@ -1,3 +1,4 @@
+import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import { enforceWip } from "../wip/service.js";
 import {
@@ -273,9 +274,9 @@ export function ticketService(db: Database, keyPrefix: string) {
     if (ids.length === 0) return new Map<string, { role: Role; person: PersonRef }[]>();
     const rows = db
       .prepare(
-        `SELECT p.ticket_id AS ticketId, p.role, u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated
+        `SELECT p.ticket_id AS "ticketId", p.role, u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated
          FROM ticket_people p JOIN users u ON u.id = p.user_id WHERE p.ticket_id IN (${placeholders(ids)})
-         ORDER BY p.position, u.name COLLATE NOCASE`,
+         ORDER BY p.position, lower(u.name)`,
       )
       .all(...ids) as (PersonRefRow & { ticketId: string; role: Role })[];
     const map = new Map<string, { role: Role; person: PersonRef }[]>();
@@ -454,7 +455,7 @@ export function ticketService(db: Database, keyPrefix: string) {
            LEFT JOIN users u ON a.subject_kind = 'person' AND u.id = a.subject_id
            LEFT JOIN feature_teams ft ON a.subject_kind = 'team' AND ft.id = a.subject_id
            LEFT JOIN guilds g ON a.subject_kind = 'guild' AND g.id = a.subject_id
-           WHERE a.ticket_id = ? ORDER BY name COLLATE NOCASE`,
+           WHERE a.ticket_id = ? ORDER BY lower(coalesce(u.name, ft.name, g.name, a.subject_id))`,
       )
       .all(item.id) as VisibilityAllowEntry[];
     let effective: Visibility = item.visibility ?? "open";
@@ -714,7 +715,7 @@ export function ticketService(db: Database, keyPrefix: string) {
     if (roles.includes("gd") && Array.isArray(ticket.values.stream)) {
       const leads = db
         .prepare(
-          "SELECT lead_id, key, name FROM guilds WHERE id IN (SELECT value FROM json_each(?)) AND lead_id IS NOT NULL",
+          `SELECT lead_id, key, name FROM guilds WHERE id IN (SELECT value FROM ${jsonEach(db)}(?)) AND lead_id IS NOT NULL`,
         )
         .all(JSON.stringify(ticket.values.stream)) as { lead_id: string; key: string | null; name: string }[];
       for (const guild of leads) {
@@ -972,7 +973,7 @@ export function ticketService(db: Database, keyPrefix: string) {
       type.id,
       first.id,
       absence ? absenceTitle(db, absencePerson[0]!, input.startDate!, input.endDate!) : input.title.trim(),
-      absence ? "" : (template?.description ?? ""),
+      absence ? "" : (input.description ?? template?.description ?? ""),
       JSON.stringify(
         absence ? [] : (template?.checklist ?? []).map((text) => ({ id: randomUUID(), text, done: false })),
       ),
@@ -1150,7 +1151,7 @@ export function ticketService(db: Database, keyPrefix: string) {
           ? only.length
             ? db
                 .prepare(
-                  `SELECT t.* FROM tickets t JOIN json_each(?) j ON j.value = t.id
+                  `SELECT t.* FROM tickets t JOIN ${jsonEach(db)}(?) j ON j.value = t.id
                    WHERE t.space_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived} ORDER BY t.number DESC LIMIT 2000`,
                 )
                 .all(JSON.stringify(only), space.id)
@@ -1659,7 +1660,7 @@ export function ticketService(db: Database, keyPrefix: string) {
          JOIN scheme_statuses s ON s.id = b.status_id
          WHERE l.from_id = ? AND lt.key = 'causes' AND ty.key = 'bug' AND b.deleted_at IS NULL
          AND s.category <> 'done'
-         AND (b.field_values ->> '$.bug_decision' IS NULL OR b.field_values ->> '$.bug_decision' = 'field-bug-decision-before')
+         AND (${jsonExtract(db)}(b.field_values, '$.bug_decision') IS NULL OR ${jsonExtract(db)}(b.field_values, '$.bug_decision') = 'field-bug-decision-before')
          `,
           )
           .all(ticket.id) as { id: string; key: string }[] | false);
@@ -1878,7 +1879,7 @@ export function ticketService(db: Database, keyPrefix: string) {
       db.transaction(() => {
         db.prepare("DELETE FROM ticket_visibility_allow WHERE ticket_id = ?").run(current.id);
         const insert = db.prepare(
-          "INSERT OR IGNORE INTO ticket_visibility_allow (ticket_id, subject_kind, subject_id) VALUES (?, ?, ?)",
+          `INSERT INTO ticket_visibility_allow (ticket_id, subject_kind, subject_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
         );
         if (input.visibility && input.visibility !== "open") {
           for (const entry of allow) insert.run(current.id, entry.kind, entry.id);

@@ -1,3 +1,4 @@
+import { jsonEach } from "../db/product-sql.js";
 import { canSeeOverload } from "../wip/audience.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -215,7 +216,7 @@ function create(db: Database) {
     if (!channels.size) return;
     const rows = db
       .prepare(
-        `SELECT * FROM event_queue WHERE delivered_at IS NULL AND attempts < 10 AND channel IN (SELECT value FROM json_each(?))
+        `SELECT * FROM event_queue WHERE delivered_at IS NULL AND attempts < 10 AND channel IN (SELECT value FROM ${jsonEach(db)}(?))
          ORDER BY created_at LIMIT 500`,
       )
       .all(JSON.stringify([...channels.keys()])) as {
@@ -351,7 +352,9 @@ function create(db: Database) {
     const info = new Map(
       (
         db
-          .prepare("SELECT t.id, t.key, t.title, t.purged_at FROM json_each(?) j JOIN tickets t ON t.id = j.value")
+          .prepare(
+            `SELECT t.id, t.key, t.title, t.purged_at FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value`,
+          )
           .all(JSON.stringify(ids)) as { id: string; key: string; title: string; purged_at: number | null }[]
       ).map((item) => [item.id, item]),
     );
@@ -486,7 +489,7 @@ function create(db: Database) {
     markRead(recipientId: string, ids?: readonly string[]) {
       if (ids?.length) {
         db.prepare(
-          `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (SELECT value FROM json_each(?))`,
+          `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (SELECT value FROM ${jsonEach(db)}(?))`,
         ).run(Date.now(), recipientId, JSON.stringify(ids));
       } else {
         db.prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL").run(

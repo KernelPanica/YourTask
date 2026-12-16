@@ -1,0 +1,104 @@
+import { afterEach, beforeEach, expect, test } from "vitest";
+import type { FastifyInstance } from "fastify";
+import type { AccessGrantInput, AccessGrant, AccessProfile, Me, Space } from "@yourtask/contracts";
+import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
+
+let app: FastifyInstance;
+let admin: Client;
+let anna: Client;
+let ben: Client;
+beforeEach(async () => {
+  app = await createTestApp();
+  admin = (await signIn(app, { login: "admin" })).user;
+  anna = (await signIn(app, { login: "anna" })).user;
+  ben = (await signIn(app, { login: "ben" })).user;
+});
+afterEach(async () => app?.close());
+const write = async (client: Client, method: string, url: string, body?: unknown) =>
+  client.request(method, url, body, await csrf(client));
+const place = (spaceId: string | null): AccessGrantInput["place"] => ({
+  spaceId,
+  branchKey: null,
+  fieldKey: null,
+  fieldValue: null,
+});
+
+async function fixtures() {
+  const spaces = (await admin.request("GET", "/api/v1/spaces")).json<{ items: Space[] }>().items;
+  const space = spaces.find((s) => s.slug === "production")!;
+  const other = spaces.find((s) => s.slug === "test")!;
+  const annaId = (await anna.request("GET", "/api/v1/me")).json<Me>().user.id;
+  const benId = (await ben.request("GET", "/api/v1/me")).json<Me>().user.id;
+  const input = (spaceId: string | null, profileId: string, id = benId) => ({
+    subject: { kind: "person", id },
+    place: place(spaceId),
+    profileId,
+  });
+  return { space, other, annaId, input };
+}
+
+test("reserved superadmin grants are rejected without changing existing grants or global role", async () => {
+  const { space, input } = await fixtures();
+  const before = (await admin.request("GET", "/api/v1/access/grants")).json();
+  for (const id of [null, space.id]) {
+    const response = await write(admin, "POST", "/api/v1/access/grants", input(id, "profile-superadmin"));
+    expect(response.statusCode).toBe(400);
+    expect(response.json().detail).toContain("SSO with MFA");
+  }
+  expect((await admin.request("GET", "/api/v1/access/grants")).json()).toEqual(before);
+  expect((await ben.request("GET", "/api/v1/me")).json<Me>().user.role).toBe("member");
+  expect((await admin.request("GET", "/api/v1/me")).json<Me>().user.role).toBe("superadmin");
+});
+
+test("space admin lists, creates and revokes normal grants only in their space", async () => {
+  const { space, other, annaId, input } = await fixtures();
+  expect(
+    (await write(admin, "POST", "/api/v1/access/grants", input(space.id, "profile-space-admin", annaId))).statusCode,
+  ).toBe(201);
+  const foreign = await write(admin, "POST", "/api/v1/access/grants", input(other.id, "profile-observer"));
+  expect(foreign.statusCode).toBe(201);
+  const grant = await write(anna, "POST", "/api/v1/access/grants", input(space.id, "profile-member"));
+  expect(grant.statusCode, grant.body).toBe(201);
+  const list = await anna.request("GET", `/api/v1/access/grants?spaceId=${space.id}`);
+  expect(list.statusCode).toBe(200);
+  expect(list.json().assignableProfileIds).toContain("profile-member");
+  expect(list.json().assignableProfileIds).not.toContain("profile-superadmin");
+  expect(list.json<{ items: AccessGrant[] }>().items.map((g) => g.id)).toContain(grant.json().id);
+  expect(list.json<{ items: AccessGrant[] }>().items.map((g) => g.id)).not.toContain(foreign.json().id);
+  expect((await anna.request("GET", "/api/v1/access/grants")).statusCode).toBe(403);
+  expect((await write(anna, "POST", "/api/v1/access/grants", input(null, "profile-member"))).statusCode).toBe(403);
+  // Production admin cannot grant rights in a different non-admin space.
+  const extra = await write(admin, "POST", "/api/v1/spaces", { name: "Other", slug: "other" });
+  expect(extra.statusCode).toBe(201);
+  expect(
+    (await write(anna, "POST", "/api/v1/access/grants", input(extra.json().id, "profile-member"))).statusCode,
+  ).toBe(403);
+  const foreignExtra = await write(admin, "POST", "/api/v1/access/grants", input(extra.json().id, "profile-observer"));
+  expect((await write(anna, "DELETE", `/api/v1/access/grants/${foreignExtra.json().id}`)).statusCode).toBe(403);
+  const custom = await write(admin, "POST", "/api/v1/access/profiles", {
+    name: "Global org",
+    rights: { org: ["all"] },
+  });
+  expect(
+    (await write(anna, "POST", "/api/v1/access/grants", input(space.id, custom.json<AccessProfile>().id))).statusCode,
+  ).toBe(403);
+  expect((await write(anna, "DELETE", `/api/v1/access/grants/${grant.json().id}`)).statusCode).toBe(204);
+});
+
+test("dimension-restricted grant rights cannot manage the whole space", async () => {
+  const { space, input } = await fixtures();
+  const profile = await write(admin, "POST", "/api/v1/access/profiles", {
+    name: "Restricted grant",
+    rights: { grant: ["all"] },
+  });
+  const grantInput = input(space.id, profile.json().id);
+  grantInput.place = { ...place(space.id), fieldKey: "team", fieldValue: "restricted" };
+  expect((await write(admin, "POST", "/api/v1/access/grants", grantInput)).statusCode).toBe(201);
+  const spaces = (await ben.request("GET", "/api/v1/spaces")).json<{ items: Space[] }>().items;
+  const entry = spaces.find((item) => item.id === space.id);
+  expect(entry).toBeDefined();
+  expect(entry!.rights).not.toContain("grant");
+  expect(entry!.role).not.toBe("owner");
+  expect((await ben.request("GET", `/api/v1/access/grants?spaceId=${space.id}`)).statusCode).toBe(403);
+  expect((await write(ben, "POST", "/api/v1/access/grants", input(space.id, "profile-member"))).statusCode).toBe(403);
+});
