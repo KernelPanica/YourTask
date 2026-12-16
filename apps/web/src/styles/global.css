@@ -5629,3 +5629,10 @@ button.board-chip--filter:not(.is-on) {
 }
 .bulk-command { min-width: 0; overflow-wrap: anywhere; }
 .bulk-command .table-scroll { max-height: 40vh; overflow: auto; }
+
+/* Dark themes can have a pale primary action. Keep the pressed toggle darker. */
+[data-theme="dark"] .bulk-command .ui-button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-surface-raised) 40%, black);
+  border-color: var(--color-primary);
+  color: var(--color-text);
+}

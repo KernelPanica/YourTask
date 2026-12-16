@@ -101,6 +101,12 @@ export function BulkCommand({ keys, done }: { keys: string[]; done: (updated: st
   });
   const example = ru ? "приоритет высокий исполнитель я" : "priority high assignee me";
   const busy = apply.isPending || preview.isPending;
+  function togglePreview() {
+    if (busy || !patch || keys.length > 50) return;
+    apply.reset();
+    if (rows) preview.reset();
+    else preview.mutate(body);
+  }
   return (
     <section className="form-stack bulk-command">
       <Input
@@ -117,7 +123,7 @@ export function BulkCommand({ keys, done }: { keys: string[]; done: (updated: st
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
-            if (patch && !busy && keys.length <= 50) preview.mutate(body);
+            if (!e.repeat) togglePreview();
           }
         }}
       />
@@ -139,10 +145,9 @@ export function BulkCommand({ keys, done }: { keys: string[]; done: (updated: st
         <Button
           disabled={!patch || busy || keys.length > 50}
           loading={preview.isPending}
-          onClick={() => {
-            apply.reset();
-            preview.mutate(body);
-          }}
+          variant={rows ? "primary" : "secondary"}
+          aria-pressed={Boolean(rows)}
+          onClick={togglePreview}
         >
           {ru ? "Предпросмотр" : "Preview"}
         </Button>

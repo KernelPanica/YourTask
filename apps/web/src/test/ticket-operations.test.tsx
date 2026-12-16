@@ -329,7 +329,7 @@ describe("ticket operations", () => {
 
 test("command preview requires confirmation and only sends eligible versions", async () => {
   const apply = vi.fn(() => ({ status: 200, body: { items: [] } }));
-  routes({
+  const calls = routes({
     "POST /api/v1/tickets/bulk/preview": () => ({
       status: 200,
       body: {
@@ -352,6 +352,15 @@ test("command preview requires confirmation and only sends eligible versions", a
   fireEvent.change(screen.getByLabelText("Command"), { target: { value: "priority high assignee me" } });
   const preview = screen.getByRole("button", { name: "Preview" });
   await waitFor(() => expect(preview).toBeEnabled());
+  fireEvent.click(preview);
+  await screen.findByRole("button", { name: "Apply to eligible (1/2)" });
+  expect(preview).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(preview);
+  await waitFor(() => expect(preview).toHaveAttribute("aria-pressed", "false"));
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Apply to eligible/ })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Command")).toHaveValue("priority high assignee me");
+  expect(calls.filter((call) => call.path.endsWith("/bulk/preview"))).toHaveLength(1);
   fireEvent.click(preview);
   const confirm = await screen.findByRole("button", { name: "Apply to eligible (1/2)" });
   expect(apply).not.toHaveBeenCalled();

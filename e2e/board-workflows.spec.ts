@@ -56,7 +56,30 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
     .check();
   await page.locator(".bulk-bar").getByLabel("Действие").selectOption("command");
   await page.getByLabel("Команда", { exact: true }).fill("приоритет высокий исполнитель я");
-  await page.getByRole("button", { name: "Предпросмотр", exact: true }).click();
+  const preview = page.getByRole("button", { name: "Предпросмотр", exact: true });
+  const brightness = () =>
+    preview.evaluate((button) => {
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.fillStyle = getComputedStyle(button).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return r! * 0.213 + g! * 0.715 + b! * 0.072;
+    });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((value) => (document.documentElement.dataset.theme = value), theme);
+    await preview.hover();
+    await preview.evaluate((el) => Promise.all(el.getAnimations().map((anim) => anim.finished)));
+    const initial = await brightness();
+    await preview.click();
+    await expect(preview).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(brightness).toBeLessThan(initial);
+    await preview.click();
+    await expect(preview).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".bulk-command table")).toHaveCount(0);
+    await expect.poll(brightness).toBe(initial);
+  }
+  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+  await preview.click();
   await expect(page.getByText("Применить к доступным (1/1)")).toBeVisible();
   await page.locator(".bulk-command").screenshot({ path: "output/workflows/command.png" });
   await page.getByText("Применить к доступным (1/1)").click();
