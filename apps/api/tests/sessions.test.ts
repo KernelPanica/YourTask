@@ -18,11 +18,22 @@ describe("sessions can be revoked", () => {
   test("a user lists sessions and revokes another device", async () => {
     app = await createTestApp();
     const laptop = (await signIn(app)).user;
-    const phone = (await signIn(app)).user;
+    const phone = (await signIn(app, { method: "google" })).user;
+
+    const laptopInfo = (await me(laptop)).json();
+    const phoneInfo = (await me(phone)).json();
+    expect(phoneInfo.user.id).toBe(laptopInfo.user.id);
+    expect(phoneInfo.session.id).not.toBe(laptopInfo.session.id);
+    expect(phone.jar.get("yourtask_session")).not.toBe(laptop.jar.get("yourtask_session"));
+    expect(phoneInfo.csrfToken).not.toBe(laptopInfo.csrfToken);
 
     const list = (await laptop.request("GET", "/api/v1/me/sessions")).json().items;
     expect(list).toHaveLength(2);
     expect(list.filter((item: { current: boolean }) => item.current)).toHaveLength(1);
+    expect(list.map((item: { method: string }) => item.method).sort()).toEqual(["google", "password"]);
+    const phoneList = (await phone.request("GET", "/api/v1/me/sessions")).json().items;
+    expect(phoneList).toHaveLength(2);
+    expect(phoneList.find((item: { current: boolean }) => item.current)?.id).toBe(phoneInfo.session.id);
     const phoneSessionId = (await me(phone)).json().session.id;
 
     const revoked = await laptop.request(

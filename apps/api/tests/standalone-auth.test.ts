@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { createTestApp, client, location, me } from "./helpers.js";
+import { createTestApp, client, csrf, location, me } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
 import { migrate, openDatabase, orm } from "../src/db/index.js";
 import { provisionUser } from "../src/users/service.js";
@@ -104,4 +104,59 @@ test("external callback creates a session without catalog or product API calls",
   } finally {
     network.mockRestore();
   }
+});
+
+test("independent external OIDC sign-ins coexist and one can revoke the other", async () => {
+  app = await createTestApp(
+    {
+      authProvider: "external",
+      seedTestData: false,
+      yourspaceUrl: "",
+      yourspace: { mode: "oidc", issuer, clientId: "task", clientSecret: "secret", scopes: "openid" },
+    },
+    {
+      provider: {
+        kind: "oidc",
+        authorizationUrl: async (request) => `${issuer}/authorize?state=${request.state}`,
+        exchange: async () => identity,
+      },
+    },
+  );
+  const laptop = client(app),
+    phone = client(app);
+  const agents = [
+    "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0",
+    "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+  ];
+  for (const [index, device] of [laptop, phone].entries()) {
+    const login = await device.request("GET", "/api/v1/auth/login");
+    const state = new URL(location(login)).searchParams.get("state");
+    expect(
+      (
+        await device.request("GET", `/api/v1/auth/callback?code=test&state=${state}`, undefined, {
+          "user-agent": agents[index]!,
+        })
+      ).statusCode,
+    ).toBe(302);
+  }
+  const first = (await me(laptop)).json(),
+    second = (await me(phone)).json();
+  expect(first.user.id).toBe(second.user.id);
+  expect(first.session.id).not.toBe(second.session.id);
+  expect(first.csrfToken).not.toBe(second.csrfToken);
+  const list = (await laptop.request("GET", "/api/v1/me/sessions")).json().items;
+  expect(list).toHaveLength(2);
+  expect(list).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: first.session.id, userAgent: agents[0] }),
+      expect.objectContaining({ id: second.session.id, userAgent: agents[1] }),
+    ]),
+  );
+  expect((await phone.request("GET", "/api/v1/me/sessions")).json().items).toHaveLength(2);
+  expect(
+    (await laptop.request("DELETE", `/api/v1/me/sessions/${second.session.id}`, undefined, await csrf(laptop)))
+      .statusCode,
+  ).toBe(204);
+  expect((await me(phone)).statusCode).toBe(401);
+  expect((await me(laptop)).statusCode).toBe(200);
 });

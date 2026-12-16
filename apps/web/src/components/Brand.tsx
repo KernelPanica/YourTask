@@ -17,8 +17,8 @@ export function BrandMark({ size = 24 }: { size?: number }) {
       viewBox="0 0 32 32"
       width={size}
     >
-      <rect width="32" height="32" rx="7" fill={brandPalette.tile} />
-      <g stroke={brandPalette.foreground} strokeLinecap="round" strokeLinejoin="round">
+      <rect width="32" height="32" rx="7" fill={`var(--yws-brand-tile, ${brandPalette.tile})`} />
+      <g stroke={`var(--yws-brand-foreground, ${brandPalette.foreground})`} strokeLinecap="round" strokeLinejoin="round">
         <path
           d="M23.5 17.75v2.75a4 4 0 0 1-4 4h-8a4 4 0 0 1-4-4v-9a4 4 0 0 1 4-4h8a4 4 0 0 1 3.35 1.81"
           strokeWidth="1.8"

@@ -2,13 +2,33 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { initializeTheme, setTheme } from "../appearance/theme";
+import { restoreAccent } from "@yourworkspace/tokens/accent";
 import { meFixture, mockApi, renderApp } from "./utils";
 
 afterEach(() => {
   setTheme("system");
   localStorage.removeItem("yourtask.theme");
   delete document.documentElement.dataset.theme;
+  localStorage.removeItem("yws.yourtask.accent");
+  delete document.documentElement.dataset.ywsAccent;
   vi.unstubAllGlobals();
+});
+
+test("chooses a personal accent in the profile and restores it without changing brightness", async () => {
+  mockApi({ "GET /api/v1/me": () => ({ status: 200, body: meFixture() }) });
+  initializeTheme();
+  renderApp("/people/u1");
+  const brightness = document.documentElement.dataset.theme;
+  const moss = await screen.findByRole("radio", { name: "Моховой" });
+  await userEvent.click(moss);
+  expect(moss).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-yws-accent", "green");
+  expect(document.documentElement.dataset.theme).toBe(brightness);
+  delete document.documentElement.dataset.ywsAccent;
+  restoreAccent("yourtask");
+  expect(document.documentElement).toHaveAttribute("data-yws-accent", "green");
+  await userEvent.click(screen.getByRole("radio", { name: "По умолчанию" }));
+  expect(document.documentElement).not.toHaveAttribute("data-yws-accent");
 });
 
 test("chooses a theme in the profile and restores it on startup", async () => {

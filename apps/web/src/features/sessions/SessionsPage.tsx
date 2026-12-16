@@ -3,6 +3,7 @@ import { useRevokeAllSessions, useRevokeOtherSessions, useRevokeSession, useSess
 import { Badge, Button, Card, Toast } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { ErrorState, Loading } from "../../app/states";
+import { sessionDeviceLabel } from "../../sdk/session-device";
 
 export function SessionsPage() {
   const { t, locale } = useI18n();
@@ -13,6 +14,7 @@ export function SessionsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const others = sessions.data?.items.filter((item) => !item.current).length ?? 0;
+  const devices = [...(sessions.data?.items ?? [])].sort((a, b) => Number(b.current) - Number(a.current));
 
   return (
     <section className="page">
@@ -31,11 +33,11 @@ export function SessionsPage() {
       {sessions.data ? (
         <>
           <ul className="session-list">
-            {sessions.data.items.map((session) => (
+            {devices.map((session) => (
               <li key={session.id}>
                 <Card className="session-card">
                   <div className="session-card__main">
-                    <strong>{session.userAgent ?? t("sessions.unknownDevice")}</strong>
+                    <strong>{sessionDeviceLabel(session.userAgent) ?? t("sessions.unknownDevice")}</strong>
                     <span>
                       {t(`sessions.method.${session.method}`)}
                       {session.ip ? ` · ${session.ip}` : ""} · {t("sessions.lastSeen")}:{" "}

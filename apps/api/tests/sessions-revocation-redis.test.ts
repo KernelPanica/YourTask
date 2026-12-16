@@ -29,6 +29,16 @@ test.skipIf(!url)("Redis endpoints revoke only the intended user's sessions with
     app = await createTestApp(config);
     const first = client(app,firstJar), second = client(app,secondJar), outsider = client(app,outsiderJar);
     const a = (await me(first)).json(), b = (await me(second)).json(), other = (await me(outsider)).json();
+    expect(a.user.id).toBe(b.user.id);
+    expect(a.session.id).not.toBe(b.session.id);
+    expect(a.csrfToken).not.toBe(b.csrfToken);
+    for (const [device, currentId] of [[first, a.session.id], [second, b.session.id]] as const) {
+      const list = (await device.request("GET", "/api/v1/me/sessions")).json().items;
+      expect(list).toHaveLength(2);
+      expect(list.filter((item: { current: boolean }) => item.current)).toEqual([
+        expect.objectContaining({ id: currentId }),
+      ]);
+    }
     const index = `${base}user:${a.user.id}`, firstKey = `${base}record:${a.session.id}`;
     expect(await redis.sendCommand(["PEXPIRE", index, "60000"])).toBe(1);
     expect(await redis.sendCommand(["PEXPIRE", firstKey, "60000"])).toBe(1);

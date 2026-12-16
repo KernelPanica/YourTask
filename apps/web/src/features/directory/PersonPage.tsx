@@ -5,6 +5,7 @@ import { LOCALES, type CatalogProfile, type Locale, type Me, type Person } from 
 import { Eye } from "@phosphor-icons/react";
 import { useGroups, useLens, useMe, usePerson, useUpdateAnimations, useUpdatePerson } from "../../api/hooks";
 import { ThemeSwitcher } from "../../components/ThemeSwitcher";
+import { AccentPicker } from "../../components/AccentPicker";
 import { LanguageSwitcher } from "../../components/LanguageSwitcher";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
@@ -44,6 +45,9 @@ export function PersonPage() {
                   </div>
                   <div className="profile-settings__row">
                     <ThemeSwitcher />
+                  </div>
+                  <div className="profile-settings__row">
+                    <AccentPicker />
                   </div>
                   <AnimationSettings me={ownProfile} />
                   <div className="profile-settings__row">

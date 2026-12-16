@@ -245,7 +245,7 @@ describe("workspace", () => {
               current: true,
               method: "password",
               mfa: false,
-              userAgent: "Firefox",
+              userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0",
               ip: "127.0.0.1",
               createdAt: "2026-11-16T10:00:00Z",
               lastSeenAt: "2026-11-16T10:00:00Z",
@@ -256,19 +256,35 @@ describe("workspace", () => {
               current: false,
               method: "google",
               mfa: false,
-              userAgent: "Phone",
+              userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
               ip: null,
               createdAt: "2026-11-15T10:00:00Z",
               lastSeenAt: "2026-11-15T10:00:00Z",
               expiresAt: "2026-11-22T10:00:00Z",
             },
-          ],
+            {
+              id: "s3",
+              current: false,
+              method: "password",
+              mfa: false,
+              userAgent: "unknown-agent/1.0 " + "technical-detail ".repeat(12),
+              ip: null,
+              createdAt: "2026-11-15T10:00:00Z",
+              lastSeenAt: "2026-11-15T10:00:00Z",
+              expiresAt: "2026-11-22T10:00:00Z",
+            },
+          ].reverse(),
         },
       }),
       "DELETE /api/v1/me/sessions/s2": () => ({ status: 204 }),
     });
     renderApp("/settings/sessions");
-    const phone = (await screen.findByText("Phone")).closest(".session-card") as HTMLElement;
+    const phone = (await screen.findByText("Chrome · Android")).closest(".session-card") as HTMLElement;
+    expect(screen.getByText("Firefox · Linux")).toBeInTheDocument();
+    expect(screen.getByText("Unknown device")).toBeInTheDocument();
+    expect(screen.queryByText(/technical-detail/)).not.toBeInTheDocument();
+    expect(document.querySelector(".session-list > li:first-child")).toHaveTextContent("Firefox · Linux");
+    expect(document.querySelector(".session-list > li:first-child")).toHaveTextContent("This session");
     await userEvent.click(within(phone).getByRole("button", { name: "Revoke" }));
     expect(await screen.findByText("Session revoked")).toBeInTheDocument();
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/me/sessions/s2")).toBe(true);

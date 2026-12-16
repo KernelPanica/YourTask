@@ -158,7 +158,7 @@ optional off-host backup mounts/configuration documented in the source deploymen
 
 ## Installation appearance
 
-Each image contains one palette and one color-mode profile. The default source build is `olive` + `adaptive`. Available build choices are `blue`, `olive`, `orange`, `purple` and `light`, `dark`, `adaptive`. A locked `light` or `dark` image has no theme selector and ignores saved browser mode preferences. Icons, fonts, animations and semantic status colors are preserved.
+Each image contains one palette and one color-mode profile. The default source build is `olive` + `adaptive`. Available build choices are `blue`, `olive`, `orange`, `purple`, `green` and `light`, `dark`, `adaptive`. A locked `light` or `dark` image has no theme selector and ignores saved browser mode preferences. Icons, fonts, animations and semantic status colors are preserved.
 
 For a custom image, build from the reviewed checkout:
 

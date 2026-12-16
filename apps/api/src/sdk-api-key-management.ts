@@ -87,9 +87,22 @@ const preferenceStores = {
 
 /** A static same-origin script. Each installed service exposes its own preference key. */
 export function apiKeyThemeScript(product:keyof typeof preferenceStores, mode: "light" | "dark" | "adaptive" = "adaptive"):string {
-  if (mode !== "adaptive") return `document.documentElement.dataset.theme = ${JSON.stringify(mode)};`;
+  const accent = `(() => {
+    const key = ${JSON.stringify('yws.' + product.toLowerCase() + '.accent')};
+    function restore() {
+      try {
+        const value = localStorage.getItem(key);
+        const dataset = document.documentElement.dataset;
+        if (['blue','olive','orange','purple','green'].includes(value)) dataset.ywsAccent = value;
+        else delete dataset.ywsAccent;
+      } catch {}
+    }
+    restore();
+    if (typeof window !== 'undefined') window.addEventListener('storage', e => { if (!e.key || e.key === key) restore(); });
+  })();`;
+  if (mode !== "adaptive") return accent + `document.documentElement.dataset.theme = ${JSON.stringify(mode)};`;
   const {key,json}=preferenceStores[product];
-  return `(() => {
+  return accent + `(() => {
     const key = ${JSON.stringify(key)};
     function apply() {
       let preference;

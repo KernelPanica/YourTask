@@ -160,7 +160,11 @@ function terminalPagePalette(terminalStyles) {
 /** Extract local palette definitions from the already materialized token CSS for a server-rendered page. */
 export function apiKeyPaletteModule(tokenStyles, colorMode, terminalStyles) {
   if (!modes.has(colorMode)) throw new RangeError('Unknown installation color mode: ' + colorMode);
-  const paletteRules = tokenStyles.match(/(?::root|\[data-yws-theme)[^{]*\{\s*--yws-color-primary:[^{}]*\}/g) ?? [];
+  // Accent overrides follow the picker controls and are separate from base mode rules.
+  const controls = tokenStyles.indexOf('fieldset.yws-accent-picker');
+  const start = tokenStyles.indexOf(':root[data-yws-accent=');
+  const accents = start < 0 ? '' : tokenStyles.slice(start);
+  const paletteRules = (controls < 0 ? tokenStyles : tokenStyles.slice(0,controls)).match(/(?::root|\[data-yws-theme)[^{]*\{\s*--yws-color-primary:[^{}]*\}/g) ?? [];
   if (paletteRules.length !== (colorMode === 'adaptive' ? 3 : 1)) {
     throw new Error('Expected tokens for a single materialized installation palette');
   }
@@ -176,5 +180,5 @@ export function apiKeyPaletteModule(tokenStyles, colorMode, terminalStyles) {
       ...(terminalStyles ? [terminalPagePalette(terminalStyles)] : []),
     ].join('\n')
     : nativeScheme(base, colorMode);
-  return '// Generated from the selected SDK token palette.\nexport const apiKeyColorMode = ' + JSON.stringify(colorMode) + ';\nexport const apiKeyPaletteCss = ' + JSON.stringify(css) + ';\n';
+  return '// Generated from the selected SDK token palette.\nexport const apiKeyColorMode = ' + JSON.stringify(colorMode) + ';\nexport const apiKeyPaletteCss = ' + JSON.stringify(css + accents) + ';\n';
 }

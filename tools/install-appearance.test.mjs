@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 const product=resolve(import.meta.dirname,'..');
-for(const [palette,mode,tile] of [['blue','dark','#0C5CAB'],['purple','light','#7147A4']])test('installs only '+palette+'/'+mode,async()=>{
+for(const [palette,mode,tile] of [['blue','dark','#0C5CAB'],['purple','light','#7147A4'],['green','dark','#477B19']])test('installs only '+palette+'/'+mode,async()=>{
  const root=await mkdtemp(join(tmpdir(),'task-appearance-test-'));
  try{
   await mkdir(join(root,'apps/web/src/components'),{recursive:true});await mkdir(join(root,'apps/web/public'),{recursive:true});await mkdir(join(root,'node_modules/@yourworkspace'),{recursive:true});
