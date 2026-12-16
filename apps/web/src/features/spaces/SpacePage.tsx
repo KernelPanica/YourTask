@@ -72,7 +72,7 @@ function SpaceSchemes({ spaceId }: { spaceId: string }) {
       <h2>{t("spaces.statusSchemes")}</h2>
       {types.isPending ? <Loading /> : null}
       {types.isError ? <ErrorState error={types.error} onRetry={() => void types.refetch()} /> : null}
-      <div className="button-row">
+      <div className="button-row space-schemes__links">
         {types.data?.items.map((type) => (
           <Link
             className="link-action"
@@ -209,8 +209,8 @@ function SpaceSettings({ space }: { space: Space }) {
         {t("spaces.subordination")}
       </label>
       <p className="ui-field__hint">{t("spaces.subordinationHint")}</p>
-      <div className="button-row">
-        <Link className="link-action" to={`/estimates?space=${space.id}`}>
+      <div className="button-row space-settings__actions">
+        <Link className="ui-button ui-button--secondary" to={`/estimates?space=${space.id}`}>
           {t("spaces.converterLink")}
         </Link>
         {space.rights.includes("export") ? (

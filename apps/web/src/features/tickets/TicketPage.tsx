@@ -250,9 +250,9 @@ function TicketView({ ticket, type, space }: { ticket: Ticket; type: TicketType;
             <AbsenceDetails ticket={ticket} onError={onError} />
           ) : (
             <>
-              {!ticket.values.team ? <SharedWorkPanel ticket={ticket} type={type} /> : null}
               {type.key === "story" || type.key === "bug" ? <ReworkPanel ticket={ticket} /> : null}
               <DescriptionEditor onError={onError} status={status} ticket={ticket} />
+              {!ticket.values.team ? <SharedWorkPanel ticket={ticket} type={type} /> : null}
               <TicketActivity ticket={ticket} />
               <AttachmentsCard ticket={ticket} />
               <EmptyTicketSection empty={!ticket.checklist.length} label={t("ticket.checklist")}>
@@ -1108,7 +1108,7 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
     const number = (value: number) => Math.round(value * 10) / 10;
     return label ?? (range.min === range.max ? `${number(range.min)}` : `${number(range.min)}–${number(range.max)}`);
   };
-  const dateText = (value: string | null) => (value ? new Date(`${value}T00:00:00`).toLocaleDateString(locale) : "…");
+  const dateText = (value: string | null) => (value ? new Date(`${value}T00:00:00`).toLocaleDateString(locale) : "—");
   const hidden = Object.keys(ticket.values).filter(
     (key) => !["coordinator", "involvedTeams"].includes(key) && !typeFields.some((field) => field.key === key),
   );
@@ -1333,7 +1333,7 @@ function PropertiesCard({ ticket, type, onError }: { ticket: Ticket; type: Ticke
               />
             ) : null}
           </TicketProperty>
-          <fieldset className="plain-fieldset form-stack">
+          <fieldset className="plain-fieldset form-stack ticket-type-fields">
             <legend className="ui-field__label">{t("ticket.fields")}</legend>
             {typeFields.map((field) => (
               <div key={field.id}>

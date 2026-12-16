@@ -193,7 +193,8 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     [spaceWorkload],
   );
   const [panel, setPanel] = useState<"settings" | "view" | null>(null);
-  const compact = useCompactBoard();
+  const boardArea = useRef<HTMLElement>(null);
+  const compact = useCompactBoard(boardArea);
   const viewLabel = locale === "en" ? "View & filters" : "Вид и фильтры";
   const settingsClose = useRef<null | (() => void)>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
@@ -624,25 +625,25 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
             );
           })
         : null}
-      <label className="board-filter__label" htmlFor="board-density">
+      <label className="board-filter__field board-filter__label" htmlFor="board-density">
         {t("board.density")}
+        <select
+          className="board-select"
+          id="board-density"
+          onChange={(event) => setPrefs({ density: event.target.value as CardDensity })}
+          value={prefs.density}
+        >
+          {CARD_DENSITIES.map((density) => (
+            <option key={density} value={density}>
+              {t(`board.density.${density}` as MessageKey)}
+            </option>
+          ))}
+        </select>
       </label>
-      <select
-        className="board-select"
-        id="board-density"
-        onChange={(event) => setPrefs({ density: event.target.value as CardDensity })}
-        value={prefs.density}
-      >
-        {CARD_DENSITIES.map((density) => (
-          <option key={density} value={density}>
-            {t(`board.density.${density}` as MessageKey)}
-          </option>
-        ))}
-      </select>
     </div>
   );
   return (
-    <section className="page board-page">
+    <section className={`page board-page${compact ? " board-page--compact" : ""}`} ref={boardArea}>
       <nav aria-label={t("board.breadcrumbs")} className="board-crumbs">
         {board.owner.kind === "space" ? (
           <Link className="board-crumbs__owner" to={`/spaces/${board.owner.spaceSlug}`}>
@@ -728,34 +729,34 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         <div className="board-toolbar" data-onboarding-anchor="board">
           <div className="board-filter board-filter--base">
             {board.query ? (
-              <>
+              <div className="board-filter__field board-filter__query">
                 <span className="board-filter__label">{t("board.filter")}</span>
                 <code className="board-chip board-chip--static" title={board.query}>
                   {board.query}
                 </code>
-              </>
+              </div>
             ) : null}
             <span className="board-chip board-chip--static">{t("board.archiveHidden")}</span>
-            <label className="board-filter__label" htmlFor="board-lanes">
+            <label className="board-filter__field board-filter__label" htmlFor="board-lanes">
               {t("board.lanes")}
+              <select
+                className="board-select"
+                id="board-lanes"
+                onChange={(event) => setPrefs({ lanes: event.target.value as BoardLanes })}
+                value={lanesMode}
+              >
+                {BOARD_LANES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {t(`board.lanes.${mode}` as MessageKey)}
+                  </option>
+                ))}
+                {data.dimensions.map((dimension) => (
+                  <option key={dimension.key} value={`field:${dimension.key}`}>
+                    {t("board.lanes.byField", { name: dimension.name })}
+                  </option>
+                ))}
+              </select>
             </label>
-            <select
-              className="board-select"
-              id="board-lanes"
-              onChange={(event) => setPrefs({ lanes: event.target.value as BoardLanes })}
-              value={lanesMode}
-            >
-              {BOARD_LANES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {t(`board.lanes.${mode}` as MessageKey)}
-                </option>
-              ))}
-              {data.dimensions.map((dimension) => (
-                <option key={dimension.key} value={`field:${dimension.key}`}>
-                  {t("board.lanes.byField", { name: dimension.name })}
-                </option>
-              ))}
-            </select>
             <Button onClick={() => void copyLink()} variant="secondary">
               <LinkSimple aria-hidden="true" size={16} />
               {t("board.copyLink")}
@@ -763,16 +764,16 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
             {copied ? <span role="status">{t("board.linkCopied")}</span> : null}
           </div>
           <form className="board-filter board-filter--refine" onSubmit={applyRefine} role="search">
-            <label className="board-filter__label" htmlFor="board-refine">
+            <label className="board-filter__field board-filter__label board-refine-field" htmlFor="board-refine">
               {t("board.refine")}
+              <input
+                className="ui-input board-refine"
+                id="board-refine"
+                onChange={(event) => setRefine(event.target.value)}
+                placeholder="priority = Urgent"
+                value={refine}
+              />
             </label>
-            <input
-              className="ui-input board-refine"
-              id="board-refine"
-              onChange={(event) => setRefine(event.target.value)}
-              placeholder="priority = Urgent"
-              value={refine}
-            />
             <Button type="submit" variant="secondary">
               {t("board.refineApply")}
             </Button>

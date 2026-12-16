@@ -451,8 +451,10 @@ describe("comments and actions (YT-07)", () => {
     await userEvent.click(await screen.findByRole("option", { name: /@ben/ }));
     expect(view.state.doc.toString()).toBe("Привет, @ben ");
     await userEvent.click(screen.getByRole("button", { name: "Отправить" }));
-    await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
-    expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({
+    const commentRequest = () =>
+      calls.find((call) => call.method === "POST" && call.path === "/api/v1/tickets/AOS-7/comments");
+    await waitFor(() => expect(commentRequest()).toBeDefined());
+    expect(JSON.parse(String(commentRequest()?.init?.body))).toEqual({
       body: "Привет, @ben ",
     });
   });

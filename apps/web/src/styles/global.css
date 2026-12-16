@@ -2713,6 +2713,79 @@ textarea.ui-input {
   align-items: center;
 }
 
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.space-settings-page {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.space-settings-page > .space-settings {
+  container-type: inline-size;
+  min-width: 0;
+  margin-bottom: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.space-settings > h2 {
+  margin: 0 0 var(--space-1);
+}
+
+.space-settings__actions {
+  margin-top: var(--space-1);
+}
+
+.space-settings__actions > .ui-button {
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.space-schemes__links > .link-action {
+  min-height: 36px;
+  justify-content: center;
+  text-align: center;
+  padding-inline: var(--space-3);
+}
+
+@container (max-width: 51rem) {
+  .space-schemes__links {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .space-schemes__links > .link-action {
+    width: 100%;
+  }
+}
+
+@container (max-width: 36rem) {
+  .space-settings__actions > .ui-button {
+    width: 100%;
+  }
+}
+
+@container (max-width: 31rem) {
+  .space-schemes__links {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .space-schemes__links > .link-action:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (pointer: coarse) {
+  .space-schemes__links > .link-action {
+    min-height: 44px;
+  }
+}
+
 .space-settings {
   display: grid;
   gap: var(--space-2);

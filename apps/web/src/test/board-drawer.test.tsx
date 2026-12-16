@@ -1,6 +1,19 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { BoardDrawer, BoardViewTools } from "../features/boards/BoardDrawer";
+import { BoardDrawer, BoardViewTools, useCompactBoard } from "../features/boards/BoardDrawer";
+
+function ResponsiveBoard() {
+  const container = useRef<HTMLElement>(null);
+  const compact = useCompactBoard(container);
+  return (
+    <section ref={container}>
+      <BoardViewTools compact={compact} open={false} title="View" closeLabel="Close" onClose={() => {}}>
+        <input aria-label="Inline density" />
+      </BoardViewTools>
+    </section>
+  );
+}
 
 describe("board drawers", () => {
   beforeEach(() => {
@@ -23,6 +36,7 @@ describe("board drawers", () => {
     document.body.style.overflow = "";
     delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
     delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
+    vi.unstubAllGlobals();
   });
 
   test("keeps mobile controls out of the card area until requested", () => {
@@ -50,6 +64,38 @@ describe("board drawers", () => {
     );
     expect(screen.getByLabelText("Density")).toBeVisible();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  test("moves controls out of narrow board content and restores them when the sidebar leaves enough room", () => {
+    let resize: ResizeObserverCallback = () => {};
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resize = callback;
+        }
+        observe = observe;
+        disconnect = disconnect;
+      },
+    );
+    // A wide browser can still have only 736px available beside navigation.
+    const view = render(<ResponsiveBoard />);
+    const setWidth = (width: number) =>
+      act(() => resize([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver));
+    expect(observe).toHaveBeenCalledOnce();
+    setWidth(736);
+    expect(screen.queryByLabelText("Inline density")).not.toBeInTheDocument();
+    setWidth(1180);
+    expect(screen.getByLabelText("Inline density")).toBeVisible();
+    setWidth(992);
+    expect(screen.queryByLabelText("Inline density")).not.toBeInTheDocument();
+    // A hidden ancestor must not overwrite the last usable layout measurement.
+    setWidth(0);
+    expect(screen.queryByLabelText("Inline density")).not.toBeInTheDocument();
+    view.unmount();
+    expect(disconnect).toHaveBeenCalledOnce();
   });
 
   test("supports Escape cancellation, close button and opener focus restoration", () => {

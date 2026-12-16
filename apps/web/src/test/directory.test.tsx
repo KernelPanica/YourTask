@@ -198,8 +198,18 @@ describe("directory", () => {
     renderApp("/people/catalog-report");
     expect(await screen.findByText("Неразобранных строк: 1")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Связать" }));
-    await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
-    expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/catalog/report/p9/resolve")).toBe(
+        true,
+      ),
+    );
+    expect(
+      JSON.parse(
+        String(
+          calls.find((call) => call.method === "POST" && call.path === "/api/v1/catalog/report/p9/resolve")?.init?.body,
+        ),
+      ),
+    ).toEqual({
       action: "link",
       catalogId: "ys-petr",
     });
@@ -250,7 +260,11 @@ describe("directory", () => {
     await userEvent.click(screen.getByLabelText("Множественный"));
     await userEvent.click(screen.getByRole("button", { name: "Создать" }));
     expect(await screen.findByText("Сохранено: Платформа")).toBeInTheDocument();
-    expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({
+    expect(
+      JSON.parse(
+        String(calls.find((call) => call.method === "POST" && call.path === "/api/v1/dimensions")?.init?.body),
+      ),
+    ).toEqual({
       name: "Платформа",
       kind: "list",
       multiple: true,
