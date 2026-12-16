@@ -167,7 +167,9 @@ describe("TQL builder and text (YT-15)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Сохранить фильтр" }));
     expect(await screen.findByText("Фильтр «Доска лида ГД» сохранён для всех.")).toBeInTheDocument();
     await waitFor(() =>
-      expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({
+      expect(
+        JSON.parse(String(calls.find((call) => call.method === "POST" && call.path === "/api/v1/filters")?.init?.body)),
+      ).toEqual({
         name: "Доска лида ГД",
         query: "stream = GD or assignee.guild = GD",
         shared: true,

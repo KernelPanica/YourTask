@@ -311,7 +311,11 @@ describe("ticket setup", () => {
     await userEvent.type(within(dialog).getByLabelText("Название"), "Веха");
     await userEvent.click(within(dialog).getByRole("button", { name: "Создать" }));
     expect(await screen.findByRole("heading", { name: "Веха" })).toBeInTheDocument();
-    expect(JSON.parse(String(calls.find((call) => call.method === "POST")?.init?.body))).toEqual({
+    expect(
+      JSON.parse(
+        String(calls.find((call) => call.method === "POST" && call.path === "/api/v1/ticket-types")?.init?.body),
+      ),
+    ).toEqual({
       name: "Веха",
       color: "#0C5CAB",
       icon: "flag",

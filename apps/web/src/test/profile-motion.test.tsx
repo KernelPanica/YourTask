@@ -37,7 +37,9 @@ test("the profile switch saves the motion preference and reload applies it", asy
   const app = renderApp("/people/u1");
   const control = await screen.findByRole("checkbox", { name: "Анимации интерфейса" });
   expect(control).toBeChecked();
-  expect(document.querySelector(".appswitch-trigger .yourtask-mark__check")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(document.querySelector(".appbar [data-task-brand-slot] .yourtask-mark__check")).toBeInTheDocument(),
+  );
   expect(document.documentElement).toHaveAttribute("data-animations", "on");
   await userEvent.click(control);
   await waitFor(() => expect(document.documentElement).toHaveAttribute("data-animations", "off"));

@@ -7,18 +7,16 @@ import { expect, test } from "vitest";
 import { PostgresDatabase } from "../src/db/postgres.js";
 import { migratePostgres } from "../src/db/postgres-migrations.js";
 const url = process.env.TEST_POSTGRES_URL;
-const driverModule = createRequire(new URL("../../../tools/database-postgres/package.json", import.meta.url)).resolve(
-  "pg",
-);
-
+const loadDriver = () =>
+  createRequire(new URL("../../../tools/database-postgres/package.json", import.meta.url)).resolve("pg");
 test.skipIf(!url)("migration ledger upgrades atomically, is repeatable and rejects modified history", async () => {
   const schema = "migration_" + randomUUID().replaceAll("-", ""),
-    admin = new PostgresDatabase(url!, { driverModule });
+    admin = new PostgresDatabase(url!, { driverModule: loadDriver() });
   const folder = mkdtempSync(join(tmpdir(), "task-pg-migrations-"));
   admin.exec(`CREATE SCHEMA ${schema}`);
   const isolated = new URL(url!);
   isolated.searchParams.set("options", "-csearch_path=" + schema + ",public");
-  const db = new PostgresDatabase(isolated.href, { driverModule });
+  const db = new PostgresDatabase(isolated.href, { driverModule: loadDriver() });
   try {
     writeFileSync(join(folder, "0000_start.sql"), "CREATE TABLE fixture (id text PRIMARY KEY, value text NOT NULL);");
     db.exec("CREATE TABLE unrelated(id integer)");
@@ -61,8 +59,8 @@ test.skipIf(!url)("migration ledger upgrades atomically, is repeatable and rejec
 test.skipIf(!url)(
   "lost PostgreSQL transaction never resumes on a different connection, then standalone requests recover",
   async () => {
-    const db = new PostgresDatabase(url!, { driverModule }),
-      killer = new PostgresDatabase(url!, { driverModule });
+    const db = new PostgresDatabase(url!, { driverModule: loadDriver() }),
+      killer = new PostgresDatabase(url!, { driverModule: loadDriver() });
     const table = "reconnect_" + randomUUID().replaceAll("-", "");
     db.exec(`CREATE TABLE ${table}(id text PRIMARY KEY)`);
     try {

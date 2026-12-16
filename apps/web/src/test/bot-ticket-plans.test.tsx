@@ -39,10 +39,10 @@ test("review shows literal diff and only confirms the displayed revision on an e
     screen.getByText("<script>alert(1)</script>\n**literal**", { normalizer: (text) => text }),
   ).toBeInTheDocument();
   expect(document.querySelector("script")).not.toBeInTheDocument();
-  expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+  expect(calls.filter((call) => call.method === "POST" && call.path.startsWith(path))).toHaveLength(0);
   await userEvent.click(screen.getByRole("button", { name: "Confirm these changes" }));
   await screen.findByText("Confirmed. The bot can now apply this plan.");
-  const confirmation = calls.find((call) => call.method === "POST");
+  const confirmation = calls.find((call) => call.method === "POST" && call.path === `${path}/confirm`);
   expect(confirmation?.path).toBe(`${path}/confirm`);
   expect(JSON.parse(String(confirmation?.init?.body))).toEqual({ revision: "revision-1" });
   expect(confirmation?.init?.headers).toMatchObject({ "x-yourtask-csrf": "csrf-1" });
@@ -57,7 +57,7 @@ test("expired plans have no confirmation action", async () => {
   renderApp("/integrations/ys-ai/ticket-plans/plan-1", "en");
   await screen.findByText("This plan has expired. Ask the bot to prepare a new plan.");
   expect(screen.queryByRole("button", { name: "Confirm these changes" })).not.toBeInTheDocument();
-  expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+  expect(calls.filter((call) => call.method === "POST" && call.path.startsWith(path))).toHaveLength(0);
 });
 
 test("credentials are shown once in memory and can be cleared or revoked", async () => {

@@ -1,53 +1,61 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { api } from "../api/client";
 import { useSessionHeartbeat } from "../app/useSessionHeartbeat";
 import { mockApi } from "./utils";
 
-test("a session can save during grace; expiry retains the draft and fences its writes", async () => {
+test("a session can save during grace; server rejection retains the draft and fences its writes", async () => {
+  vi.useFakeTimers();
   document.documentElement.lang = "en";
-  let resolveExpiry: (value: Response) => void = () => {};
+  const deadline = Date.now() + 1500;
+  let rejected = false;
   const calls = mockApi({
-    "GET /api/session/heartbeat": () => ({
-      status: 503,
-      body: {
-        state: "degraded",
-        sessionId: "fixture-task-session",
-        expiresAt: Date.now() + 1500,
-      },
-    }),
+    "GET /api/session/heartbeat": () =>
+      rejected
+        ? { status: 401, body: { state: "expired" } }
+        : {
+            status: 503,
+            body: {
+              code: "IDENTITY_UNAVAILABLE",
+              state: "degraded",
+              sessionId: "fixture-task-session",
+              expiresAt: deadline,
+            },
+          },
     "POST /save": () => ({ status: 200, body: { saved: true } }),
-  });
-  const register = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation((input, init) => {
-    if (String(input) === "/api/session/heartbeat")
-      return new Promise((resolve) => {
-        resolveExpiry = resolve;
-      });
-    return register(input, init);
   });
   function Editor() {
     useSessionHeartbeat("fixture");
     return <textarea data-session-draft aria-label="Draft" defaultValue="Keep these changes" />;
   }
-  render(<Editor />);
-  const buffer = screen.getByRole("textbox", { name: "Draft" });
-  fireEvent.input(buffer, { target: { value: "Local draft" } });
-  resolveExpiry(
-    Response.json(
-      {
-        state: "degraded",
-        sessionId: "fixture-task-session",
-        expiresAt: Date.now() + 500,
-      },
-      { status: 503 },
-    ),
-  );
-  await screen.findByRole("timer");
-  await expect(api("/save", { method: "POST" })).resolves.toEqual({ saved: true });
-  await waitFor(() => expect(screen.queryByRole("timer")).toBeNull());
-  expect(buffer).toHaveValue("Local draft");
-  expect(buffer).toHaveAttribute("readonly");
-  await expect(api("/save", { method: "POST" })).rejects.toMatchObject({ status: 401, code: "unauthenticated" });
-  expect(calls.filter((call) => call.path === "/save")).toHaveLength(1);
+  try {
+    render(<Editor />);
+    const buffer = screen.getByRole("textbox", { name: "Draft" });
+    fireEvent.input(buffer, { target: { value: "Local draft" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole("timer")).toBeVisible();
+    await expect(api("/save", { method: "POST" })).resolves.toEqual({ saved: true });
+
+    // Passing the local deadline alone cannot prove that the server revoked a session.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    expect(screen.queryByRole("timer")).toBeNull();
+    expect(buffer).not.toHaveAttribute("readonly");
+    expect(screen.getByRole("status")).toHaveTextContent("The connection to the server is unstable");
+
+    rejected = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Your session ended");
+    expect(buffer).toHaveValue("Local draft");
+    expect(buffer).toHaveAttribute("readonly");
+    await expect(api("/save", { method: "POST" })).rejects.toMatchObject({ status: 401, code: "unauthenticated" });
+    expect(calls.filter((call) => call.path === "/save")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

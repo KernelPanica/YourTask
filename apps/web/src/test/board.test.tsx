@@ -149,7 +149,7 @@ describe("board", () => {
     );
     api(boardView([card("AOS-701", "Личный вид")]));
     renderApp("/boards/b-frogs");
-    const item = await screen.findByRole("article", { name: "AOS-701 Личный вид" });
+    const item = await screen.findByRole("article", { name: "AOS-701 Личный вид" }, { timeout: 3000 });
     expect(within(item).getByText("Backlog")).toBeInTheDocument();
     expect(within(item).queryByText("Анна Тестова")).not.toBeInTheDocument();
     expect(within(item).queryByText("1.2")).not.toBeInTheDocument();

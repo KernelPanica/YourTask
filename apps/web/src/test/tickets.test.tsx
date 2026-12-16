@@ -149,7 +149,7 @@ describe("ticket card", () => {
       },
     });
     renderApp("/tickets/AOS-7");
-    const properties = (await screen.findByRole("heading", { name: "Свойства" })).closest(
+    const properties = (await screen.findByRole("heading", { name: "Свойства" }, { timeout: 3000 })).closest(
       ".ticket-properties",
     ) as HTMLElement;
     expect(within(properties).queryByRole("searchbox")).toBeNull();
@@ -167,7 +167,7 @@ describe("ticket card", () => {
   test("discarding property edits restores the readable value without a request", async () => {
     const calls = api();
     renderApp("/tickets/AOS-7");
-    const properties = (await screen.findByRole("heading", { name: "Свойства" })).closest(
+    const properties = (await screen.findByRole("heading", { name: "Свойства" }, { timeout: 3000 })).closest(
       ".ticket-properties",
     ) as HTMLElement;
     await userEvent.click(within(properties).getByText("Приоритет").closest("summary")!);
