@@ -1,0 +1,10 @@
+# Merge after compose.yaml and run with --no-build.
+services:
+  yourtask:
+    image: ${YWS_IMAGE_REF:?Set YWS_IMAGE_REF to the published product image digest}
+    environment:
+      YOURTASK_YOURSPACE_URL: ${YOURTASK_YOURSPACE_URL:-}
+      YOURTASK_YOURWIKI_URL: ${YOURTASK_YOURWIKI_URL:-}
+      YOURSPACE_YOURTASK_URL: ${YOURSPACE_YOURTASK_URL:-}
+      YOURSPACE_YOURWIKI_URL: ${YOURSPACE_YOURWIKI_URL:-}
+      YOURSPACE_YOURDASH_URL: ${YOURSPACE_YOURDASH_URL:-}
