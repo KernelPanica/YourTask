@@ -964,7 +964,9 @@ describe("trash and the parent trace (YT-14)", () => {
     expect(toast).toBeInTheDocument();
     const body = JSON.parse(String(calls.filter((call) => call.path === "/api/v1/tickets/trash").at(-1)?.init?.body));
     expect(body).toEqual({ keys: ["AOS-7"], children: "keep" });
-    await userEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await userEvent.click(
+      within(toast.closest<HTMLElement>('[role="status"]')!).getByRole("button", { name: "Отменить" }),
+    );
     expect(await screen.findByText("Восстановлено: AOS-7")).toBeInTheDocument();
     expect(calls.find((call) => call.path === "/api/v1/trash/restore")?.init?.body).toBe('{"batchId":"b1"}');
   });
