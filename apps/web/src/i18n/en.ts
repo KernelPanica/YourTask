@@ -531,6 +531,7 @@ export const en: Record<MessageKey, string> = {
   "history.field.created": "Created",
   "history.field.template": "Template",
   "history.field.title": "Title",
+  "history.field.automation": "Automation",
   "history.field.description": "Description",
   "history.field.checklist": "Checklist",
   "history.field.status": "Status",

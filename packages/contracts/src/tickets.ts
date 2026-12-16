@@ -205,6 +205,7 @@ export interface ParentSuggestion {
 }
 
 export interface ParentSuggestionsResponse {
+  similar?: { key: string; title: string }[];
   items: ParentSuggestion[];
 }
 

@@ -10,6 +10,7 @@ import { Notice, useErrorText } from "../directory/shared";
 import { ValueEditor } from "../setup/fieldValues";
 import { useTrashFlow } from "../trash/Trash";
 
+import { BulkCommand } from "./BulkCommand";
 import { usePendingRequest } from "./pendingRequest";
 
 export function useBulkSelection(keys: string[]) {
@@ -34,7 +35,8 @@ export function useBulkSelection(keys: string[]) {
 
 /** Shared atomic edits for board/tree selections. Full tickets supply exact action permissions. */
 export function BulkActions({ keys, onClear, parent = false }: { keys: string[]; onClear(): void; parent?: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const [report, setReport] = useState("");
   const errorText = useErrorText();
   const client = useQueryClient();
   const fields = useFields();
@@ -113,7 +115,13 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
       </ul>
     </div>
   ) : null;
-  if (!keys.length) return cloneReport;
+  if (!keys.length)
+    return (
+      <>
+        {cloneReport}
+        {report && <Notice message={report} onDismiss={() => setReport("")} />}
+      </>
+    );
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (valid) mutation.mutate(false);
@@ -137,6 +145,7 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
             mutation.reset();
           }}
         >
+          <option value="command">{locale === "ru" ? "Команда" : "Command"}</option>
           <option value="status">{t("bulk.status")}</option>
           <option value="priority">{t("bulk.priority")}</option>
           <option value="assignee">{t("bulk.assignee")}</option>
@@ -144,94 +153,100 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
           <option value="clone">{t("clone.title")}</option>
           {parent ? <option value="parent">{t("bulk.parent")}</option> : null}
         </Select>
-        {action === "clone" ? (
+        {action !== "command" && (
           <>
-            <label className="bulk-bar__all">
-              <input
-                type="checkbox"
-                checked={children}
-                disabled={mutation.isPending}
-                onChange={(event) => setChildren(event.target.checked)}
-              />
-              {t("clone.children")}
-            </label>
-            <label className="bulk-bar__all">
-              <input
-                type="checkbox"
-                checked={links}
-                disabled={mutation.isPending}
-                onChange={(event) => setLinks(event.target.checked)}
-              />
-              {t("clone.links")}
-            </label>
-          </>
-        ) : action === "parent" ? (
-          <Input
-            label={t("bulk.parent")}
-            hint={t("bulk.parentHint")}
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            maxLength={40}
-          />
-        ) : action === "field" ? (
-          <>
-            <Select
-              label={t("ticket.fields")}
-              value={fieldId}
-              onChange={(event) => {
-                setFieldId(event.target.value);
-                setFieldValue(null);
-              }}
-              required
-            >
-              <option value="">—</option>
-              {availableFields.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </Select>
-            {field ? <ValueEditor field={field} value={fieldValue} onChange={setFieldValue} /> : null}
-          </>
-        ) : (
-          <Select
-            label={t(action === "status" ? "bulk.status" : action === "priority" ? "bulk.priority" : "bulk.assignee")}
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            required
-          >
-            <option value="">—</option>
-            {action === "status" ? (
-              (vocabulary.data?.values.status ?? []).map((item) => (
-                <option key={item.name} value={item.name}>
-                  {item.label}
-                </option>
-              ))
-            ) : action === "priority" ? (
-              ["highest", "high", "normal", "low", "lowest"].map((item) => (
-                <option key={item} value={item}>
-                  {t(`ticket.priority.${item}` as MessageKey)}
-                </option>
-              ))
-            ) : (
+            {action === "clone" ? (
               <>
-                <option value="none">{t("board.noAssignee")}</option>
-                {(people.data?.items ?? []).map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {person.name}
-                  </option>
-                ))}
+                <label className="bulk-bar__all">
+                  <input
+                    type="checkbox"
+                    checked={children}
+                    disabled={mutation.isPending}
+                    onChange={(event) => setChildren(event.target.checked)}
+                  />
+                  {t("clone.children")}
+                </label>
+                <label className="bulk-bar__all">
+                  <input
+                    type="checkbox"
+                    checked={links}
+                    disabled={mutation.isPending}
+                    onChange={(event) => setLinks(event.target.checked)}
+                  />
+                  {t("clone.links")}
+                </label>
               </>
+            ) : action === "parent" ? (
+              <Input
+                label={t("bulk.parent")}
+                hint={t("bulk.parentHint")}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                maxLength={40}
+              />
+            ) : action === "field" ? (
+              <>
+                <Select
+                  label={t("ticket.fields")}
+                  value={fieldId}
+                  onChange={(event) => {
+                    setFieldId(event.target.value);
+                    setFieldValue(null);
+                  }}
+                  required
+                >
+                  <option value="">—</option>
+                  {availableFields.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </Select>
+                {field ? <ValueEditor field={field} value={fieldValue} onChange={setFieldValue} /> : null}
+              </>
+            ) : (
+              <Select
+                label={t(
+                  action === "status" ? "bulk.status" : action === "priority" ? "bulk.priority" : "bulk.assignee",
+                )}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                required
+              >
+                <option value="">—</option>
+                {action === "status" ? (
+                  (vocabulary.data?.values.status ?? []).map((item) => (
+                    <option key={item.name} value={item.name}>
+                      {item.label}
+                    </option>
+                  ))
+                ) : action === "priority" ? (
+                  ["highest", "high", "normal", "low", "lowest"].map((item) => (
+                    <option key={item} value={item}>
+                      {t(`ticket.priority.${item}` as MessageKey)}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="none">{t("board.noAssignee")}</option>
+                    {(people.data?.items ?? []).map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.name}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </Select>
             )}
-          </Select>
+            <Button
+              type="submit"
+              disabled={!valid || (action === "clone" && !cloneRetry.ready)}
+              loading={mutation.isPending}
+            >
+              {t(action === "clone" ? "bulk.clone" : "bulk.apply", { count: keys.length })}
+            </Button>
+          </>
         )}
-        <Button
-          type="submit"
-          disabled={!valid || (action === "clone" && !cloneRetry.ready)}
-          loading={mutation.isPending}
-        >
-          {t(action === "clone" ? "bulk.clone" : "bulk.apply", { count: keys.length })}
-        </Button>
         {can("trash") ? (
           <Button variant="danger" loading={trash.busy} onClick={() => trash.start(keys, onClear)}>
             {t("trash.toTrash")}
@@ -241,6 +256,22 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
           {t("tree.clear")}
         </Button>
       </form>
+      {action === "command" && (
+        <BulkCommand
+          key={JSON.stringify([...keys].sort())}
+          keys={keys}
+          done={(updated) => {
+            setReport(
+              (locale === "ru" ? "Изменены карточки " : "Updated issues ") +
+                updated.join(", ") +
+                (locale === "ru"
+                  ? ". После изменения полей карточки могут перестать подходить под текущий фильтр."
+                  : ". Updated fields may no longer match the current filter."),
+            );
+            onClear();
+          }}
+        />
+      )}
       <Notice
         error={
           tickets.error

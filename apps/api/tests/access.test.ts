@@ -379,3 +379,18 @@ describe("«View as» and «Show mode» (R-2.20)", () => {
     expect((await get(admin, `/api/v1/tickets/${secret.body.key}`)).status).toBe(200);
   });
 });
+
+test("only admins can trace matching permissions and a denied action", async () => {
+  const { person, toads, create } = await world();
+  const issue = await create(admin, "Permission provenance", { team: toads.id });
+  const path = "/api/v1/access/explain?key=" + issue.key + "&userId=" + person("anna").id + "&right=";
+  expect((await anna.request("GET", path + "edit")).statusCode).toBe(403);
+  const result = await admin.request("GET", path + "edit");
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.json()).toMatchObject({ allowed: true, level: "full" });
+  expect(result.json().grants.length).toBeGreaterThan(0);
+  expect((await admin.request("GET", path + "visibility")).json()).toMatchObject({
+    allowed: false,
+    reasons: ["noGrant"],
+  });
+});

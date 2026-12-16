@@ -7,6 +7,7 @@ import {
   type BoardStatusOption,
   type BoardView,
 } from "@yourtask/contracts";
+import { personalKey } from "../features/boards/board-personal";
 import { meFixture, mockApi, problem, renderApp } from "./utils";
 
 /** YT-16: доска — зоны, детализация, перенос с выбором статуса, причины отказа, просрочка (R-2.18, R-2.19, R-3.3). */
@@ -114,6 +115,7 @@ function api(view: ReturnType<typeof boardView>, extra: Parameters<typeof mockAp
     "GET /api/v1/notifications": () => ({ status: 200, body: { items: [], unread: 0 } }),
     "GET /api/v1/products": () => ({ status: 200, body: { products: [] } }),
     "GET /api/v1/boards": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/boards/b-frogs/sprints?include=none": () => ({ status: 200, body: { items: [], canManage: false } }),
     "GET /api/v1/boards/b-frogs": () => ({ status: 200, body: view }),
     "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: types } }),
     "GET /api/v1/fields": () => ({ status: 200, body: { items: [{ key: "due_date", name: "Срок" }] } }),
@@ -136,8 +138,23 @@ async function drag(key: string, columnLabel: string) {
 describe("board", () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
     delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
+  });
+  test("restores selected card fields and configured type color", async () => {
+    localStorage.setItem(
+      personalKey(meFixture("ru").user.id, "b-frogs"),
+      JSON.stringify({ cardFields: ["status"], cardColor: "type" }),
+    );
+    api(boardView([card("AOS-701", "Личный вид")]));
+    renderApp("/boards/b-frogs");
+    const item = await screen.findByRole("article", { name: "AOS-701 Личный вид" });
+    expect(within(item).getByText("Backlog")).toBeInTheDocument();
+    expect(within(item).queryByText("Анна Тестова")).not.toBeInTheDocument();
+    expect(within(item).queryByText("1.2")).not.toBeInTheDocument();
+    expect(item.style.borderInlineStart).toContain("4px solid");
+    await waitFor(() => expect(item.style.borderInlineStart).toMatch(/22.*163.*74|#16a34a/));
   });
   test.each([true, false])("absence date period is sent with explicit placement (mapped=%s)", async (mapped) => {
     Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
@@ -199,8 +216,16 @@ describe("board", () => {
     }
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.submit(submit.closest("form")!);
-    await waitFor(() => expect(calls.some(({ method }) => method === "POST")).toBe(true));
-    const body = JSON.parse(String(calls.find(({ method }) => method === "POST")!.init?.body));
+    await waitFor(() =>
+      expect(calls.some(({ method, path }) => method === "POST" && path === "/api/v1/boards/b-frogs/tickets")).toBe(
+        true,
+      ),
+    );
+    const body = JSON.parse(
+      String(
+        calls.find(({ method, path }) => method === "POST" && path === "/api/v1/boards/b-frogs/tickets")!.init?.body,
+      ),
+    );
     expect(body).toMatchObject({ typeId: "type-absence", startDate: "2027-01-03", endDate: "2027-01-05" });
     if (mapped) expect(body).toMatchObject({ zoneId: view.board.zones[0]!.id, statusId: "status-absence-planned" });
     else {

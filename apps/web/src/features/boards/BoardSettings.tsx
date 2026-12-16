@@ -1,3 +1,5 @@
+import { BoardCardSettings } from "./BoardCardSettings";
+import type { BoardPersonal } from "./board-personal";
 import { FilterTemplates } from "../search/FilterTemplates";
 import { useQueries } from "@tanstack/react-query";
 import type { StatusScheme } from "@yourtask/contracts";
@@ -33,8 +35,12 @@ export function BoardSettings({
   data,
   onClose,
   registerCloseGuard,
+  personal,
+  onPersonalChange,
 }: {
   data: LoadedBoard;
+  personal?: BoardPersonal;
+  onPersonalChange?(patch: Partial<BoardPersonal>): void;
   onClose(): void;
   registerCloseGuard?(handler: (() => void) | null): void;
 }) {
@@ -276,6 +282,15 @@ export function BoardSettings({
         value={section}
         onChange={setSection}
         items={[
+          ...(personal && onPersonalChange
+            ? [
+                {
+                  id: "cards",
+                  label: locale === "ru" ? "Карточки" : "Cards",
+                  content: <BoardCardSettings value={personal} onChange={onPersonalChange} />,
+                },
+              ]
+            : []),
           {
             id: "general",
             label: locale === "en" ? "General" : "Основное",

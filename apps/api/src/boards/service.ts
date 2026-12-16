@@ -654,12 +654,33 @@ export function boardService(db: Database, keyPrefix: string) {
     },
 
     /** refine — уточнение фильтра из адреса (?q=): та же проверка запроса, права — как у доски. */
-    view(viewer: UserRow, id: string, refine?: string): BoardView & { overflow: number } {
+    view(viewer: UserRow, id: string, refine?: string, sprintId?: string): BoardView & { overflow: number } {
       const started = performance.now();
       const row = load(viewer, id);
       const ctx = access.context(viewer);
       const extra = refine?.trim() ? tql.parse(refine).where : null;
       const result = cards(viewer, row, ctx, extra);
+      if (sprintId) {
+        const sprint = db
+          .prepare(
+            sprintId === "active"
+              ? "SELECT id, state FROM board_sprints WHERE board_id = ? AND state = 'active'"
+              : "SELECT id, state FROM board_sprints WHERE board_id = ? AND id = ?",
+          )
+          .get(...(sprintId === "active" ? [id] : [id, sprintId])) as { id: string; state: string } | undefined;
+        if (!sprint && sprintId !== "active") throw new AppError(404, "not_found", "Sprint not found");
+        const members = sprint
+          ? (db
+              .prepare(
+                sprint.state === "closed"
+                  ? "SELECT ticket_id AS id FROM sprint_closing_tickets WHERE sprint_id = ?"
+                  : "SELECT ticket_id AS id FROM sprint_tickets WHERE sprint_id = ?",
+              )
+              .all(sprint.id) as { id: string }[])
+          : [];
+        const ids = new Set(members.map((t) => t.id));
+        result.cards = result.cards.filter((card) => ids.has(card.id));
+      }
       return {
         board: toBoard(viewer, row),
         // Personal boards can span spaces and do not show member workload.

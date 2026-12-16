@@ -326,3 +326,37 @@ describe("ticket operations", () => {
     expect(sessionStorage.length).toBe(2);
   });
 });
+
+test("command preview requires confirmation and only sends eligible versions", async () => {
+  const apply = vi.fn(() => ({ status: 200, body: { items: [] } }));
+  routes({
+    "POST /api/v1/tickets/bulk/preview": () => ({
+      status: 200,
+      body: {
+        items: [
+          {
+            key: "AOS-1",
+            version: 3,
+            before: { priority: "low", assignees: [] },
+            after: { priority: "high", assignees: ["Anna"] },
+          },
+          { key: "AOS-2", error: "forbidden" },
+        ],
+      },
+    }),
+    "POST /api/v1/tickets/bulk": apply,
+  });
+  const clear = vi.fn();
+  mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={clear} />);
+  fireEvent.change(screen.getByLabelText("Action"), { target: { value: "command" } });
+  fireEvent.change(screen.getByLabelText("Command"), { target: { value: "priority high assignee me" } });
+  const preview = screen.getByRole("button", { name: "Preview" });
+  await waitFor(() => expect(preview).toBeEnabled());
+  fireEvent.click(preview);
+  const confirm = await screen.findByRole("button", { name: "Apply to eligible (1/2)" });
+  expect(apply).not.toHaveBeenCalled();
+  expect(screen.getByText(/Anna/)).toBeInTheDocument();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(clear).toHaveBeenCalledOnce());
+  expect(apply).toHaveBeenCalledOnce();
+});

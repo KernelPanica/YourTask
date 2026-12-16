@@ -5627,3 +5627,5 @@ button.board-chip--filter:not(.is-on) {
   .space-workspace__toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
   .space-workspace--board .space-workspace__tabs { flex-wrap: wrap; }
 }
+.bulk-command { min-width: 0; overflow-wrap: anywhere; }
+.bulk-command .table-scroll { max-height: 40vh; overflow: auto; }

@@ -53,6 +53,8 @@ import { notificationRoutes } from "./notifications/routes.js";
 import { createEmailWorker, type EmailTransport } from "./notifications/email.js";
 import { createSendmailTransport } from "./notifications/email-transport.js";
 import { notifier, TestChannel, type NotifyEvent } from "./notifications/service.js";
+import { sprintRoutes } from "./sprints.js";
+import { automationRoutes } from "./automations/routes.js";
 import { boardRoutes } from "./boards/routes.js";
 import { boardTemplateRoutes } from "./boards/templates.js";
 import { processHintRoutes } from "./process-hints.js";
@@ -577,6 +579,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(fieldRoutes, { db });
   await app.register(typeRoutes, { db });
   await app.register(schemeRoutes, { db });
+  await app.register(sprintRoutes, { db, keyPrefix: config.ticketKeyPrefix });
+  await app.register(automationRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   await app.register(ticketRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   await app.register(sourceLinkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   await app.register(reworkRoutes, { db, keyPrefix: config.ticketKeyPrefix });

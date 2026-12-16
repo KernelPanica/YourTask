@@ -108,7 +108,10 @@ export const boardRoutes: FastifyPluginAsync<{
         querystring: {
           type: "object",
           additionalProperties: false,
-          properties: { q: { type: "string", maxLength: 4000 } },
+          properties: {
+            q: { type: "string", maxLength: 4000 },
+            sprintId: { type: "string", minLength: 1, maxLength: 64 },
+          },
         },
         response: { 200: loose, ...problemResponses },
       },
@@ -118,6 +121,7 @@ export const boardRoutes: FastifyPluginAsync<{
         requireAuth(request).user,
         (request.params as { id: string }).id,
         (request.query as { q?: string }).q,
+        (request.query as { sprintId?: string }).sprintId,
       ),
   );
 
@@ -238,7 +242,12 @@ export const boardRoutes: FastifyPluginAsync<{
             key: { type: "string", maxLength: 64 },
             version: { type: "integer" },
             zoneId: { type: "string", maxLength: 64 },
-            wipOverride: {type:"object",additionalProperties:false,required:["reason"],properties:{reason:{type:"string",minLength:1,maxLength:2000,pattern:"\\S"}}},
+            wipOverride: {
+              type: "object",
+              additionalProperties: false,
+              required: ["reason"],
+              properties: { reason: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" } },
+            },
             statusId: { type: "string", maxLength: 64 },
             outcome: { type: "string", maxLength: 64 },
             order: { type: "array", maxItems: 1000, items: { type: "string", maxLength: 64 } },

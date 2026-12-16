@@ -1,3 +1,4 @@
+import { SpaceAutomations } from "./SpaceAutomations";
 import { DownloadSimple, Kanban, ListBullets, TreeStructure } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -53,6 +54,7 @@ export function SpacePage() {
               {isSuperadmin || space.data.rights.includes("configure") ? (
                 <SpaceSchemes spaceId={space.data.id} />
               ) : null}
+              {isSuperadmin || space.data.rights.includes("configure") ? <SpaceAutomations spaceId={space.data.id} /> : null}
               <SpaceTemplatePanel spaceId={space.data.id} canManageTemplate={isSuperadmin} />
             </section>
           ) : null}

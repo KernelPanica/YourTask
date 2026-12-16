@@ -531,6 +531,7 @@ export const ru = {
   "history.field.created": "Создан",
   "history.field.template": "Шаблон",
   "history.field.title": "Название",
+  "history.field.automation": "Автоматизация",
   "history.field.description": "Описание",
   "history.field.checklist": "Чеклист",
   "history.field.status": "Статус",

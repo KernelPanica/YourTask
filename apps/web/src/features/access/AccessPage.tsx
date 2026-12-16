@@ -1,3 +1,5 @@
+import { useMutation } from "@tanstack/react-query";
+import { api } from "../../api/client";
 import { Drawer } from "@yourworkspace/ui";
 import { Copy, Eye, Trash } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -35,7 +37,7 @@ import "./access.css";
 
 /** Права (R-2.20, R-5.2; YT-08): профили, выдачи «кто × где × профиль», журнал безопасности. */
 export function AccessPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (!useIsSuperadmin()) {
     return (
       <section className="page">
@@ -53,6 +55,7 @@ export function AccessPage() {
         tabs={[
           { id: "profiles", label: t("access.profiles"), content: <Profiles /> },
           { id: "grants", label: t("access.grants"), content: <Grants /> },
+          { id: "explain", label: locale === "ru" ? "Проверка прав" : "Check access", content: <ExplainPermission /> },
           { id: "log", label: t("access.log"), content: <SecurityLog /> },
         ]}
       />
@@ -631,5 +634,111 @@ function SecurityLog() {
         </li>
       ))}
     </ol>
+  );
+}
+
+function ExplainPermission() {
+  const { t, locale } = useI18n();
+  const ru = locale === "ru";
+  const people = usePeople();
+  const text = useGrantText();
+  const [userId, user] = useState("");
+  const [key, ticket] = useState("");
+  const [right, select] = useState("edit");
+  const errorText = useErrorText();
+  const reasons: Record<string, string> = ru
+    ? {
+        superadmin: "Глобальная роль суперадминистратора",
+        coordinator: "Координатор карточки или её родителя",
+        visibility: "Видимость ограничена на карточке или у родителя",
+        noView: "Нет права просмотра карточки",
+        absence: "Действуют особые права управления отсутствиями",
+        noGrant: "Нет подходящего назначения для этого действия",
+      }
+    : {
+        superadmin: "Global superadmin role",
+        coordinator: "Coordinator of this issue or its parent",
+        visibility: "Visibility restricted here or on an ancestor",
+        noView: "No view permission",
+        absence: "Absence management rules apply",
+        noGrant: "No matching grant for this action",
+      };
+  const query = new URLSearchParams({ userId, key: key.trim().toUpperCase(), right }).toString();
+  const check = useMutation({
+    mutationFn: (params: string) =>
+      api<{ allowed: boolean; level: string; grants: AccessGrant[]; reasons: string[] }>(
+        "/api/v1/access/explain?" + params,
+      ),
+  });
+  const result = check.variables === query ? check.data : undefined;
+  return (
+    <form
+      className="form-stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (userId && key.trim()) check.mutate(query);
+      }}
+    >
+      <Select required label={ru ? "Сотрудник" : "Person"} value={userId} onChange={(e) => user(e.target.value)}>
+        <option value="">—</option>
+        {people.data?.items.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </Select>
+      <Input
+        required
+        label={ru ? "Номер карточки" : "Issue key"}
+        placeholder="AOS-17"
+        maxLength={40}
+        value={key}
+        onChange={(e) => ticket(e.target.value)}
+      />
+      <Select label={ru ? "Действие" : "Action"} value={right} onChange={(e) => select(e.target.value)}>
+        {RIGHTS.map((r) => (
+          <option key={r} value={r}>
+            {t(`access.right.${r}` as MessageKey)}
+          </option>
+        ))}
+      </Select>
+      <div>
+        <Button type="submit" disabled={!userId || !key.trim()} loading={check.isPending}>
+          {ru ? "Проверить право" : "Check permission"}
+        </Button>
+      </div>
+      <Notice
+        error={
+          people.error
+            ? errorText(people.error)
+            : check.error && check.variables === query
+              ? errorText(check.error)
+              : null
+        }
+        onDismiss={() => check.reset()}
+      />
+      {result && (
+        <div role="status">
+          <strong>{result.allowed ? (ru ? "Разрешено" : "Allowed") : ru ? "Запрещено" : "Denied"}</strong>
+          {result.level === "title" && <p>{ru ? "Видно только название" : "Title only"}</p>}
+          {result.reasons.map((reason) => (
+            <p key={reason}>{reasons[reason]}</p>
+          ))}
+          {result.grants.length > 0 && (
+            <>
+              <p>{ru ? "Подходящие назначения" : "Matching grants"}</p>
+              <ul>
+                {result.grants.map((g) => (
+                  <li key={g.id}>
+                    {text.subject(g)} → <Link to={"/access/profiles/" + g.profileId}>{g.profileName}</Link> ·{" "}
+                    {text.place(g)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </form>
   );
 }

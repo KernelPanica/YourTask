@@ -1,3 +1,8 @@
+import { BoardCardSettings } from "./BoardCardSettings";
+import { BoardBacklog } from "./BoardBacklog";
+import { cardAccent, useBoardPersonal, type BoardPersonal } from "./board-personal";
+import { SprintPanel } from "./SprintPanel";
+import "./board-personal.css";
 import { FilterTemplates } from "../search/FilterTemplates";
 import { CreateTicketDescription, DESCRIPTION_LIMIT } from "../tickets/CreateTicketDescription";
 import { Disclosure, CreateRecordForm, OptionPicker, useRecordSubmission } from "@yourworkspace/ui";
@@ -151,8 +156,11 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   const errorText = useErrorText();
   const types = useTicketTypes();
   const fields = useFields();
-  const readOnly = useMe().data?.lens?.kind === "person";
+  const me = useMe().data;
+  const readOnly = me?.lens?.kind === "person";
   const { board, cards, schemes } = data;
+  const [personal, setPersonal] = useBoardPersonal(me?.user.id ?? "anonymous", board.id);
+  const [sprintIds, setSprintIds] = useState<string[] | null>(null);
   const personalRework = useMyRework(board.kind === "mine");
   const spaces = useSpaces();
   const ownerSpaceId = board.owner.kind === "space" ? board.owner.spaceId : null;
@@ -271,6 +279,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     return cards
       .filter(
         (card) =>
+          (sprintIds === null || sprintIds.includes(card.id)) &&
           board.chips.every((dim) =>
             dim === "type"
               ? !hidden("type", [card.typeId])
@@ -278,10 +287,11 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                   dim,
                   valuesOf(card, dim).map((v) => v.id),
                 ),
-          ) && onSets.every((set) => set.has(card.id)),
+          ) &&
+          onSets.every((set) => set.has(card.id)),
       )
       .sort(compareCards(board.sort));
-  }, [cards, prefs.chipsOff, tqlOn.join(","), board.sort, board.chips, data.chipHits]);
+  }, [cards, prefs.chipsOff, tqlOn.join(","), board.sort, board.chips, data.chipHits, sprintIds]);
   const filteredIds = useMemo(() => new Set(filtered.map((card) => card.id)), [filtered]);
   const shown = useMemo(
     () =>
@@ -844,7 +854,28 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         ) : (
           displayControls
         )}
+        {!readOnly && !board.canEdit && <Disclosure label={locale==="ru"?"Поля и цвет карточек":"Card fields and color"} className="board-controls-fold"><BoardCardSettings value={personal} onChange={setPersonal}/></Disclosure>}
       </BoardViewTools>
+      <div className="board-planning">
+      <SprintPanel boardId={board.id} onFilterChange={setSprintIds} />
+      <BoardBacklog
+        personal={personal}
+        boardQuery={[board.query, params.get("q")].filter(Boolean).join(" AND ")}
+        onChange={setPersonal}
+        cards={cards}
+        {...(ownerSpaceId ? { spaceId: ownerSpaceId } : {})}
+        readOnly={Boolean(readOnly)}
+        onDrag={(card) => {
+          setNotice(null);
+          setDrag(card);
+        }}
+        onDragEnd={() => {
+          setDrag(null);
+          setOver(null);
+        }}
+        onMove={openMoveMenu}
+      />
+      </div>
       <BulkActions keys={selectedKeys} parent onClear={() => setSelected(new Set())} />
       {!readOnly && board.canEdit && panel === "settings" ? (
         <BoardDrawer
@@ -857,6 +888,8 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
               settingsClose.current = handler;
             }}
             data={data}
+            personal={personal}
+            onPersonalChange={setPersonal}
             onClose={() => setPanel(null)}
           />
         </BoardDrawer>
@@ -1083,6 +1116,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                                     })
                                 : undefined
                             }
+                            personal={personal}
                             density={prefs.density}
                             dragging={drag?.id === card.id}
                             dropBefore={over?.column === column.id && over.before === card.key && drag?.id !== card.id}
@@ -1244,6 +1278,7 @@ function BoardWorkload({ wip }: { wip: BoardWip }) {
 
 function CardView({
   card,
+  personal,
   selected,
   onSelect,
   density,
@@ -1263,6 +1298,7 @@ function CardView({
   reworkBugs,
 }: {
   card: BoardCard;
+  personal: BoardPersonal;
   selected: boolean;
   onSelect: (() => void) | undefined;
   density: CardDensity;
@@ -1288,11 +1324,27 @@ function CardView({
         month: "short",
       })
     : null;
+  const show = (field: NonNullable<BoardPersonal["cardFields"]>[number]) =>
+    personal.cardFields === null || personal.cardFields.includes(field);
+  const customFields = personal.cardFields !== null;
+  const accentValue =
+    personal.cardColor === "type"
+      ? card.typeId
+      : personal.cardColor === "status"
+        ? card.statusName
+        : personal.cardColor === "priority"
+          ? card.priority
+          : card.team?.id;
+  const accent =
+    personal.cardColor === "type"
+      ? (typeMark?.color ?? cardAccent("type", accentValue))
+      : cardAccent(personal.cardColor, accentValue);
   const people = card.assignees.map((person) => person.name).join(", ");
   return (
     <article
       aria-label={`${card.key} ${card.title}`}
-      className={`board-card board-card--${density} ${repeat ? "board-card--repeat" : ""} ${dragging ? "is-dragging" : ""} ${dropBefore ? "board-card--drop-before" : ""} ${card.overdue ? "board-card--overdue" : ""}`}
+      style={accent ? { borderInlineStart: `4px solid ${accent}` } : undefined}
+      className={`board-card ${customFields ? "board-card--custom-fields" : ""} board-card--${density} ${repeat ? "board-card--repeat" : ""} ${dragging ? "is-dragging" : ""} ${dropBefore ? "board-card--drop-before" : ""} ${card.overdue ? "board-card--overdue" : ""}`}
       draggable={card.canMove}
       onDragEnd={onDragEnd}
       onDragOver={onDragOverCard}
@@ -1314,7 +1366,9 @@ function CardView({
         <Link className="board-card__key" to={`/tickets/${card.key}`}>
           {card.key}
         </Link>
-        {card.numbers.length ? <span className="board-card__number">{card.numbers.join(" · ")}</span> : null}
+        {show("numbers") && card.numbers.length ? (
+          <span className="board-card__number">{card.numbers.join(" · ")}</span>
+        ) : null}
         {card.canMove ? (
           <button
             aria-label={t("board.moveCard", { key: card.key })}
@@ -1378,54 +1432,68 @@ function CardView({
         </div>
       ) : null}
       <div className="board-card__tags">
-        <span className="board-tag">
-          {typeMark ? (
-            <TypeMark color={typeMark.color} icon={typeMark.icon} iconColor={typeMark.iconColor ?? null} size={12} />
-          ) : null}
-          {typeName}
-        </span>
-        {card.streams.map((stream) => (
-          <span className="board-tag board-tag--stream" key={stream.id}>
-            {stream.name}
+        {show("type") && (
+          <span className="board-tag">
+            {typeMark ? (
+              <TypeMark color={typeMark.color} icon={typeMark.icon} iconColor={typeMark.iconColor ?? null} size={12} />
+            ) : null}
+            {typeName}
           </span>
-        ))}
-        {density === "detailed" && card.team ? <span className="board-tag">{card.team.name}</span> : null}
-        {density === "detailed"
+        )}
+        {show("streams") &&
+          card.streams.map((stream) => (
+            <span className="board-tag board-tag--stream" key={stream.id}>
+              {stream.name}
+            </span>
+          ))}
+        {show("team") && (customFields || density === "detailed") && card.team ? (
+          <span className="board-tag">{card.team.name}</span>
+        ) : null}
+        {show("tags") && (customFields || density === "detailed")
           ? card.tags.map((tag) => (
               <span className="board-tag board-tag--muted" key={tag}>
                 {tag}
               </span>
             ))
           : null}
-        {density !== "compact" && card.parents.length > 1 ? (
+        {show("parents") && customFields ? (
+          card.parents.map((parent) => (
+            <span className="board-tag board-tag--muted" key={parent.id}>
+              {parent.key ? `${parent.key} · ${parent.title ?? ""}` : t("board.chips.none")}
+            </span>
+          ))
+        ) : show("parents") && density !== "compact" && card.parents.length > 1 ? (
           <span className="board-tag board-tag--muted">{t("board.parents", { count: card.parents.length })}</span>
         ) : null}
       </div>
       <div className="board-card__meta">
-        {density === "compact" ? (
+        {!customFields && density === "compact" ? (
           <>
-            <span className="board-tag">
-              {typeMark ? (
-                <TypeMark
-                  color={typeMark.color}
-                  icon={typeMark.icon}
-                  iconColor={typeMark.iconColor ?? null}
-                  size={12}
-                />
-              ) : null}
-              {typeName}
-            </span>
-            {card.streams.map((stream) => (
-              <span key={stream.id}>{stream.name}</span>
-            ))}
+            {show("type") && (
+              <span className="board-tag">
+                {typeMark ? (
+                  <TypeMark
+                    color={typeMark.color}
+                    icon={typeMark.icon}
+                    iconColor={typeMark.iconColor ?? null}
+                    size={12}
+                  />
+                ) : null}
+                {typeName}
+              </span>
+            )}
+            {show("streams") && card.streams.map((stream) => <span key={stream.id}>{stream.name}</span>)}
           </>
         ) : null}
-        <span className={showStatus || density !== "compact" ? "" : "vh"}>
-          {card.statusName}
-          {card.outcome ? ` · ${outcomeLabel(card.outcome)}` : ""}
-        </span>
-        {people ? <span>{people}</span> : <span className="board-card__muted">{t("board.noAssignee")}</span>}
-        {due ? (
+        {show("status") && (
+          <span className={customFields || showStatus || density !== "compact" ? "" : "vh"}>
+            {card.statusName}
+            {card.outcome ? ` · ${outcomeLabel(card.outcome)}` : ""}
+          </span>
+        )}
+        {show("assignees") &&
+          (people ? <span>{people}</span> : <span className="board-card__muted">{t("board.noAssignee")}</span>)}
+        {show("due") && due ? (
           <span className="board-card__due">
             <CalendarBlank aria-hidden="true" size={14} />
             {due}
@@ -1444,11 +1512,11 @@ function CardView({
           </Badge>
         ) : null}
         {card.blocked ? <Badge variant="warning">{t("board.blockedFlag")}</Badge> : null}
-        {density === "detailed" && card.priority !== "normal" ? (
+        {show("priority") && (customFields || (density === "detailed" && card.priority !== "normal")) ? (
           <span>{t(`ticket.priority.${card.priority}` as MessageKey)}</span>
         ) : null}
       </div>
-      {density === "detailed" && card.progress && card.progress.total > 0 ? (
+      {show("progress") && (customFields || density === "detailed") && card.progress && card.progress.total > 0 ? (
         <div
           aria-label={t("board.progress", { done: card.progress.done, total: card.progress.total })}
           className="board-card__progress"

@@ -23,7 +23,11 @@ const normalize = (value: string) => value.toLocaleLowerCase("ru").replace(/ё/g
 
 export function parentSuggestionService(db: Database, tickets: TicketService) {
   return {
-    suggest(viewer: UserRow, input: ParentSuggestionInput): ParentSuggestion[] {
+    suggest(
+      viewer: UserRow,
+      input: ParentSuggestionInput,
+      matches?: { key: string; title: string }[],
+    ): ParentSuggestion[] {
       const started = performance.now();
       const expired = () => performance.now() - started >= PARENT_SUGGESTIONS_DEADLINE_MS;
       const ctx = tickets.access.context(viewer);
@@ -65,6 +69,23 @@ export function parentSuggestionService(db: Database, tickets: TicketService) {
         const masked = tickets.access.maskedFields(acc.profiles);
         const text = normalize(`${row.title} ${masked.has("description") ? "" : row.description}`);
         if (!terms.some((term) => text.includes(term))) direct.delete(id);
+      }
+      // Reuse the bounded candidate set and the same ACL pass. Only title overlap counts.
+      let similarTitles: { key: string; title: string }[] = [];
+      if (matches) {
+        const words = (s: string) => new Set(normalize(s).match(/[\p{L}\p{N}]{3,32}/gu) ?? []);
+        const wanted = words(input.title);
+        const ranked = [...direct]
+          .map((id) => {
+            const { key, title } = rows.get(id)!;
+            const tokens = words(title);
+            const overlap = [...wanted].filter((word) => tokens.has(word)).length;
+            const score = overlap ? (2 * overlap) / (wanted.size + tokens.size) : 0;
+            return { key, title, score };
+          })
+          .filter((item) => item.score >= 0.5)
+          .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+        similarTitles = ranked.slice(0, 5).map(({ key, title }) => ({ key, title }));
       }
       const similar = [...direct];
       const viaChildren = new Set<string>();
@@ -126,6 +147,7 @@ export function parentSuggestionService(db: Database, tickets: TicketService) {
           results.push({ item: { key: row.key, title: row.title, reasons }, score, number: row.number });
       }
       if (expired()) return [];
+      matches?.push(...similarTitles);
       return results
         .sort((a, b) => b.score - a.score || a.number - b.number)
         .slice(0, 3)

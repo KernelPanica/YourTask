@@ -14,7 +14,12 @@ import "./parent-suggestions.css";
 export function useParentSuggestions(input: ParentSuggestionInput, enabled = true) {
   const identity = JSON.stringify([input, enabled]);
   const context = JSON.stringify([input.spaceId, input.typeId, input.templateId]);
-  const [result, setResult] = useState<{ identity: string; items: ParentSuggestion[]; loading: boolean }>();
+  const [result, setResult] = useState<{
+    identity: string;
+    items: ParentSuggestion[];
+    similar?: NonNullable<ParentSuggestionsResponse["similar"]>;
+    loading: boolean;
+  }>();
   const [selection, setSelection] = useState<{ context: string; item: ParentSuggestion }>();
   const selected = selection?.context === context ? selection.item : undefined;
   useEffect(() => {
@@ -41,7 +46,12 @@ export function useParentSuggestions(input: ParentSuggestionInput, enabled = tru
         .then((response) => {
           if (!active) return;
           const items = Date.now() - started < PARENT_SUGGESTIONS_DEADLINE_MS ? response.items.slice(0, 3) : [];
-          setResult({ identity, items, loading: false });
+          setResult({
+            identity,
+            items,
+            similar: Date.now() - started < PARENT_SUGGESTIONS_DEADLINE_MS ? (response.similar ?? []) : [],
+            loading: false,
+          });
         })
         .catch(() => {
           if (active) setResult({ identity, items: [], loading: false });
@@ -60,6 +70,7 @@ export function useParentSuggestions(input: ParentSuggestionInput, enabled = tru
   }, [identity, selected]);
   const current = enabled && result?.identity === identity ? result : undefined;
   return {
+    similar: current?.similar ?? [],
     items: selected ? [selected] : (current?.items ?? []),
     loading: !selected && (current?.loading ?? false),
     parentKey: selected?.key ?? "",
@@ -68,41 +79,60 @@ export function useParentSuggestions(input: ParentSuggestionInput, enabled = tru
 }
 
 export function ParentSuggestions({ suggestions }: { suggestions: ReturnType<typeof useParentSuggestions> }) {
-  const { t } = useI18n();
-  if (!suggestions.loading && !suggestions.items.length) return null;
+  const { t, locale } = useI18n();
+  const related = suggestions.similar.length ? (
+    <details open className="parent-suggestions">
+      <summary>
+        {locale === "ru" ? "Похожие карточки" : "Similar issues"} ({suggestions.similar.length})
+      </summary>
+      <ul>
+        {suggestions.similar.map((item) => (
+          <li key={item.key}>
+            <a href={"/tickets/" + encodeURIComponent(item.key)} target="_blank" rel="noopener noreferrer">
+              <strong>{item.key}</strong> {item.title} ↗
+            </a>
+          </li>
+        ))}
+      </ul>
+    </details>
+  ) : null;
+  if (!suggestions.loading && !suggestions.items.length) return related;
   return (
-    <section className="parent-suggestions" aria-label={t("parentSuggestions.title")}>
-      <p className="parent-suggestions__heading">{t("parentSuggestions.title")}</p>
-      <p className="ui-field__hint" role="status">
-        {t(suggestions.loading ? "parentSuggestions.loading" : "parentSuggestions.hint")}
-      </p>
-      {suggestions.items.length ? (
-        <ul>
-          {suggestions.items.map((item) => (
-            <li key={item.key}>
-              <button
-                type="button"
-                className="parent-suggestions__choice"
-                aria-pressed={suggestions.parentKey === item.key}
-                onClick={() => suggestions.select(item)}
-              >
-                <span>
-                  <strong>{item.key}</strong> {item.title}
-                  {suggestions.parentKey === item.key ? ` · ${t("parentSuggestions.selected")}` : ""}
-                </span>
-                <span className="ui-field__hint">
-                  {item.reasons.map((reason) => t(`parentSuggestions.${reason}`)).join(" · ")}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {suggestions.parentKey ? (
-        <Button type="button" variant="secondary" onClick={() => suggestions.select()}>
-          {t("parentSuggestions.clear")}
-        </Button>
-      ) : null}
-    </section>
+    <>
+      {related}
+      <section className="parent-suggestions" aria-label={t("parentSuggestions.title")}>
+        <p className="parent-suggestions__heading">{t("parentSuggestions.title")}</p>
+        <p className="ui-field__hint" role="status">
+          {t(suggestions.loading ? "parentSuggestions.loading" : "parentSuggestions.hint")}
+        </p>
+        {suggestions.items.length ? (
+          <ul>
+            {suggestions.items.map((item) => (
+              <li key={item.key}>
+                <button
+                  type="button"
+                  className="parent-suggestions__choice"
+                  aria-pressed={suggestions.parentKey === item.key}
+                  onClick={() => suggestions.select(item)}
+                >
+                  <span>
+                    <strong>{item.key}</strong> {item.title}
+                    {suggestions.parentKey === item.key ? ` · ${t("parentSuggestions.selected")}` : ""}
+                  </span>
+                  <span className="ui-field__hint">
+                    {item.reasons.map((reason) => t(`parentSuggestions.${reason}`)).join(" · ")}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {suggestions.parentKey ? (
+          <Button type="button" variant="secondary" onClick={() => suggestions.select()}>
+            {t("parentSuggestions.clear")}
+          </Button>
+        ) : null}
+      </section>
+    </>
   );
 }

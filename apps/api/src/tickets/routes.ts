@@ -15,7 +15,7 @@ import {
   type WrapInput,
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
-import { problemResponses } from "../errors.js";
+import { AppError, problemResponses } from "../errors.js";
 import { requireAuth } from "../auth/sessions.js";
 import { nameSchema, personRefSchema } from "../directory/common.js";
 import { hierarchyService } from "./hierarchy.js";
@@ -24,7 +24,12 @@ import { operationService, type CloneInput, type MergeInput, type BulkCloneInput
 import { tqlService } from "./tql.js";
 import { parentSuggestionService } from "./parent-suggestions.js";
 
-const wipOverride = { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" } } } as const;
+const wipOverride = {
+  type: "object",
+  additionalProperties: false,
+  required: ["reason"],
+  properties: { reason: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" } },
+} as const;
 const nullableString = { type: ["string", "null"] } as const;
 const date = { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" } as const;
 const fieldValue = {
@@ -206,6 +211,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
             type: "object",
             required: ["items"],
             properties: {
+              similar: {
+                type: "array",
+                maxItems: 5,
+                items: { type: "object", properties: { key: { type: "string" }, title: { type: "string" } } },
+              },
               items: {
                 type: "array",
                 maxItems: 3,
@@ -225,9 +235,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         },
       },
     },
-    async (request) => ({
-      items: suggestions.suggest(requireAuth(request).user, request.body as ParentSuggestionInput),
-    }),
+    async (request) => {
+      const similar: { key: string; title: string }[] = [];
+      const items = suggestions.suggest(requireAuth(request).user, request.body as ParentSuggestionInput, similar);
+      return similar.length ? { items, similar } : { items };
+    },
   );
   app.get(
     "/api/v1/absence/people",
@@ -525,9 +537,10 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           "Fails with transition_blocked (422) listing what the target status requires, or when a strict order forbids the move. " +
           "A done status needs an outcome; cancelling has its own action.",
         params: keyParams,
-        body: withVersion({ wipOverride, statusId: { type: "string", maxLength: 64 }, outcome: { type: "string", maxLength: 40 } }, [
-          "statusId",
-        ]),
+        body: withVersion(
+          { wipOverride, statusId: { type: "string", maxLength: 64 }, outcome: { type: "string", maxLength: 40 } },
+          ["statusId"],
+        ),
         response: one,
       },
     },
@@ -691,6 +704,82 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         keyOf(request),
         (request.params as { parentKey: string }).parentKey,
       ),
+  );
+
+  app.post<{ Body: BulkEditInput }>(
+    "/api/v1/tickets/bulk/preview",
+    {
+      schema: {
+        tags,
+        summary: "Preview commands independently, discarding changes and notifications",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["keys"],
+          properties: {
+            keys: {
+              type: "array",
+              minItems: 1,
+              maxItems: 50,
+              uniqueItems: true,
+              items: { type: "string", minLength: 1, maxLength: 40 },
+            },
+            priority: { type: "string", enum: PRIORITIES },
+            status: { type: "string", minLength: 1, maxLength: 120 },
+            assigneeIds: { type: "array", maxItems: 1, items: { type: "string", minLength: 1, maxLength: 64 } },
+          },
+        },
+        response: {
+          200: {
+            type: "object",
+            properties: { items: { type: "array", items: { type: "object", additionalProperties: true } } },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request) => {
+      const viewer = requireAuth(request).user;
+      const { keys, ...patch } = request.body;
+      if (!patch.priority && !patch.status && !patch.assigneeIds)
+        throw new AppError(400, "validation_failed", "Empty command");
+      const describe = (ticket: ReturnType<typeof tickets.get>) => ({
+        priority: ticket.priority,
+        assignees: ticket.people.assignees.map((p) => p.name),
+        status: (
+          db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(ticket.statusId) as
+            | { name: string }
+            | undefined
+        )?.name,
+      });
+      const rollback = new Error("preview rollback");
+      return {
+        items: keys.map((key) => {
+          let result: unknown;
+          try {
+            // Isolate notifications because the outer HTTP request succeeds even on rollback.
+            notifier(db).scope(() =>
+              db.transaction(() => {
+                const before = tickets.get(viewer, key);
+                const [after] = tickets.bulk(viewer, {
+                  ...patch,
+                  keys: [before.key],
+                  versions: { [before.key]: before.version },
+                });
+                if (!after) throw new Error("Missing preview");
+                result = { key: before.key, version: before.version, before: describe(before), after: describe(after) };
+                throw rollback;
+              })(),
+            );
+          } catch (error) {
+            if (error === rollback) return result;
+            if (error instanceof AppError && error.status < 500) return { key, error: error.code };
+            throw error;
+          }
+          throw new Error("Preview must roll back");
+        }),
+      };
+    },
   );
 
   app.post(

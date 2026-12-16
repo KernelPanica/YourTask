@@ -93,7 +93,10 @@ test("checks subordination, fully visible candidates and live mode-as restrictio
   app.db.prepare("UPDATE spaces SET enforce_subordination = 1 WHERE id = ?").run(spaceId);
   app.db.prepare("DELETE FROM ticket_type_parents WHERE type_id = 'type-task'").run();
   app.db.prepare("INSERT INTO ticket_type_parents(type_id,parent_type_id) VALUES('type-task','type-story')").run();
-  expect((await send(anna, path, input())).json()).toEqual({ items: [] });
+  expect((await send(anna, path, input())).json()).toEqual({
+    items: [],
+    similar: [{ key: parent.key, title: parent.title }],
+  });
   app.db.prepare("UPDATE spaces SET enforce_subordination = 0 WHERE id = ?").run(spaceId);
   const changed = await admin.request(
     "PUT",
@@ -167,7 +170,7 @@ test("returns no partial suggestions after the work deadline", async () => {
   await create("quantum inventory", { typeId: "type-epic" });
   const service = parentSuggestionService(app.db, ticketService(app.db, "AOS"));
   const viewer = app.db
-    .prepare("SELECT *, is_test AS isTest FROM users WHERE role = 'superadmin' AND is_test = 1 LIMIT 1")
+    .prepare("SELECT *, is_test AS \"isTest\" FROM users WHERE role = 'superadmin' AND is_test = 1 LIMIT 1")
     .get() as UserRow;
   expect(service.suggest(viewer, input())).toHaveLength(1);
   const timer = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(2001);
@@ -176,4 +179,57 @@ test("returns no partial suggestions after the work deadline", async () => {
   } finally {
     timer.mockRestore();
   }
+});
+
+test("similar titles are ranked, limited, and never leak restricted cards", async () => {
+  const hidden = await create("quantum inventory");
+  expect(
+    (
+      await admin.request(
+        "PUT",
+        "/api/v1/tickets/" + hidden.key + "/visibility",
+        { version: hidden.version, visibility: "hidden" },
+        await csrf(admin),
+      )
+    ).statusCode,
+  ).toBe(200);
+  const exact = await create("Quantum Inventory");
+  for (let i = 0; i < 6; i++) await create("quantum inventory extra" + i);
+  const response = await send(anna, path, input());
+  expect(response.statusCode, response.body).toBe(200);
+  const hits = response.json().similar;
+  expect(hits).toHaveLength(5);
+  expect(hits[0]).toEqual({ key: exact.key, title: exact.title });
+  expect(JSON.stringify(hits)).not.toContain('"' + hidden.key + '"');
+});
+
+test("bulk command rolls back preview, separates missing cards and rejects replay", async () => {
+  const cards = await Promise.all(Array.from({ length: 5 }, (_, i) => create("Bulk command " + i)));
+  const keys = cards.map((c) => c.key);
+  const id = (app.db.prepare("SELECT id FROM users WHERE yourspace_subject = ?").get("ys-test-anna") as { id: string })
+    .id;
+  const patch = { priority: "high", assigneeIds: [id] };
+  const count = () =>
+    ["ticket_history", "notifications", "automation_runs"].map((table) =>
+      app.db.prepare("SELECT count(*) AS n FROM " + table).get(),
+    );
+  const before = count();
+  const path = "/api/v1/tickets/bulk";
+  const preview = await send(admin, path + "/preview", { keys: [...keys, "AOS-99999"], ...patch });
+  expect(preview.statusCode, preview.body).toBe(200);
+  const items = preview.json().items;
+  expect(items[0]).toMatchObject({
+    key: keys[0],
+    before: { priority: "normal", assignees: [] },
+    after: { priority: "high" },
+  });
+  expect(items[5]).toMatchObject({ error: "not_found" });
+  expect(count()).toEqual(before);
+  const payload = { keys, versions: Object.fromEntries(cards.map((c) => [c.key, c.version])), ...patch };
+  const applied = await send(admin, path, payload);
+  expect(applied.statusCode, applied.body).toBe(200);
+  expect(applied.json().items).toHaveLength(5);
+  const after = count();
+  expect((await send(admin, path, payload)).statusCode).toBe(409);
+  expect(count()).toEqual(after);
 });

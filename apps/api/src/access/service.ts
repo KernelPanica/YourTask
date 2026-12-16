@@ -39,6 +39,7 @@ interface GrantRow {
 }
 
 interface AppliedGrant {
+  grantId: string;
   profileId: string;
   rights: ProfileRights;
   spaceId: string | null;
@@ -170,6 +171,7 @@ export function accessService(db: Database) {
       }
       if (!scope) continue;
       grants.push({
+        grantId: row.id,
         profileId: row.profile_id,
         rights: json<ProfileRights>(row.rights, {}),
         spaceId: row.space_id,
@@ -364,6 +366,37 @@ export function accessService(db: Database) {
     context,
     facts,
     evaluateMany,
+    explain(viewer: UserRow, id: string, right: Right) {
+      const ctx = context(viewer);
+      const effective = service.evaluate(viewer, id, ctx);
+      const ticket = facts([id]).get(id);
+      const allowed = effective.rights.has(right);
+      const result = { allowed, level: effective.level, grantIds: [] as string[], reasons: [] as string[] };
+      if (!ticket) return result;
+      if (ctx.superadmin) {
+        result.reasons.push("superadmin");
+        return result;
+      }
+      for (const grant of ctx.grants) {
+        if (placeMatches(grant, ticket) && rightAllows(grant.rights, right, grant.scope, ticket.scope))
+          result.grantIds.push(grant.grantId);
+      }
+      if (
+        !ticket.scope.team &&
+        ctx.coordinatorRights.has(right) &&
+        [...ctx.coordinated].some((key) => ticket.lineage.has(key))
+      )
+        result.reasons.push("coordinator");
+      if (effective.level !== "full")
+        result.reasons.push(grantRights(ctx, ticket).rights.has("view") ? "visibility" : "noView");
+      else if (
+        ticket.absentPerson !== undefined &&
+        (["assign", "edit", "dates", "status"].includes(right) || (!allowed && ["move", "trash"].includes(right)))
+      )
+        result.reasons.push("absence");
+      else if (!allowed) result.reasons.push("noGrant");
+      return result;
+    },
     /** Milestone changes require the PM profile in the source ticket's effective scope. */
     canManageMilestone(viewer: UserRow, ticketId: string, ctx = context(viewer)): boolean {
       if (ctx.superadmin) return true;

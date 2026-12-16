@@ -1,0 +1,81 @@
+import { test, expect } from "@playwright/test";
+test.use({ reducedMotion: "reduce" });
+test("board workflow tools and access diagnostics", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByRole("link", { name: "Войти через YourSpace" }).click();
+  await page.getByLabel("Логин / Login").fill("admin");
+  await page.getByLabel("Пароль / Password").fill("yourspace");
+  await page.getByRole("button", { name: "Войти / Sign in" }).click();
+  await page.getByLabel("Код / Code").fill("123456");
+  await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
+  await expect(page.locator(".app-shell")).toBeVisible();
+  const me = await (await page.request.get("/api/v1/me")).json();
+  const board = await (
+    await page.request.post("/api/v1/boards", {
+      headers: { "x-yourtask-csrf": me.csrfToken },
+      data: { name: "Релиз продукта", query: "", spaceId: null },
+    })
+  ).json();
+  await page.goto("/boards/" + board.id);
+  const headers = { "x-yourtask-csrf": me.csrfToken };
+  const spaces = await (await page.request.get("/api/v1/spaces")).json();
+  const spaceId = spaces.items.find((s: { slug: string }) => s.slug === "production").id;
+  const title = "Проверить сборку перед релизом";
+  const issue = await (
+    await page.request.post("/api/v1/tickets", { headers, data: { title, spaceId, typeId: "type-task" } })
+  ).json();
+  const filter = await page.request.post("/api/v1/filters", {
+    headers,
+    data: { name: "Перед релизом", query: "priority = normal", shared: false },
+  });
+  expect(filter.ok(), await filter.text()).toBeTruthy();
+  await page.goto("/boards/" + board.id);
+  const backlog = page.locator(".board-backlog");
+  await backlog.getByRole("button", { name: /Бэклог/ }).click();
+  await backlog.getByLabel("Сохранённый TQL бэклога").selectOption({ label: "Перед релизом" });
+  await expect(backlog.getByText(new RegExp(issue.key))).toBeVisible();
+  const sprint = page.locator(".board-sprints");
+  await sprint.getByText("Создать спринт").click();
+  await sprint.getByLabel("Название").fill("Декабрь");
+  await sprint.getByLabel("Цель").fill("Подготовить релиз");
+  await sprint.getByText("Сохранить").click();
+  await expect(sprint.locator("option").filter({ hasText: "Декабрь" })).toHaveCount(1);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 950 });
+    await page.screenshot({ path: "output/workflows/board-" + width + ".png" });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await page.getByRole("button", { name: "Настроить", exact: true }).first().click();
+  await page.getByRole("tab", { name: "Карточки", exact: true }).click();
+  await expect(page.getByText("Поля карточки", { exact: true })).toBeVisible();
+  await page.goto("/boards/" + board.id);
+  await page
+    .getByLabel("Выбрать " + issue.key, { exact: true })
+    .first()
+    .check();
+  await page.locator(".bulk-bar").getByLabel("Действие").selectOption("command");
+  await page.getByLabel("Команда", { exact: true }).fill("приоритет высокий исполнитель я");
+  await page.getByRole("button", { name: "Предпросмотр", exact: true }).click();
+  await expect(page.getByText("Применить к доступным (1/1)")).toBeVisible();
+  await page.locator(".bulk-command").screenshot({ path: "output/workflows/command.png" });
+  await page.getByText("Применить к доступным (1/1)").click();
+  await expect(page.getByText(/Изменены карточки/)).toBeVisible();
+  await expect(backlog.getByText(new RegExp(issue.key))).toHaveCount(0);
+  await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "Пространство", exact: true }).click();
+  await dialog.getByRole("option").filter({ hasText: "Производство" }).click();
+  await dialog.getByLabel("Название", { exact: true }).fill(title);
+  await expect(dialog.locator('a[target="_blank"]').filter({ hasText: issue.key })).toBeVisible();
+  await expect(dialog.getByLabel("Название", { exact: true })).toHaveValue(title);
+  await page.goto("/spaces/production?tab=settings");
+  await page.getByText("Добавить правило", { exact: true }).click();
+  await expect(page.getByLabel("Название правила")).toBeVisible();
+  await page.goto("/access");
+  await page.getByText("Проверка прав", { exact: true }).click();
+  await page.getByLabel("Номер карточки").fill(issue.key);
+  await page.getByLabel("Сотрудник", { exact: true }).selectOption({ label: "Анна Тестова" });
+  await page.getByRole("button", { name: "Проверить право", exact: true }).click();
+  await expect(page.getByText(/^(Разрешено|Запрещено)$/)).toBeVisible();
+});

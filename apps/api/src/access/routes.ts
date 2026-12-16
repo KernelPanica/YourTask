@@ -11,6 +11,9 @@ import {
   type SecurityEvent,
   type SubjectKind,
 } from "@yourtask/contracts";
+import { eq } from "drizzle-orm";
+import { users } from "../db/schema.js";
+import { orm } from "../db/index.js";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, requireSuperadmin, type Auth, type SessionStore, type UserRow } from "../auth/sessions.js";
@@ -195,6 +198,46 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database; sessions: SessionS
     if (!spaceId || !access.delegationRights(auth.user, spaceId).grant?.includes("all")) throw forbidden("grant");
     return auth;
   }
+
+  app.get<{ Querystring: { userId: string; key: string; right: (typeof RIGHTS)[number] } }>(
+    "/api/v1/access/explain",
+    {
+      schema: {
+        tags: ["access"],
+        summary: "Explain an effective ticket permission (superadmin)",
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          required: ["userId", "key", "right"],
+          properties: {
+            userId: { type: "string", minLength: 1, maxLength: 64 },
+            key: { type: "string", minLength: 1, maxLength: 40 },
+            right: { type: "string", enum: RIGHTS },
+          },
+        },
+        response: { 200: looseObject, ...problemResponses },
+      },
+    },
+    async (request) => {
+      const { user } = requireSuperadmin(request);
+      const { userId, key, right } = request.query;
+      const target = orm(db).select().from(users).where(eq(users.id, userId)).get();
+      const row = db
+        .prepare("SELECT id,is_test FROM tickets WHERE key = ? AND deleted_at IS NULL")
+        .get(key.trim().toUpperCase()) as { id: string; is_test: number } | undefined;
+      if (
+        !target ||
+        target.deactivatedAt !== null ||
+        (!user.isTest && target.isTest) ||
+        !row ||
+        (row.is_test && (!user.isTest || !target.isTest))
+      )
+        throw new AppError(404, "not_found", "Active user or ticket not found");
+      const { grantIds, ...result } = access.explain(target, row.id, right);
+      const ids = new Set(grantIds);
+      return { ...result, grants: ids.size ? grants(user).filter((g) => ids.has(g.id)) : [] };
+    },
+  );
 
   // ---- профили ----
 

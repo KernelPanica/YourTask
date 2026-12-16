@@ -1,0 +1,61 @@
+import type { FastifyPluginAsync } from "fastify";
+import type { Database } from "../db/index.js";
+import { requireAuth } from "../auth/sessions.js";
+import { automationService, type RuleInput } from "./service.js";
+
+const input = {
+  type: "object",
+  additionalProperties: false,
+  required: ["name", "enabled", "event", "conditions", "action"],
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 120 },
+    enabled: { type: "boolean" },
+    event: { type: "string", enum: ["ticket_created", "status_changed"] },
+    conditions: {
+      type: "object",
+      additionalProperties: false,
+      properties: Object.fromEntries(
+        ["typeId", "statusId", "priority", "tag"].map((key) => [key, { type: "string", minLength: 1, maxLength: 120 }]),
+      ),
+    },
+    action: {
+      oneOf: [
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["kind", "body"],
+          properties: { kind: { const: "comment" }, body: { type: "string", minLength: 1, maxLength: 50000 } },
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["kind", "assigneeId"],
+          properties: { kind: { const: "assign" }, assigneeId: { type: "string", minLength: 1, maxLength: 120 } },
+        },
+      ],
+    },
+  },
+} as const;
+export const automationRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (app, { db }) => {
+  const service = automationService(db);
+  const base = "/api/v1/spaces/:spaceId/automations";
+  app.get(base, async (request) => ({
+    items: service.list(requireAuth(request).user, (request.params as { spaceId: string }).spaceId),
+  }));
+  app.post(base, { schema: { body: input } }, async (request, reply) => {
+    const rule = service.save(
+      requireAuth(request).user,
+      (request.params as { spaceId: string }).spaceId,
+      request.body as RuleInput,
+    );
+    return reply.code(201).send(rule);
+  });
+  app.put(`${base}/:id`, { schema: { body: input } }, async (request) => {
+    const { spaceId, id } = request.params as { spaceId: string; id: string };
+    return service.save(requireAuth(request).user, spaceId, request.body as RuleInput, id);
+  });
+  app.get(`${base}/:id/runs`, async (request) => {
+    const { spaceId, id } = request.params as { spaceId: string; id: string };
+    return { items: service.runs(requireAuth(request).user, spaceId, id) };
+  });
+};

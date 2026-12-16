@@ -1,3 +1,4 @@
+import { runAutomations } from "../automations/service.js";
 import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import { enforceWip } from "../wip/service.js";
@@ -154,7 +155,11 @@ export const progressOf = (
     ? null
     : { done: row.progress_done ?? 0, total: row.progress_total, percent: row.progress_percent };
 
-export function ticketService(db: Database, keyPrefix: string) {
+export function ticketService(
+  db: Database,
+  keyPrefix: string,
+  mutationSource?: Pick<HistoryActor, "source" | "detail">,
+) {
   const types = typeService(db);
   const schemes = schemeService(db);
   const history = historyService(db);
@@ -671,8 +676,8 @@ export function ticketService(db: Database, keyPrefix: string) {
   const actorOf = (viewer: UserRow, detail?: string | null): HistoryActor => ({
     id: viewer.id,
     name: viewer.name,
-    source: "person",
-    detail: detail ?? null,
+    source: mutationSource?.source ?? "person",
+    detail: detail ?? mutationSource?.detail ?? null,
   });
 
   /**
@@ -754,9 +759,12 @@ export function ticketService(db: Database, keyPrefix: string) {
       db.prepare(
         `UPDATE tickets SET ${all.map(([column]) => `${column} = ?`).join(", ")}, version = version + 1 WHERE id = ?`,
       ).run(...all.map(([, value]) => value), id);
-      enforceWip(db, viewer, initial, snapshot(byId(id)), wipReason, keyPrefix);
-      history.record(id, actorOf(viewer), history.diff(initial, snapshot(byId(id))), now);
+      const changed = snapshot(byId(id));
+      enforceWip(db, viewer, initial, changed, wipReason, keyPrefix);
+      history.record(id, actorOf(viewer), history.diff(initial, changed), now);
       rollups.recompute([id]);
+      if (changed.statusId !== statusBefore)
+        runAutomations(db, keyPrefix, id, "status_changed", `${id}:status:${changed.version}`);
     })();
     const absence = isAbsenceType(byId(id).type_id);
     if (absence) notifyAbsence(viewer, id, "absence_changed");
@@ -1222,6 +1230,7 @@ export function ticketService(db: Database, keyPrefix: string) {
         );
         enforceWip(db, viewer, null, snapshot(byId(created.id)), input.wipOverride?.reason, keyPrefix);
         rollups.recompute([created.id, ...(child ? [child.row.id] : [])]);
+        runAutomations(db, keyPrefix, id, "ticket_created", `${id}:created`);
       })();
       if (isAbsenceType(byId(id).type_id)) notifyAbsence(viewer, id, "absence_created");
       return service.get(viewer, id);
