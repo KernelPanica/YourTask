@@ -31,7 +31,7 @@ async function rule(extra = {}) {
     action: { kind: "comment", body: "Created automatically" },
     ...extra,
   });
-  expect(response.statusCode).toBe(201);
+  expect(response.statusCode, response.body).toBe(201);
   return response.json<{ id: string; authorId: string }>();
 }
 function revokeConfigure() {
@@ -96,7 +96,7 @@ test("status change triggers assignment without recursion and ignores title-only
 test("disabled and unmatched rules do nothing; current author permissions are rechecked", async () => {
   const disabled = await rule({ enabled: false });
   const unmatched = await rule({ conditions: { tag: "missing-tag" } });
-  const item = await rule();
+  const item = await rule({ additionalActions: [{ kind: "priority", priority: "high" }] });
   app.db.prepare("UPDATE users SET role='member' WHERE id=?").run(item.authorId);
   revokeConfigure();
   const created = await ticket();
@@ -166,4 +166,119 @@ test("profile lens cannot persist a rule that would later run with the account's
   });
   expect(response.statusCode).toBe(403);
   expect(app.db.prepare("SELECT id FROM automation_rules").all()).toHaveLength(0);
+});
+
+test("legacy JSON and response retain the original single-action shape", async () => {
+  const item = await rule();
+  const stored = app.db.prepare("SELECT action FROM automation_rules WHERE id=?").get(item.id) as { action: string };
+  expect(JSON.parse(stored.action)).toEqual({ kind: "comment", body: "Created automatically" });
+  const response = (await admin.request("GET", base())).json().items[0];
+  expect(response).not.toHaveProperty("additionalActions");
+});
+
+test("ordered actions update priority, tags, assignees and watchers and deduplicate replay", async () => {
+  const people = (await admin.request("GET", "/api/v1/people")).json<{ items: { id: string }[] }>();
+  const target = people.items[0]!.id;
+  const additionalActions = [
+    { kind: "add_tag", tag: "temporary" },
+    { kind: "remove_tag", tag: " TEMPORARY " },
+    { kind: "add_tag", tag: "automated" },
+    { kind: "assign", assigneeId: target },
+    { kind: "unassign" },
+    { kind: "watch", userId: target },
+    { kind: "comment", body: "All actions complete" },
+  ];
+  const item = await rule({ action: { kind: "priority", priority: "high" }, additionalActions });
+  expect((await admin.request("GET", base())).json().items[0].additionalActions).toEqual(additionalActions);
+  const created = await ticket();
+  expect(created.priority).toBe("high");
+  expect(created.tags).toEqual(["automated"]);
+  expect(created.people.assignees).toEqual([]);
+  expect(created.people.watchers.map((person) => person.id)).toContain(target);
+  runAutomations(app.db, "YT", created.id, "ticket_created", `${created.id}:created`);
+  expect(app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(1);
+  expect(app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
+    result: "applied",
+  });
+});
+
+test("condition modes combine selected fields and unassigned with empty groups matching", async () => {
+  const any = await rule({ name: "any", conditions: { match: "any", priority: "highest", unassigned: true } });
+  const all = await rule({ name: "all", conditions: { match: "all", priority: "highest", unassigned: true } });
+  const none = await rule({ name: "none", conditions: { match: "none", priority: "highest", unassigned: false } });
+  const noneFail = await rule({ name: "noneFail", conditions: { match: "none", unassigned: true } });
+  const empty = await rule({ name: "empty", conditions: { match: "any" } });
+  const created = await ticket();
+  const ids = (
+    app.db.prepare("SELECT rule_id FROM automation_runs WHERE ticket_id=?").all(created.id) as { rule_id: string }[]
+  ).map((row) => row.rule_id);
+  expect(ids.sort()).toEqual([any.id, none.id, empty.id].sort());
+  expect(ids).not.toContain(all.id);
+  expect(ids).not.toContain(noneFail.id);
+});
+
+test("invalid additional actions, targets and condition operators are rejected", async () => {
+  const body = {
+    name: "Invalid",
+    enabled: true,
+    event: "ticket_created",
+    conditions: {},
+    action: { kind: "unassign" },
+  };
+  for (const extra of [
+    { additionalActions: Array.from({ length: 8 }, () => ({ kind: "unassign" })) },
+    { additionalActions: [{ kind: "priority", priority: "urgent" }] },
+    { additionalActions: [{ kind: "watch", userId: "missing" }] },
+    { additionalActions: [{ kind: "add_tag", tag: " " }] },
+    { additionalActions: [{ kind: "unknown" }] },
+    { conditions: { match: "invalid" } },
+    { conditions: { unassigned: "invalid" } },
+  ])
+    expect((await send("POST", base(), { ...body, ...extra })).statusCode).toBe(400);
+});
+
+test("failure in a later action rolls back comments, ticket edits, history and all notification delivery", async () => {
+  const { notifier, TestChannel } = await import("../src/notifications/service.js");
+  const channel = new TestChannel();
+  notifier(app.db).register(channel);
+  const people = (await admin.request("GET", "/api/v1/people")).json<{ items: { id: string }[] }>();
+  const actor = (app.db.prepare("SELECT id FROM users WHERE role='superadmin'").get() as { id: string }).id;
+  const target = people.items.find((person) => person.id !== actor)!.id;
+  const unavailable = people.items.find((person) => person.id !== actor && person.id !== target)!.id;
+  const created = await ticket();
+  const item = await rule({
+    action: { kind: "assign", assigneeId: target },
+    additionalActions: [
+      { kind: "priority", priority: "highest" },
+      { kind: "comment", body: "Must be rolled back" },
+      { kind: "watch", userId: unavailable },
+    ],
+  });
+  app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), unavailable);
+  const tables = ["notifications", "event_queue", "ticket_history"];
+  const counts = tables.map((table) => app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get());
+  const deliveries = channel.received.length;
+  runAutomations(app.db, "YT", created.id, "ticket_created", "rollback-direct");
+  const current = (await admin.request("GET", `/api/v1/tickets/${created.key}`)).json<Ticket>();
+  expect(current.priority).toBe(created.priority);
+  expect(current.version).toBe(created.version);
+  expect(current.people.assignees).toEqual(created.people.assignees);
+  expect(app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(0);
+  expect(tables.map((table) => app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get())).toEqual(counts);
+  expect(channel.received).toHaveLength(deliveries);
+  expect(app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
+    result: "failed",
+  });
+  // Exercise the HTTP request notification buffer too: successful creation must not flush failed action events.
+  const before = channel.received.length;
+  await ticket();
+  expect(channel.received).toHaveLength(before);
+  app.db.prepare("UPDATE users SET deactivated_at=NULL WHERE id=?").run(unavailable);
+  runAutomations(app.db, "YT", created.id, "ticket_created", "successful-control");
+  expect(channel.received.length).toBeGreaterThan(before);
+  expect(
+    app.db
+      .prepare("SELECT result FROM automation_runs WHERE rule_id=? AND event_id=?")
+      .get(item.id, "successful-control"),
+  ).toEqual({ result: "applied" });
 });

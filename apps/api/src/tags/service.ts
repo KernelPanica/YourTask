@@ -6,7 +6,7 @@ import { visibleSql } from "../directory/common.js";
 import { AppError } from "../errors.js";
 import { historyService } from "../tickets/history.js";
 
-const folded = (tag: string) => tag.trim().normalize("NFKC").toLocaleLowerCase("ru");
+export const folded = (tag: string) => tag.trim().normalize("NFKC").toLocaleLowerCase("ru");
 
 function labels(db: Database, viewer: UserRow): string[] {
   const rows = db

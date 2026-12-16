@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Button } from "@yourworkspace/ui";
 import "./sprints.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client.js";
@@ -84,45 +85,49 @@ export function SprintPanel({
     return (
       <p role="alert">
         {text("Could not load sprints", "Не удалось загрузить спринты")}{" "}
-        <button type="button" onClick={() => void data.refetch()}>
+        <Button variant="secondary" type="button" onClick={() => void data.refetch()}>
           {text("Retry", "Повторить")}
-        </button>
+        </Button>
       </p>
     );
   return (
     <section aria-label={text("Sprints", "Спринты")} className="board-sprints">
-      <label>
-        {text("Sprint", "Спринт")}{" "}
-        <select
-          value={selected}
-          onChange={(e) => {
-            setSelected(e.target.value);
-            setEditing(false);
-            setClosing(false);
-          }}
-        >
-          <option value="">{text("All board tasks", "Все задачи доски")}</option>
-          {data.data?.items.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} · {text(s.state, { planned: "Запланирован", active: "Активен", closed: "Закрыт" }[s.state])}
-            </option>
-          ))}
-        </select>
-      </label>
-      {data.data?.canManage ? (
-        <button
-          type="button"
-          onClick={() => {
-            setSelected("");
-            edit();
-          }}
-        >
-          {text("Create sprint", "Создать спринт")}
-        </button>
-      ) : null}
+      <div className="board-sprints__toolbar">
+        <label className="board-sprints__selector">
+          {text("Sprint", "Спринт")}{" "}
+          <select
+            value={selected}
+            onChange={(e) => {
+              setSelected(e.target.value);
+              setEditing(false);
+              setClosing(false);
+            }}
+          >
+            <option value="">{text("All board tasks", "Все задачи доски")}</option>
+            {data.data?.items.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} · {text(s.state, { planned: "Запланирован", active: "Активен", closed: "Закрыт" }[s.state])}
+              </option>
+            ))}
+          </select>
+        </label>
+        {data.data?.canManage ? (
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => {
+              setSelected("");
+              edit();
+            }}
+          >
+            {text("Create sprint", "Создать спринт")}
+          </Button>
+        ) : null}
+      </div>
       {mutate.isError ? <p role="alert">{mutate.error.message}</p> : null}
       {editing ? (
         <form
+          className="board-sprints__editor"
           onSubmit={(e) => {
             e.preventDefault();
             perform(sprint ? `/${sprint.id}` : "", sprint ? "PATCH" : "POST", {
@@ -133,12 +138,9 @@ export function SprintPanel({
             });
           }}
         >
-          <label>
+          <label className="board-sprints__name">
             {text("Name", "Название")}{" "}
             <input required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label>
-            {text("Goal", "Цель")} <textarea maxLength={4000} value={goal} onChange={(e) => setGoal(e.target.value)} />
           </label>
           <label>
             {text("Start date", "Дата начала")}{" "}
@@ -158,48 +160,63 @@ export function SprintPanel({
               onChange={(e) => setEndDate(e.target.value)}
             />
           </label>
-          <button disabled={mutate.isPending || !name.trim()} type="submit">
-            {text("Save", "Сохранить")}
-          </button>
-          <button type="button" onClick={() => setEditing(false)}>
-            {text("Cancel", "Отмена")}
-          </button>
+          <label className="board-sprints__goal">
+            {text("Goal", "Цель")} <textarea maxLength={4000} value={goal} onChange={(e) => setGoal(e.target.value)} />
+          </label>
+          <div className="board-sprints__form-actions">
+            <Button variant="primary" disabled={mutate.isPending || !name.trim()} type="submit">
+              {text("Save", "Сохранить")}
+            </Button>
+            <Button variant="ghost" type="button" onClick={() => setEditing(false)}>
+              {text("Cancel", "Отмена")}
+            </Button>
+          </div>
         </form>
       ) : null}
       {data.isPlaceholderData ? (
         <span role="status">{text("Loading…", "Загрузка…")}</span>
       ) : sprint ? (
-        <div>
-          <p>
-            <strong>{sprint.name}</strong> {sprint.startDate} — {sprint.endDate}
-          </p>
-          {sprint.goal ? <p>{sprint.goal}</p> : null}
+        <div className="board-sprints__detail">
+          <div className="board-sprints__summary">
+            <strong>{sprint.name}</strong>
+            {sprint.startDate || sprint.endDate ? (
+              <span>
+                {sprint.startDate} {sprint.startDate && sprint.endDate ? "—" : ""} {sprint.endDate}
+              </span>
+            ) : null}
+          </div>
+          {sprint.goal ? <p className="board-sprints__goal-text">{sprint.goal}</p> : null}
           {data.data?.canManage && sprint.state !== "closed" ? (
-            <div>
-              <button type="button" onClick={() => edit(sprint)}>
-                {text("Edit sprint", "Изменить спринт")}
-              </button>
-              {sprint.state === "planned" ? (
-                <button
-                  disabled={mutate.isPending}
-                  type="button"
-                  onClick={() => perform(`/${sprint.id}/start`, "POST")}
-                >
-                  {text("Start sprint", "Начать спринт")}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClosing(true);
-                    setCarry([]);
-                    setTarget("");
-                  }}
-                >
-                  {text("Close sprint", "Закрыть спринт")}
-                </button>
-              )}
+            <div className="board-sprints__manage">
+              <div className="board-sprints__actions">
+                <Button variant="secondary" type="button" onClick={() => edit(sprint)}>
+                  {text("Edit sprint", "Изменить спринт")}
+                </Button>
+                {sprint.state === "planned" ? (
+                  <Button
+                    variant="secondary"
+                    disabled={mutate.isPending}
+                    type="button"
+                    onClick={() => perform(`/${sprint.id}/start`, "POST")}
+                  >
+                    {text("Start sprint", "Начать спринт")}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    type="button"
+                    onClick={() => {
+                      setClosing(true);
+                      setCarry([]);
+                      setTarget("");
+                    }}
+                  >
+                    {text("Close sprint", "Закрыть спринт")}
+                  </Button>
+                )}
+              </div>
               <form
+                className="board-sprints__add-task"
                 onSubmit={(e) => {
                   e.preventDefault();
                   perform(`/${sprint.id}/tickets/${encodeURIComponent(ticketKey.trim())}`, "PUT");
@@ -209,14 +226,15 @@ export function SprintPanel({
                   {text("Task key from this board", "Ключ задачи с этой доски")}{" "}
                   <input value={ticketKey} onChange={(e) => setTicketKey(e.target.value)} placeholder="YT-123" />
                 </label>
-                <button type="submit" disabled={mutate.isPending || !ticketKey.trim()}>
+                <Button variant="secondary" type="submit" disabled={mutate.isPending || !ticketKey.trim()}>
                   {text("Add task", "Добавить задачу")}
-                </button>
+                </Button>
               </form>
             </div>
           ) : null}
           {closing ? (
             <form
+              className="board-sprints__close"
               onSubmit={(e) => {
                 e.preventDefault();
                 perform(`/${sprint.id}/close`, "POST", {
@@ -247,7 +265,7 @@ export function SprintPanel({
               {sprint.tickets
                 .filter((t) => t.category !== "done")
                 .map((t) => (
-                  <label key={t.id}>
+                  <label className="board-sprints__carry" key={t.id}>
                     <input
                       type="checkbox"
                       checked={carry.includes(t.key)}
@@ -258,27 +276,33 @@ export function SprintPanel({
                     {t.key} {t.title}
                   </label>
                 ))}
-              <button type="submit" disabled={mutate.isPending || (carry.length > 0 && !target)}>
-                {text("Confirm close", "Подтвердить закрытие")}
-              </button>
-              <button type="button" onClick={() => setClosing(false)}>
-                {text("Cancel", "Отмена")}
-              </button>
+              <div className="board-sprints__form-actions">
+                <Button variant="primary" type="submit" disabled={mutate.isPending || (carry.length > 0 && !target)}>
+                  {text("Confirm close", "Подтвердить закрытие")}
+                </Button>
+                <Button variant="ghost" type="button" onClick={() => setClosing(false)}>
+                  {text("Cancel", "Отмена")}
+                </Button>
+              </div>
             </form>
           ) : null}
           {sprint.state === "closed" ? <p>{text("Closing snapshot", "Итоги на момент закрытия")}</p> : null}
-          <ul>
+          <ul className="board-sprints__tickets">
             {sprint.tickets.map((t) => (
               <li key={t.id}>
-                <a href={`/tickets/${t.key}`}>{t.key}</a> {t.title} · {t.statusName}
+                <span className="board-sprints__ticket-title">
+                  <a href={`/tickets/${t.key}`}>{t.key}</a> {t.title}
+                </span>
+                <span className="board-sprints__ticket-status">{t.statusName}</span>
                 {data.data?.canManage && sprint.state !== "closed" ? (
-                  <button
+                  <Button
+                    variant="secondary"
                     type="button"
                     disabled={mutate.isPending}
                     onClick={() => perform(`/${sprint.id}/tickets/${t.key}`, "DELETE")}
                   >
                     {text("Remove", "Убрать")}
-                  </button>
+                  </Button>
                 ) : null}
               </li>
             ))}

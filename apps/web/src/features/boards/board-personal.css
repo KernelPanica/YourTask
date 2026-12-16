@@ -82,31 +82,31 @@
 }
 .board-planning {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
-  gap: 0.625rem;
+  gap: 0.75rem;
   min-width: 0;
+  padding-block: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--color-border);
 }
 .board-planning .board-sprints,
 .board-planning .board-backlog {
   margin: 0;
-  border: 0;
-  padding: 0;
   max-width: 100%;
 }
-.board-planning .board-sprints > label {
-  min-width: 0;
-  max-width: 100%;
+.board-planning .board-sprints {
+  flex: 1 1 auto;
 }
-.board-sprints:has(form),
-.board-sprints:has(> div),
-.board-backlog:has(.board-backlog__content) {
+.board-planning .board-sprints:has(form),
+.board-planning .board-sprints:has(.board-sprints__detail),
+.board-planning .board-backlog:has(.board-backlog__content) {
   flex-basis: 100%;
 }
 .board-backlog__content {
-  gap: 0.5rem;
-  padding: 0.75rem;
-  align-items: end;
+  gap: 0.75rem;
+  padding: 0.875rem;
+  align-items: center;
+  background: var(--color-surface);
 }
 .board-backlog__create,
 .board-backlog__filters summary {
@@ -118,17 +118,41 @@
 .board-backlog__filters {
   min-width: 0;
 }
+.board-backlog__filters[open] summary {
+  margin-bottom: 0.5rem;
+}
 .board-backlog__items {
   max-height: min(32vh, 20rem);
 }
-@media (min-width: 1000px) {
+.board-backlog__items .yws-button {
+  flex: none;
+}
+@media (min-width: 64rem) {
   .board-backlog__content {
-    grid-template-columns: minmax(12rem, 1fr) auto auto auto;
+    grid-template-columns: minmax(14rem, 24rem) auto minmax(0, 1fr);
     column-gap: 1rem;
   }
+  .board-backlog__content > .yws-field {
+    margin: 0;
+  }
   .board-backlog__items,
-  .board-backlog__filters[open],
+  .board-backlog__filters,
   .board-backlog__content [role="alert"] {
-    grid-column: 1/-1;
+    grid-column: 1 / -1;
+  }
+  .board-backlog__content > [role="status"] {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+}
+@media (max-width: 48rem) {
+  .board-planning .board-sprints {
+    flex-basis: 100%;
+  }
+  .board-backlog__filters summary {
+    padding-block: 0.75rem;
   }
 }

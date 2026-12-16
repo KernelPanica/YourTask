@@ -2,20 +2,11 @@ import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
-import { usePeople, useScheme, useTicketTypes } from "../../api/hooks";
-import { Button, Card, Input, Select } from "../../components/ui";
+import { RuleEditor, type Rule } from "./RuleEditor";
+import { Button, Card } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { useErrorText } from "../directory/shared";
 
-interface Rule {
-  id?: string;
-  name: string;
-  enabled: boolean;
-  event: "ticket_created" | "status_changed";
-  conditions: { typeId?: string; statusId?: string; priority?: string; tag?: string };
-  action: { kind: "comment"; body: string } | { kind: "assign"; assigneeId: string };
-  authorName?: string;
-}
 const empty: Rule = {
   name: "",
   enabled: true,
@@ -44,6 +35,7 @@ export function SpaceAutomations({ spaceId }: { spaceId: string }) {
           event: rule.event,
           conditions: rule.conditions,
           action: rule.action,
+          additionalActions: rule.additionalActions,
         }),
       }),
     onSuccess: async () => {
@@ -52,12 +44,12 @@ export function SpaceAutomations({ spaceId }: { spaceId: string }) {
     },
   });
   return (
-    <Card className="space-settings">
+    <Card className="space-settings automation-list">
       <h2>{ru ? "Автоматизация" : "Automation"}</h2>
       <p>
         {ru
-          ? "Когда происходит событие и выполнены все условия, правило выполняет действие с текущими правами автора. Изменение правила передаёт авторство редактору."
-          : "When an event matches every condition, the rule acts with its author's current permissions. Editing transfers authorship to the editor."}
+          ? "Правила работают с текущими правами автора. После изменения правила вы становитесь его автором."
+          : "Rules run with the author’s current permissions. Editing makes you the author."}
       </p>
       {rules.isPending ? <p role="status">{ru ? "Загрузка…" : "Loading…"}</p> : null}
       {rules.isError ? (
@@ -65,18 +57,44 @@ export function SpaceAutomations({ spaceId }: { spaceId: string }) {
           {errorText(rules.error)} <Button onClick={() => void rules.refetch()}>{ru ? "Повторить" : "Retry"}</Button>
         </p>
       ) : null}
-      {save.isError ? <p role="alert">{errorText(save.error)}</p> : null}
+      {!editing && save.isError ? <p role="alert">{errorText(save.error)}</p> : null}
       {rules.data?.items.length === 0 ? <p>{ru ? "Правил пока нет" : "No rules yet"}</p> : null}
       {rules.data?.items.map((rule) => (
-        <div key={rule.id} className="space-settings">
+        <div key={rule.id} className="automation-row">
           <strong>{rule.name}</strong>
+          <small>
+            {rule.event === "ticket_created"
+              ? ru
+                ? "Создание карточки"
+                : "Issue created"
+              : ru
+                ? "Смена статуса"
+                : "Status changed"}{" "}
+            · {ru ? "Действий" : "Actions"} {1 + (rule.additionalActions?.length ?? 0)}
+          </small>
           <span>
             {rule.enabled ? (ru ? "Включено" : "Enabled") : ru ? "Выключено" : "Disabled"} · {ru ? "Автор" : "Author"}:{" "}
             {rule.authorName}
           </span>
           <div className="button-row">
             <Button
+              disabled={save.isPending}
               variant="ghost"
+              onClick={() => {
+                save.reset();
+                const { id: _id, ...copy } = rule;
+                setEditing({
+                  ...copy,
+                  name: ((ru ? "Копия · " : "Copy · ") + rule.name).slice(0, 120),
+                  enabled: false,
+                });
+              }}
+            >
+              {ru ? "Дублировать" : "Duplicate"}
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={save.isPending}
               onClick={() => {
                 save.reset();
                 setEditing(rule);
@@ -99,11 +117,15 @@ export function SpaceAutomations({ spaceId }: { spaceId: string }) {
         <RuleEditor
           key={editing.id ?? "new"}
           spaceId={spaceId}
+          error={save.isError ? errorText(save.error) : null}
           initial={editing}
           ru={ru}
           pending={save.isPending}
           onSave={(rule) => save.mutate(rule)}
-          onCancel={() => setEditing(null)}
+          onCancel={() => {
+            save.reset();
+            setEditing(null);
+          }}
         />
       ) : (
         <Button
@@ -147,6 +169,7 @@ function RuleRuns({ spaceId, ruleId, ru }: { spaceId: string; ruleId: string; ru
         forbidden: "Недостаточно прав",
         validation_failed: "Действие недоступно",
         internal_error: "Ошибка выполнения",
+        "No changes required": "Изменения не требуются",
         "Already assigned": "Исполнитель уже назначен",
       }
     : {};
@@ -175,162 +198,5 @@ function RuleRuns({ spaceId, ruleId, ru }: { spaceId: string; ruleId: string; ru
         ))}
       </ul>
     </details>
-  );
-}
-function RuleEditor({
-  spaceId,
-  initial,
-  ru,
-  pending,
-  onSave,
-  onCancel,
-}: {
-  spaceId: string;
-  initial: Rule;
-  ru: boolean;
-  pending: boolean;
-  onSave: (rule: Rule) => void;
-  onCancel: () => void;
-}) {
-  const [rule, setRule] = useState(initial);
-  const types = useTicketTypes();
-  const people = usePeople();
-  const scheme = useScheme(rule.conditions.typeId ?? "", spaceId);
-  const condition = (key: keyof Rule["conditions"], value: string) =>
-    setRule((current) => {
-      const conditions = { ...current.conditions };
-      if (value) conditions[key] = value;
-      else delete conditions[key];
-      if (key === "typeId") delete conditions.statusId;
-      return { ...current, conditions };
-    });
-  const any = ru ? "Любой" : "Any";
-  return (
-    <form
-      className="space-settings"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSave(rule);
-      }}
-    >
-      <Input
-        label={ru ? "Название правила" : "Rule name"}
-        required
-        maxLength={120}
-        value={rule.name}
-        onChange={(event) => setRule({ ...rule, name: event.target.value })}
-      />
-      <Select
-        label={ru ? "Когда" : "When"}
-        value={rule.event}
-        onChange={(event) => setRule({ ...rule, event: event.target.value as Rule["event"] })}
-      >
-        <option value="ticket_created">{ru ? "Тикет создан" : "Ticket created"}</option>
-        <option value="status_changed">{ru ? "Статус изменён" : "Status changed"}</option>
-      </Select>
-      <fieldset className="space-settings">
-        <legend>{ru ? "Если выполнены все условия" : "If all conditions match"}</legend>
-        <Select
-          label={ru ? "Тип тикета" : "Ticket type"}
-          value={rule.conditions.typeId ?? ""}
-          onChange={(event) => condition("typeId", event.target.value)}
-        >
-          <option value="">{any}</option>
-          {types.data?.items.map((type) => (
-            <option key={type.id} value={type.id}>
-              {type.name}
-            </option>
-          ))}
-        </Select>
-        <Select
-          label={ru ? "Текущий статус" : "Current status"}
-          disabled={!rule.conditions.typeId}
-          value={rule.conditions.statusId ?? ""}
-          onChange={(event) => condition("statusId", event.target.value)}
-        >
-          <option value="">{any}</option>
-          {scheme.data?.statuses.map((status) => (
-            <option key={status.id} value={status.id}>
-              {status.name}
-            </option>
-          ))}
-        </Select>
-        <Select
-          label={ru ? "Приоритет" : "Priority"}
-          value={rule.conditions.priority ?? ""}
-          onChange={(event) => condition("priority", event.target.value)}
-        >
-          <option value="">{any}</option>
-          {["highest", "high", "normal", "low", "lowest"].map((priority, index) => (
-            <option key={priority} value={priority}>
-              {ru ? ["Наивысший", "Высокий", "Обычный", "Низкий", "Самый низкий"][index] : priority}
-            </option>
-          ))}
-        </Select>
-        <Input
-          label={ru ? "Метка (необязательно)" : "Tag (optional)"}
-          maxLength={120}
-          value={rule.conditions.tag ?? ""}
-          onChange={(event) => condition("tag", event.target.value)}
-        />
-      </fieldset>
-      <Select
-        label={ru ? "Тогда" : "Then"}
-        value={rule.action.kind}
-        onChange={(event) =>
-          setRule({
-            ...rule,
-            action:
-              event.target.value === "comment" ? { kind: "comment", body: "" } : { kind: "assign", assigneeId: "" },
-          })
-        }
-      >
-        <option value="comment">{ru ? "Добавить комментарий" : "Add comment"}</option>
-        <option value="assign">{ru ? "Назначить исполнителя" : "Assign person"}</option>
-      </Select>
-      {rule.action.kind === "comment" ? (
-        <label className="ui-field">
-          {ru ? "Комментарий" : "Comment"}
-          <textarea
-            className="ui-input"
-            required
-            maxLength={50000}
-            rows={4}
-            value={rule.action.body}
-            onChange={(event) => setRule({ ...rule, action: { kind: "comment", body: event.target.value } })}
-          />
-        </label>
-      ) : (
-        <Select
-          label={ru ? "Исполнитель" : "Assignee"}
-          required
-          value={rule.action.assigneeId}
-          onChange={(event) => setRule({ ...rule, action: { kind: "assign", assigneeId: event.target.value } })}
-        >
-          <option value="">{ru ? "Выберите человека" : "Choose person"}</option>
-          {people.data?.items.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </Select>
-      )}
-      <label className="checkbox-inline">
-        <input
-          type="checkbox"
-          checked={rule.enabled}
-          onChange={(event) => setRule({ ...rule, enabled: event.target.checked })}
-        />
-        {ru ? "Правило включено" : "Rule enabled"}
-      </label>
-      <div className="button-row">
-        <Button type="submit" loading={pending}>
-          {ru ? "Сохранить" : "Save"}
-        </Button>
-        <Button disabled={pending} variant="ghost" onClick={onCancel}>
-          {ru ? "Отмена" : "Cancel"}
-        </Button>
-      </div>
-    </form>
   );
 }

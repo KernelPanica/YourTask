@@ -1,0 +1,261 @@
+.ui-dialog.rule-dialog {
+  width: min(980px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.rule-dialog .ui-dialog__body {
+  padding: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rule-editor,
+.rule-main,
+.rule-workspace,
+.rule-flow,
+.rule-inspector,
+.flow-node > span,
+.rule-editor .ui-field {
+  min-width: 0;
+}
+.rule-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rule-main {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+}
+.rule-name,
+.rule-bottom,
+.rule-tools,
+.rule-name label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.rule-name {
+  padding: 16px 24px;
+  gap: 24px;
+  border-bottom: 1px solid var(--color-border);
+}
+.rule-name > .ui-field {
+  flex: 1;
+}
+.rule-name label:has(input[type="checkbox"]) {
+  gap: 7px;
+  align-self: flex-end;
+  min-height: 36px;
+}
+.rule-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 40%) minmax(0, 1fr);
+}
+.rule-flow,
+.rule-inspector,
+.rule-sample,
+.automation-row {
+  display: grid;
+  align-content: start;
+  padding: 24px;
+  gap: 16px;
+}
+.rule-flow {
+  background: var(--color-surface);
+  border-inline-end: 1px solid var(--color-border);
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.flow-node {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 12px;
+  text-align: start;
+  padding: 12px 14px;
+  width: 100%;
+  font: inherit;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.flow-node > svg {
+  flex: none;
+  color: var(--color-primary);
+}
+.flow-node > span > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flow-node span span,
+.rule-inspector p,
+.rule-bottom small,
+.automation-row small {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  margin: 0;
+  line-height: 1.55;
+}
+.flow-node:hover,
+.flow-node[aria-pressed="true"] {
+  border-color: var(--color-primary);
+}
+.flow-node[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--color-primary);
+  background: var(--color-primary-muted);
+}
+.flow-node:after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  height: 21px;
+  left: 24px;
+  border-left: 1px solid var(--color-border-strong);
+}
+.flow-step[draggable="true"] .flow-node {
+  cursor: grab;
+}
+.rule-inspector {
+  grid-template-columns: minmax(0, 1fr);
+}
+.rule-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.rule-inspector textarea.ui-input {
+  height: auto;
+  resize: vertical;
+  min-height: 8rem;
+}
+.rule-sample {
+  padding: 16px 0 0;
+  border-top: 1px solid var(--color-border);
+  gap: 8px;
+  justify-items: start;
+}
+.rule-tools {
+  gap: 4px;
+}
+.rule-tools strong,
+.rule-bottom > :first-child {
+  margin-inline-end: auto;
+}
+.rule-bottom {
+  border-top: 1px solid var(--color-border);
+  padding: 14px 24px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.rule-bottom [role="alert"] {
+  overflow-wrap: anywhere;
+}
+.automation-list > .ui-button {
+  justify-self: start;
+}
+.automation-row {
+  padding: 12px 0;
+  gap: 6px;
+  border-top: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.automation-row summary {
+  cursor: pointer;
+}
+@media (max-width: 720px) {
+  .rule-dialog .ui-dialog__header,
+  .rule-name,
+  .rule-flow,
+  .rule-inspector,
+  .rule-bottom {
+    padding: 12px 14px;
+  }
+  .rule-name {
+    gap: 8px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rule-name label:has(input[type="checkbox"]) {
+    min-height: 28px;
+  }
+  .rule-workspace {
+    display: block;
+  }
+  .rule-flow {
+    display: flex;
+    overflow-x: auto;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--color-border);
+    gap: 14px;
+    align-items: center;
+  }
+  .rule-flow > .flow-node,
+  .flow-step {
+    flex: none;
+    width: min(286px, 72vw);
+  }
+  .rule-flow > .ui-button {
+    flex: none;
+  }
+  .flow-node {
+    padding: 10px;
+    gap: 8px;
+  }
+  .flow-node > span > b {
+    white-space: normal;
+    line-height: 1.25;
+  }
+  .flow-node:after {
+    top: 50%;
+    height: 0;
+    width: 15px;
+    left: 100%;
+    border: 0;
+    border-top: 1px solid var(--color-border-strong);
+  }
+  .rule-bottom {
+    gap: 6px;
+  }
+  .rule-bottom > :first-child {
+    flex-basis: 100%;
+  }
+  .rule-pair {
+    gap: 10px;
+  }
+  .rule-inspector {
+    gap: 12px;
+  }
+}
+@media (min-width: 721px) {
+  .rule-flow {
+    max-height: min(60dvh, 590px);
+    overflow-y: auto;
+  }
+  .rule-workspace {
+    align-items: start;
+  }
+  .rule-flow {
+    align-self: stretch;
+  }
+  .automation-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .automation-row > .button-row {
+    grid-area: 1/2/3/3;
+  }
+  .automation-row > details {
+    grid-column: 1/-1;
+  }
+  .automation-row > span {
+    grid-column: 1;
+  }
+}

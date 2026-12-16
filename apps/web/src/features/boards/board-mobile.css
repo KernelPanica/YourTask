@@ -163,3 +163,43 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* Keep saved filters alongside the refinement draft on wide boards. */
+@media (min-width: 48.001rem) {
+  .board-view-tools .board-toolbar {
+    align-items: end;
+    gap: 0.75rem 1.25rem;
+  }
+  .board-view-tools .board-filter--base {
+    flex: 1 1 28rem;
+    padding-bottom: 0.125rem;
+  }
+  .board-view-tools .board-filter--refine {
+    flex: 1 1 38rem;
+    align-items: end;
+  }
+  .board-view-tools .board-filter--refine > .board-filter__label {
+    align-self: center;
+  }
+  .board-view-tools .board-filter--refine > .filter-templates {
+    flex: 1 1 15rem;
+  }
+  .board-view-tools .filter-templates > .ui-field {
+    flex-basis: 10rem;
+    margin: 0;
+  }
+  .board-view-tools .board-filter--refine .ui-input,
+  .board-view-tools .board-filter--refine .ui-select {
+    min-height: 32px;
+    padding-block: var(--space-1);
+    font-size: var(--text-sm);
+  }
+  .board-view-tools .board-filter--refine > .filter-templates > .ui-button {
+    min-height: 32px;
+    padding-block: var(--space-1);
+  }
+  .board-view-tools .board-controls {
+    gap: 0.5rem 0.75rem;
+    margin-top: 0.5rem;
+  }
+}

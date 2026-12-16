@@ -1,3 +1,6 @@
+import { folded as tagKey } from "../tags/service.js";
+import { PRIORITIES, type Priority } from "@yourtask/contracts";
+import { notifier, type NotifyEvent } from "../notifications/service.js";
 import { visibleSql } from "../directory/common.js";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -13,12 +16,28 @@ import { commentService } from "../tickets/comments.js";
 import { historyService } from "../tickets/history.js";
 import { recordSecurityEvent } from "../security/audit.js";
 
+export type Action =
+  | { kind: "comment"; body: string }
+  | { kind: "assign"; assigneeId: string }
+  | { kind: "priority"; priority: string }
+  | { kind: "add_tag" | "remove_tag"; tag: string }
+  | { kind: "unassign" }
+  | { kind: "watch"; userId: string };
+
 export interface RuleInput {
   name: string;
   enabled: boolean;
   event: "ticket_created" | "status_changed";
-  conditions: { typeId?: string; statusId?: string; priority?: string; tag?: string };
-  action: { kind: "comment"; body: string } | { kind: "assign"; assigneeId: string };
+  conditions: {
+    typeId?: string;
+    statusId?: string;
+    priority?: string;
+    tag?: string;
+    match?: "all" | "any" | "none";
+    unassigned?: boolean;
+  };
+  action: Action;
+  additionalActions?: Action[];
 }
 interface RuleRow {
   id: string;
@@ -51,24 +70,61 @@ function validate(input: RuleInput) {
   if (!input.conditions || typeof input.conditions !== "object" || Array.isArray(input.conditions))
     invalid("Invalid conditions");
   for (const [key, value] of Object.entries(input.conditions)) {
-    if (!["typeId", "statusId", "priority", "tag"].includes(key) || !present(value) || String(value).length > 120)
+    if (key === "match") {
+      if (typeof value !== "string" || !["all", "any", "none"].includes(value)) invalid("Invalid condition match");
+    } else if (key === "unassigned") {
+      if (typeof value !== "boolean") invalid("Invalid unassigned condition");
+    } else if (
+      !["typeId", "statusId", "priority", "tag"].includes(key) ||
+      !present(value) ||
+      String(value).length > 120
+    )
       invalid("Invalid condition");
   }
-  if (input.conditions.priority && !["highest", "high", "normal", "low", "lowest"].includes(input.conditions.priority))
+  if (input.conditions.priority && !PRIORITIES.includes(input.conditions.priority as Priority))
     invalid("Invalid priority");
-  if (!input.action || !["comment", "assign"].includes(input.action.kind)) invalid("Choose an action");
-  if (input.action.kind === "comment" && (!present(input.action.body) || input.action.body.length > 50000))
-    invalid("Write a comment");
-  if (input.action.kind === "assign" && (!present(input.action.assigneeId) || input.action.assigneeId.length > 120))
-    invalid("Choose an assignee");
+  if (
+    input.additionalActions !== undefined &&
+    (!Array.isArray(input.additionalActions) || input.additionalActions.length > 7)
+  )
+    invalid("Use at most eight actions");
+  for (const action of [input.action, ...(input.additionalActions ?? [])]) validateAction(action);
 }
+function validateAction(action: Action) {
+  if (!action || typeof action !== "object" || Array.isArray(action)) invalid("Choose an action");
+  const fields: Record<string, string[]> = {
+    comment: ["body"],
+    assign: ["assigneeId"],
+    priority: ["priority"],
+    add_tag: ["tag"],
+    remove_tag: ["tag"],
+    unassign: [],
+    watch: ["userId"],
+  };
+  const required = fields[action.kind] ?? invalid("Invalid action");
+  if (Object.keys(action).some((key) => key !== "kind" && !required.includes(key))) invalid("Invalid action");
+  for (const key of required) {
+    const value = (action as unknown as Record<string, unknown>)[key];
+    if (!present(value) || String(value).length > (key === "body" ? 50000 : 120)) invalid("Invalid action value");
+  }
+  if (action.kind === "priority" && !PRIORITIES.includes(action.priority as Priority)) invalid("Invalid priority");
+}
+function parseActions(value: string): Pick<RuleInput, "action" | "additionalActions"> {
+  const { additionalActions, ...action } = JSON.parse(value) as Action & { additionalActions?: Action[] };
+  return { action: action as Action, ...(additionalActions?.length ? { additionalActions } : {}) };
+}
+const serializeActions = (input: RuleInput) =>
+  JSON.stringify({
+    ...input.action,
+    ...(input.additionalActions?.length ? { additionalActions: input.additionalActions } : {}),
+  });
 const project = (row: RuleRow) => ({
   id: row.id,
   name: row.name,
   enabled: row.enabled === 1,
   event: row.event,
   conditions: JSON.parse(row.conditions) as RuleInput["conditions"],
-  action: JSON.parse(row.action) as RuleInput["action"],
+  ...parseActions(row.action),
   authorId: row.author_id,
   authorName: row.author_name,
   createdAt: row.created_at,
@@ -108,11 +164,11 @@ export function automationService(db: Database) {
         !db.prepare("SELECT id FROM scheme_statuses WHERE id = ?").get(input.conditions.statusId)
       )
         invalid("Unknown status");
-      if (
-        input.action.kind === "assign" &&
-        !db.prepare("SELECT id FROM users WHERE id = ? AND deactivated_at IS NULL").get(input.action.assigneeId)
-      )
-        invalid("Assignee is unavailable");
+      for (const action of [input.action, ...(input.additionalActions ?? [])]) {
+        const userId = action.kind === "assign" ? action.assigneeId : action.kind === "watch" ? action.userId : null;
+        if (userId && !db.prepare("SELECT id FROM users WHERE id = ? AND deactivated_at IS NULL").get(userId))
+          invalid("Action target is unavailable");
+      }
       const key = id ?? randomUUID();
       const now = Date.now();
       db.transaction(() => {
@@ -124,7 +180,7 @@ export function automationService(db: Database) {
             Number(input.enabled),
             input.event,
             JSON.stringify(input.conditions),
-            JSON.stringify(input.action),
+            serializeActions(input),
             viewer.id,
             now,
             key,
@@ -140,7 +196,7 @@ export function automationService(db: Database) {
             Number(input.enabled),
             input.event,
             JSON.stringify(input.conditions),
-            JSON.stringify(input.action),
+            serializeActions(input),
             viewer.id,
             now,
             now,
@@ -198,17 +254,25 @@ export function runAutomations(
       | TicketRow
       | undefined;
     if (!ticket) return;
+    const unassigned = !db.prepare("SELECT 1 FROM ticket_people WHERE ticket_id=? AND role='assignee'").get(ticketId);
     const rules = db
       .prepare(`${select} WHERE r.space_id = ? AND r.enabled = 1 AND r.event = ? ORDER BY r.created_at, r.id`)
       .all(ticket.space_id, event) as RuleRow[];
-    for (const rule of rules)
+    for (const rule of rules) {
+      const notifications: NotifyEvent[] = [];
       db.transaction(() => {
         const conditions = JSON.parse(rule.conditions) as RuleInput["conditions"];
+        const matches: boolean[] = [];
+        if (conditions.typeId) matches.push(conditions.typeId === ticket.type_id);
+        if (conditions.statusId) matches.push(conditions.statusId === ticket.status_id);
+        if (conditions.priority) matches.push(conditions.priority === ticket.priority);
+        if (conditions.tag)
+          matches.push((JSON.parse(ticket.tags) as string[]).map(tagKey).includes(tagKey(conditions.tag)));
+        if (conditions.unassigned !== undefined) matches.push(conditions.unassigned === unassigned);
+        const mode = conditions.match ?? "all";
         if (
-          (conditions.typeId && conditions.typeId !== ticket.type_id) ||
-          (conditions.statusId && conditions.statusId !== ticket.status_id) ||
-          (conditions.priority && conditions.priority !== ticket.priority) ||
-          (conditions.tag && !(JSON.parse(ticket.tags) as string[]).includes(conditions.tag))
+          matches.length &&
+          !(mode === "any" ? matches.some(Boolean) : mode === "none" ? !matches.some(Boolean) : matches.every(Boolean))
         )
           return;
         const id = randomUUID();
@@ -222,43 +286,91 @@ export function runAutomations(
         let detail = "";
         try {
           // A savepoint rolls back partial action effects while retaining the failure log.
-          db.transaction(() => {
-            const author = orm(db).select().from(users).where(eq(users.id, rule.author_id)).get();
-            if (!author || author.deactivatedAt) throw new AppError(403, "forbidden", "Rule author is unavailable");
-            requireAutomationAdmin(db, author, ticket.space_id);
-            const action = JSON.parse(rule.action) as RuleInput["action"];
-            const tickets = ticketService(db, keyPrefix, { source: "rule", detail: `${rule.name} (${rule.id})` });
-            const current = tickets.get(author, ticketId);
-            if (action.kind === "comment") commentService(db, keyPrefix).create(author, ticketId, action.body);
-            else {
-              if (current.people.assignees.some((person) => person.id === action.assigneeId)) {
+          notifier(db).enter(notifications, () =>
+            db.transaction(() => {
+              const author = orm(db).select().from(users).where(eq(users.id, rule.author_id)).get();
+              if (!author || author.deactivatedAt) throw new AppError(403, "forbidden", "Rule author is unavailable");
+              requireAutomationAdmin(db, author, ticket.space_id);
+              const { action, additionalActions = [] } = parseActions(rule.action);
+              const actions = [action, ...additionalActions];
+              const tickets = ticketService(db, keyPrefix, { source: "rule", detail: `${rule.name} (${rule.id})` });
+              let applied = 0;
+              for (const step of actions) {
+                validateAction(step);
+                const current = tickets.get(author, ticketId);
+                const update = (patch: Omit<Parameters<typeof tickets.update>[2], "version">) =>
+                  tickets.update(author, ticketId, { ...patch, version: current.version });
+                switch (step.kind) {
+                  case "comment":
+                    commentService(db, keyPrefix).create(author, ticketId, step.body);
+                    break;
+                  case "assign":
+                    if (current.people.assignees.length === 1 && current.people.assignees[0]?.id === step.assigneeId)
+                      continue;
+                    update({ people: { assigneeIds: [step.assigneeId] } });
+                    break;
+                  case "unassign":
+                    if (!current.people.assignees.length) continue;
+                    update({ people: { assigneeIds: [] } });
+                    break;
+                  case "watch":
+                    if (current.people.watchers.some((person) => person.id === step.userId)) continue;
+                    update({
+                      people: { watcherIds: [...current.people.watchers.map((person) => person.id), step.userId] },
+                    });
+                    break;
+                  case "priority":
+                    if (current.priority === step.priority) continue;
+                    update({ priority: step.priority as Priority });
+                    break;
+                  case "add_tag":
+                    if (current.tags.some((tag) => tagKey(tag) === tagKey(step.tag))) continue;
+                    update({ tags: [...current.tags, step.tag] });
+                    break;
+                  case "remove_tag":
+                    if (!current.tags.some((tag) => tagKey(tag) === tagKey(step.tag))) continue;
+                    update({ tags: current.tags.filter((tag) => tagKey(tag) !== tagKey(step.tag)) });
+                    break;
+                }
+                applied++;
+              }
+              if (!applied) {
                 result = "skipped";
-                detail = "Already assigned";
+                detail = actions.length === 1 && action.kind === "assign" ? "Already assigned" : "No changes required";
                 return;
               }
-              tickets.update(author, ticketId, {
-                version: current.version,
-                people: { assigneeIds: [action.assigneeId] },
-              });
-            }
-            historyService(db).record(
-              ticketId,
-              { id: author.id, name: author.name, source: "rule", detail: `${rule.name} (${rule.id})` },
-              [
-                {
-                  field: "automation",
-                  from: null,
-                  to: { raw: id, text: action.kind === "comment" ? "Comment added by rule" : "Assignee set by rule" },
-                },
-              ],
-            );
-          })();
+              historyService(db).record(
+                ticketId,
+                { id: author.id, name: author.name, source: "rule", detail: `${rule.name} (${rule.id})` },
+                [
+                  {
+                    field: "automation",
+                    from: null,
+                    to: {
+                      raw: id,
+                      text:
+                        actions.length > 1
+                          ? "Actions applied by rule"
+                          : action.kind === "comment"
+                            ? "Comment added by rule"
+                            : action.kind === "assign"
+                              ? "Assignee set by rule"
+                              : "Ticket updated by rule",
+                    },
+                  },
+                ],
+              );
+            })(),
+          );
         } catch (error) {
+          notifications.length = 0;
           result = "failed";
           detail = error instanceof AppError ? error.code : "internal_error";
         }
         db.prepare("UPDATE automation_runs SET result = ?, detail = ? WHERE id = ?").run(result, detail, id);
       })();
+      for (const notification of notifications) notifier(db).publish(notification);
+    }
   } finally {
     active.delete(db);
   }
