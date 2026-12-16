@@ -44,6 +44,20 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          # Retry the same local layers if GHCR has not indexed a blob yet.
+          push_image() {
+            local delay
+            for delay in 0 10 30 60; do
+              sleep "$delay"
+              if docker push --platform linux/amd64 "$1" > "$2" 2>&1; then
+                cat "$2"
+                return 0
+              fi
+              tail -n 8 "$2" >&2
+              grep -Eqi 'unknown blob|blob unknown|temporarily unavailable|timeout|unexpected EOF|502|503|504' "$2" || return 1
+            done
+            return 1
+          }
           mkdir -p release-assets
           echo '[]' > release-assets/images.json
           for variant in standalone space-dependant full-workspace; do
@@ -58,7 +72,7 @@ jobs:
             docker image inspect "$image" > "$RUNNER_TEMP/image.json"
             test "$(jq -r '.[0] | .Config.Labels["net.yws.database-type"]' "$RUNNER_TEMP/image.json")" = "$expected_db"
             test "$(jq -r '.[0] | .Config.Labels["net.yws.session-type"]' "$RUNNER_TEMP/image.json")" = "$expected_sessions"
-            docker push "$image" | tee "$RUNNER_TEMP/push-$variant.log"
+            push_image "$image" "$RUNNER_TEMP/push-$variant.log"
             digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push-$variant.log" | tail -1)
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             jq --arg variant "$variant" --arg image "$IMAGE@$digest" --arg tag "$image" --arg commit "$SHA" '. + [{variant:$variant,image:$image,tag:$tag,commit:$commit}]' release-assets/images.json > release-assets/images.new.json
@@ -68,7 +82,7 @@ jobs:
           done
           for variant in standalone space-dependant full-workspace; do
             docker tag "$IMAGE:$RELEASE_TAG-$variant" "$IMAGE:$variant"
-            docker push "$IMAGE:$variant"
+            push_image "$IMAGE:$variant" "$RUNNER_TEMP/alias-$variant.log"
           done
       - name: Fetch the shared installation kit
         uses: actions/checkout@v4
