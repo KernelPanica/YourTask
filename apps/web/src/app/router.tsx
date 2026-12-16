@@ -1,4 +1,4 @@
-import {useSessionHeartbeat} from './useSessionHeartbeat';
+import { useSessionHeartbeat } from "./useSessionHeartbeat";
 import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
 import { isTaskLoginScreen } from "@yourtask/contracts";
 import { safeLoginReturn } from "../sdk/return-path";
@@ -95,8 +95,8 @@ function PublicOnly() {
 function Protected() {
   const me = useMe();
   const location = useLocation();
-  const expired=useSessionHeartbeat(me.data?.session.id);
-  if(expired)return null;
+  const expired = useSessionHeartbeat(me.data?.session.id);
+  if (expired) return null;
   if (me.isPending) return <Loading />;
   if (me.isError)
     return (

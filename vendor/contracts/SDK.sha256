@@ -7,7 +7,7 @@ bb3e6ce5113a4b2c471a28a017b4890b7aa1516f165c5ba3176867b71d89142d  apps/api/src/a
 5110b5bc1f2e7fb504da6557b32cdac0d939cd22bef43e860307d985e7924291  apps/api/src/db/sdk-postgres-transport.ts
 b5508397f2b7059ef6cc111a3cae42b4ce73defc6304ebf8213a0903455da5df  apps/api/src/directory/sdk-directory-search.ts
 f6f3f9ef9329a5b4cb15f17ce473ba0dcb230acd94f0208785a220d119e84d87  apps/api/src/notifications/sdk-queue-timing.ts
-b1c70e12fa671829374029999c63e9953d3f5a7b66d9ed7a9fba39b830674099  apps/api/src/sdk-api-key-management.ts
+cd1e2725a8c17f7554c4977858d68a16b4daf4a857b8e2336e3ca3e9a81446bd  apps/api/src/sdk-api-key-management.ts
 d80f6a37cebba625e12a9869bf76c448b124717cc23ffb6298f374c58a1296fa  apps/api/src/sdk-api-session-heartbeat.ts
 3e3db803d72e1183715cedbd53932f3ca0bef80a17e1679a29a1b35f2f2408fa  apps/api/src/sdk-maintenance.ts
 f0c1ee63c88f92f0cc563cdb5e470344a58f7276723b7bcb2d6b52fd6b6e8335  apps/web/src/sdk/api-error.ts
@@ -15,7 +15,7 @@ e090252eeb2dc432505b15e11ef60fb2a2f9b2dacf3f8c06a251f33bd2692747  apps/web/src/s
 3e3db803d72e1183715cedbd53932f3ca0bef80a17e1679a29a1b35f2f2408fa  apps/web/src/sdk/maintenance.ts
 ebdacab91544fad6666a3a68412429ba142e4640bb57e85ef138577090911c5b  apps/web/src/sdk/return-path.ts
 dccf807999c7bbee9a1314246f3749b65166c9e51f7ccba3beb7de4a5a584b8d  apps/web/src/sdk/session-banner-template.ts
-f380b8908cf40db0883d1f22764838dcbeaeaec7bb4e536382668c4a30aed491  apps/web/src/sdk/session-heartbeat.css
+931b41c737ec049e57dec45714e30075b03f6f9a9e4574e5f457f9e1f8f11f49  apps/web/src/sdk/session-heartbeat.css
 ce10a2f014bf298765fa35afab6e774de384586108efda0650513c7dafb092d1  apps/web/src/sdk/session-heartbeat.ts
 389cdc610dddbd892b33f8f9158ba0021e46dafe3a51ae2bfd3c64796c27621d  apps/web/src/sdk/shell-ui.css
 ba8f1343ab3c125ee2d6cd5fcf12969b9bff45789a0b92aab7c368df85ce2f08  apps/web/src/sdk/shell-ui.d.ts
@@ -23,7 +23,7 @@ ba8f1343ab3c125ee2d6cd5fcf12969b9bff45789a0b92aab7c368df85ce2f08  apps/web/src/s
 ff4a2d378721ee18f6535a6a56b7c45ad8b99d413536165c42cfc204b3a86f6b  apps/web/src/sdk/theme.ts
 bff649f9392e3224d826afeecdb2764161c2de6754760bfa76bc4d6a26e57df3  docs/admin-api-access.md
 27bc58328f2f47b21083a4a6c606f12e0dad859e0280f219d56683cf0e66d8de  tools/database-postgres/libpq-options.json
-6a76ecee6322611aea71973ad61e141b7a1df81bbc75bb72b272a678ab0cd0e5  tools/sdk-compile-css.mjs
+97db6d18a32d3846bec080fb8ebe9e6bc34b2bcb0efe9c36699786f68fdfd005  tools/sdk-compile-css.mjs
 30f4611383aa30a15753789f40effde81332f2f8714e6d3b2940bf0fc4592377  vendor/contracts/sdk-version.txt
-b039ed61675a0ed406dd655710bfe4233dc1a072c1a322d0086a3df0b736f16e  vendor/sdk/yourworkspace-tokens-1.5.1.tgz
-0374a6e2bb49979d7a85bb6c57561ccb115fbef0a2f24862f93679384a0a44af  vendor/sdk/yourworkspace-ui-1.9.0.tgz
+b3eddf26aab3a68960b6c36d82ede54f0fe9096cab402e8dd416726c4944d5f2  vendor/sdk/yourworkspace-tokens-1.6.0.tgz
+14aa2f0026e4bf5a48073a705b25ec5c736f0a9c29d2ac568137aff4d74a961f  vendor/sdk/yourworkspace-ui-1.9.0.tgz

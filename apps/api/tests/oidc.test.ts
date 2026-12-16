@@ -524,42 +524,55 @@ test("standard external OIDC accepts a signed sub without email or YourSpace cla
   ]);
 });
 
-
 test("OIDC heartbeat has a fixed grace deadline, and a short outage can recover", async () => {
-  const fake = fakeYourSpace(nonce => ({iss:issuer,aud:"yourtask",exp:Math.floor(Date.now()/1000)+600,nonce,sub:"heartbeat",email:"heartbeat@example.com"}));
-  app = await createTestApp({yourspace:config,seedTestData:false,yourwiki:{mode:"off"}},
-    {provider:new OidcYourSpace(config,fake.fetchImpl),catalog:rotationCatalog("heartbeat")});
-  const {user} = await oidcCallback(fake);
-  let now=Date.now();
-  const clock=vi.spyOn(Date,"now").mockImplementation(()=>now);
-  const heartbeat=()=>user.request("GET","/api/session/heartbeat");
-  const csrfHeader=await csrf(user);
-  const save=()=>user.request("PATCH","/api/v1/me",{locale:"en"},csrfHeader);
+  const fake = fakeYourSpace((nonce) => ({
+    iss: issuer,
+    aud: "yourtask",
+    exp: Math.floor(Date.now() / 1000) + 600,
+    nonce,
+    sub: "heartbeat",
+    email: "heartbeat@example.com",
+  }));
+  app = await createTestApp(
+    { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+    { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("heartbeat") },
+  );
+  const { user } = await oidcCallback(fake);
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const heartbeat = () => user.request("GET", "/api/session/heartbeat");
+  const csrfHeader = await csrf(user);
+  const save = () => user.request("PATCH", "/api/v1/me", { locale: "en" }, csrfHeader);
   try {
-    const signedIn=(await heartbeat()).json();
-    expect(signedIn).toMatchObject({state:"ok",sessionId:expect.any(String)});
-    fake.signingState.unavailable=true;
-    const first=await heartbeat();
+    const signedIn = (await heartbeat()).json();
+    expect(signedIn).toMatchObject({ state: "ok", sessionId: expect.any(String) });
+    fake.signingState.unavailable = true;
+    const first = await heartbeat();
     expect(first.statusCode).toBe(503);
-    expect(first.json()).toMatchObject({expiresAt:now+30_000,sessionId:signedIn.sessionId});
-    now+=25_000;
+    expect(first.json()).toMatchObject({ expiresAt: now + 30_000, sessionId: signedIn.sessionId });
+    now += 25_000;
     expect((await heartbeat()).json().expiresAt).toBe(first.json().expiresAt);
-    const saved=await save();expect(saved.statusCode).toBe(200);expect(saved.json().user.locale).toBe("en");
-    fake.signingState.unavailable=false;
-    expect((await heartbeat()).json()).toMatchObject({state:"ok",sessionId:expect.any(String)});
-    fake.signingState.unavailable=true;
-    expect((await heartbeat()).json().expiresAt).toBe(now+30_000);
-    now+=30_000;
-    fake.signingState.unavailable=false;
+    const saved = await save();
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().user.locale).toBe("en");
+    fake.signingState.unavailable = false;
+    expect((await heartbeat()).json()).toMatchObject({ state: "ok", sessionId: expect.any(String) });
+    fake.signingState.unavailable = true;
+    expect((await heartbeat()).json().expiresAt).toBe(now + 30_000);
+    now += 30_000;
+    fake.signingState.unavailable = false;
     expect((await heartbeat()).statusCode).toBe(401);
     expect((await me(user)).statusCode).toBe(401);
     expect((await save()).statusCode).toBe(401);
-    const {user: newLogin}=await oidcCallback(fake);
-    const cookies=newLogin.jar.header();
-    const marked=(id:string)=>newLogin.request("GET","/api/session/heartbeat",undefined,{cookie:cookies+"; yws_expired_session="+id});
-    const fresh=(await marked(signedIn.sessionId)).json();
-    expect(fresh).toMatchObject({state:"ok",sessionId:expect.any(String)});
+    const { user: newLogin } = await oidcCallback(fake);
+    const cookies = newLogin.jar.header();
+    const marked = (id: string) =>
+      newLogin.request("GET", "/api/session/heartbeat", undefined, { cookie: cookies + "; yws_expired_session=" + id });
+    const fresh = (await marked(signedIn.sessionId)).json();
+    expect(fresh).toMatchObject({ state: "ok", sessionId: expect.any(String) });
     expect(fresh.sessionId).not.toBe(signedIn.sessionId);
     expect((await marked(fresh.sessionId)).statusCode).toBe(401);
-  } finally {clock.mockRestore();}
+  } finally {
+    clock.mockRestore();
+  }
 });

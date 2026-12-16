@@ -17,7 +17,14 @@ export type Profile = "development" | "test" | "production";
 
 export type YourSpaceConfig =
   | { mode: "dev" }
-  | { mode: "oidc"; issuer: string; clientId: string; clientSecret: string; scopes: string; statusUrl?: string | undefined };
+  | {
+      mode: "oidc";
+      issuer: string;
+      clientId: string;
+      clientSecret: string;
+      scopes: string;
+      statusUrl?: string | undefined;
+    };
 
 export interface AppConfig {
   profile: Profile;
@@ -338,11 +345,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     : (env.YOURTASK_DATABASE_URL ?? "").trim();
   if (databaseType === "postgres") {
     let url: URL;
-    try { url = new URL(databaseUrl); } catch { throw new ConfigError("YOURTASK_DATABASE_URL must use postgres or postgresql"); }
+    try {
+      url = new URL(databaseUrl);
+    } catch {
+      throw new ConfigError("YOURTASK_DATABASE_URL must use postgres or postgresql");
+    }
     if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || url.pathname.length < 2)
       throw new ConfigError("YOURTASK_DATABASE_URL must use postgres or postgresql");
   } else if (databaseUrl) throw new ConfigError("Integrated primary database does not use YOURTASK_DATABASE_URL");
-  if (env.YOURTASK_DATABASE_PATH?.includes("://")) throw new ConfigError("YOURTASK_DATABASE_PATH requires a filesystem path");
+  if (env.YOURTASK_DATABASE_PATH?.includes("://"))
+    throw new ConfigError("YOURTASK_DATABASE_PATH requires a filesystem path");
   const sessionType = env.YOURTASK_SESSION_TYPE ?? "integrated";
   if (!["integrated", "redis"].includes(sessionType))
     throw new ConfigError("YOURTASK_SESSION_TYPE must be integrated or redis");

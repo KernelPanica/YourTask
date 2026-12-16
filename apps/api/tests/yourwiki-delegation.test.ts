@@ -8,12 +8,21 @@ const config = { mode: "oidc" as const, issuer, clientId: "yourtask", clientSecr
 const tokenResponse = {
   access_token: "delegated-wiki-token",
   issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-  token_type: "Bearer", expires_in: 60, scope: "wiki:documents",
+  token_type: "Bearer",
+  expires_in: 60,
+  scope: "wiki:documents",
 };
 function space(overrides: Record<string, unknown> = {}, endpoint = `${issuer}/oauth/token`, status = 200) {
-  const fetcher = vi.fn(async (_input: unknown, init?: RequestInit) => init?.method === "POST"
-    ? Response.json({ ...tokenResponse, ...overrides }, { status })
-    : Response.json({ issuer, token_endpoint: endpoint, authorization_endpoint: `${issuer}/oauth/authorize`, jwks_uri: `${issuer}/oauth/jwks` }));
+  const fetcher = vi.fn(async (_input: unknown, init?: RequestInit) =>
+    init?.method === "POST"
+      ? Response.json({ ...tokenResponse, ...overrides }, { status })
+      : Response.json({
+          issuer,
+          token_endpoint: endpoint,
+          authorization_endpoint: `${issuer}/oauth/authorize`,
+          jwks_uri: `${issuer}/oauth/jwks`,
+        }),
+  );
   return { fetcher, provider: new OidcYourSpace(config, fetcher as typeof fetch) };
 }
 afterEach(() => vi.unstubAllGlobals());
@@ -28,19 +37,28 @@ describe("Wiki token exchange", () => {
     for (const [index, [url, init]] of posts.entries()) {
       expect(url).toBe(`${issuer}/oauth/token`);
       expect(init).toMatchObject({ redirect: "error", cache: "no-store" });
-      expect(new Headers(init?.headers).get("authorization")).toBe(`Basic ${Buffer.from("yourtask:secret").toString("base64")}`);
+      expect(new Headers(init?.headers).get("authorization")).toBe(
+        `Basic ${Buffer.from("yourtask:secret").toString("base64")}`,
+      );
       expect(Object.fromEntries(new URLSearchParams(String(init?.body)))).toEqual({
         grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
         subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
         subject_token: index === 0 ? "alice-session" : "bob-session",
-        audience: "yourwiki", scope: "wiki:documents",
+        audience: "yourwiki",
+        scope: "wiki:documents",
       });
     }
   });
   test.each([
-    { access_token: "" }, { access_token: "bad\ntoken" }, { token_type: "MAC" },
-    { issued_token_type: "id_token" }, { scope: "admin" }, { expires_in: 61 },
-    { expires_in: 0 }, { expires_in: 0.5 }, { expires_in: "60" },
+    { access_token: "" },
+    { access_token: "bad\ntoken" },
+    { token_type: "MAC" },
+    { issued_token_type: "id_token" },
+    { scope: "admin" },
+    { expires_in: 61 },
+    { expires_in: 0 },
+    { expires_in: 0.5 },
+    { expires_in: "60" },
   ])("rejects malformed or overprivileged response %j", async (invalid) => {
     await expect(space(invalid).provider.wikiAccessToken("session")).rejects.toThrow();
   });
@@ -63,16 +81,24 @@ test("Wiki calls use a new delegated token and internal API origin, retaining pu
   const fetcher = vi.fn(async () => Response.json({ id: "doc", state: "available" }));
   vi.stubGlobal("fetch", fetcher);
   const exchange = vi.fn(async (token: string) => `delegated-${token}`);
-  const wiki = new YourWikiApi("https://wiki.example", 3000, { apiUrl: "http://127.0.0.1:8080", accessToken: exchange });
+  const wiki = new YourWikiApi("https://wiki.example", 3000, {
+    apiUrl: "http://127.0.0.1:8080",
+    accessToken: exchange,
+  });
   expect(wiki.owns("https://wiki.example/documents/doc")).toBe(true);
   expect(wiki.owns("http://127.0.0.1:8080/documents/doc")).toBe(false);
   await wiki.document("doc", { token: "alice", subject: "a" });
   await wiki.resolve("https://wiki.example/documents/doc", { token: "bob", subject: "b" });
   await wiki.requestAccess("https://wiki.example/documents/doc", "Please", { token: "alice", subject: "a" });
   expect(exchange.mock.calls.map(([token]) => token)).toEqual(["alice", "bob", "alice"]);
-  expect(fetcher.mock.calls[0]).toEqual(["http://127.0.0.1:8080/api/internal/integrations/documents/doc", expect.objectContaining({
-    redirect: "error", cache: "no-store", headers: expect.objectContaining({ authorization: "Bearer delegated-alice" }),
-  })]);
+  expect(fetcher.mock.calls[0]).toEqual([
+    "http://127.0.0.1:8080/api/internal/integrations/documents/doc",
+    expect.objectContaining({
+      redirect: "error",
+      cache: "no-store",
+      headers: expect.objectContaining({ authorization: "Bearer delegated-alice" }),
+    }),
+  ]);
   exchange.mockRejectedValueOnce(new Error("denied"));
   await expect(wiki.document("doc", { token: "alice", subject: "a" })).rejects.toThrow(SignInAgainError);
   await expect(wiki.document("doc", { token: null, subject: "a" })).rejects.toThrow(SignInAgainError);
@@ -80,11 +106,21 @@ test("Wiki calls use a new delegated token and internal API origin, retaining pu
 });
 
 test("config separates stable public Wiki URL and internal API URL with OIDC client yourtask", () => {
-  const env = { NODE_ENV: "test", YOURTASK_YOURSPACE_MODE: "oidc", YOURTASK_YOURSPACE_ISSUER: issuer,
-    YOURTASK_YOURSPACE_CLIENT_ID: "yourtask", YOURTASK_YOURSPACE_CLIENT_SECRET: "secret",
-    YOURTASK_YOURWIKI_MODE: "api", YOURTASK_YOURWIKI_URL: "https://wiki.example",
-    YOURTASK_YOURWIKI_API_URL: "http://127.0.0.1:8080" };
-  expect(loadConfig(env).yourwiki).toEqual({ mode: "api", url: "https://wiki.example", apiUrl: "http://127.0.0.1:8080" });
+  const env = {
+    NODE_ENV: "test",
+    YOURTASK_YOURSPACE_MODE: "oidc",
+    YOURTASK_YOURSPACE_ISSUER: issuer,
+    YOURTASK_YOURSPACE_CLIENT_ID: "yourtask",
+    YOURTASK_YOURSPACE_CLIENT_SECRET: "secret",
+    YOURTASK_YOURWIKI_MODE: "api",
+    YOURTASK_YOURWIKI_URL: "https://wiki.example",
+    YOURTASK_YOURWIKI_API_URL: "http://127.0.0.1:8080",
+  };
+  expect(loadConfig(env).yourwiki).toEqual({
+    mode: "api",
+    url: "https://wiki.example",
+    apiUrl: "http://127.0.0.1:8080",
+  });
   expect(() => loadConfig({ ...env, YOURTASK_YOURSPACE_CLIENT_ID: "other" })).toThrow(/yourtask/);
   expect(() => loadConfig({ ...env, YOURTASK_YOURWIKI_API_URL: "http://internal.example" })).toThrow(/HTTPS/);
   expect(() => loadConfig({ ...env, YOURTASK_YOURWIKI_API_URL: "https://user:pass@wiki.example" })).toThrow(/password/);

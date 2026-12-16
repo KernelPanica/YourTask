@@ -70,14 +70,24 @@ function ScaleCard({ scale }: { scale: EstimateScale }) {
 
   return (
     <Card>
-      {isSuperadmin && !scale.system ? <ConfirmAction
-        open={confirming} onClose={() => setConfirming(false)}
-        title={t("common.delete")} description={<p>{`${t("common.delete")}: ${scale.name}?`}</p>}
-        confirmLabel={t("common.delete")} cancelLabel={t("common.cancel")} closeLabel={t("common.cancel")}
-        pending={remove.isPending} error={remove.isError ? errorText(remove.error) : undefined}
-        failureMessage={t("error.internal_error")}
-        onConfirm={async () => { await remove.mutateAsync(scale.id); setConfirming(false); }}
-      /> : null}
+      {isSuperadmin && !scale.system ? (
+        <ConfirmAction
+          open={confirming}
+          onClose={() => setConfirming(false)}
+          title={t("common.delete")}
+          description={<p>{`${t("common.delete")}: ${scale.name}?`}</p>}
+          confirmLabel={t("common.delete")}
+          cancelLabel={t("common.cancel")}
+          closeLabel={t("common.cancel")}
+          pending={remove.isPending}
+          error={remove.isError ? errorText(remove.error) : undefined}
+          failureMessage={t("error.internal_error")}
+          onConfirm={async () => {
+            await remove.mutateAsync(scale.id);
+            setConfirming(false);
+          }}
+        />
+      ) : null}
       <div className="person-card__head">
         <h2>{scale.name}</h2>
         {scale.system ? <Badge>{t("types.system")}</Badge> : null}

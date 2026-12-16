@@ -1,6 +1,12 @@
-import {apiSessionHeartbeatCss,apiSessionHeartbeatScript} from '../sdk-api-session-heartbeat.js';
-import {apiKeyColorMode,apiKeyPaletteCss} from '../api-key-palette.js';
-import {submitApiKeyForm,apiKeyRevokeRedirect,apiSessionScriptPath,apiKeyThemePath,apiKeyThemeScript} from '../sdk-api-key-management.js';
+import { apiSessionHeartbeatCss, apiSessionHeartbeatScript } from "../sdk-api-session-heartbeat.js";
+import { apiKeyColorMode, apiKeyPaletteCss } from "../api-key-palette.js";
+import {
+  submitApiKeyForm,
+  apiKeyRevokeRedirect,
+  apiSessionScriptPath,
+  apiKeyThemePath,
+  apiKeyThemeScript,
+} from "../sdk-api-key-management.js";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { requireSuperadmin } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
@@ -20,12 +26,23 @@ async function adminBeforeBody(request: FastifyRequest) {
 const scopeDescription =
   "Только чтение: tickets:read — GET /api/v1/external/tickets/:key (ключ, название, тип и статус доступного тикета). Без права изменений и доступа к другим API.";
 
-export const apiKeyRoutes: FastifyPluginAsync<{ db: Database; origin: string; ownerStatus?: ((id: string) => Promise<boolean>) | undefined }> = async (app, { db, origin, ownerStatus }) => {
+export const apiKeyRoutes: FastifyPluginAsync<{
+  db: Database;
+  origin: string;
+  ownerStatus?: ((id: string) => Promise<boolean>) | undefined;
+}> = async (app, { db, origin, ownerStatus }) => {
   const keys = productApiKeys(db);
-  app.get(apiSessionScriptPath, {schema:{hide:true}}, async (_request,reply) => reply.type('text/javascript; charset=utf-8').send(apiSessionHeartbeatScript('/login', 'returnTo')));
-  app.get(apiKeyThemePath, {schema:{hide:true}}, async (_request,reply) => reply.type("text/javascript; charset=utf-8").send(apiKeyThemeScript("YourTask",apiKeyColorMode)));
+  app.get(apiSessionScriptPath, { schema: { hide: true } }, async (_request, reply) =>
+    reply.type("text/javascript; charset=utf-8").send(apiSessionHeartbeatScript("/login", "returnTo")),
+  );
+  app.get(apiKeyThemePath, { schema: { hide: true } }, async (_request, reply) =>
+    reply.type("text/javascript; charset=utf-8").send(apiKeyThemeScript("YourTask", apiKeyColorMode)),
+  );
   app.get(apiKeyCssPath, { schema: { hide: true } }, async (_request, reply) =>
-    reply.type("text/css; charset=utf-8").header("Cache-Control", "no-store").send(apiKeyPaletteCss+'\n'+apiKeyStyles+'\n'+apiSessionHeartbeatCss),
+    reply
+      .type("text/css; charset=utf-8")
+      .header("Cache-Control", "no-store")
+      .send(apiKeyPaletteCss + "\n" + apiKeyStyles + "\n" + apiSessionHeartbeatCss),
   );
   app.addContentTypeParser(
     "application/x-www-form-urlencoded",
@@ -73,11 +90,12 @@ export const apiKeyRoutes: FastifyPluginAsync<{ db: Database; origin: string; ow
       reply.header("Cache-Control", "no-store").header("Referrer-Policy", "same-origin");
       try {
         const result = await submitApiKeyForm(body, {
-          issue: (label, expiry) => keys.issue(auth.realUser,label,expiry),
-          revoke: id => keys.revoke(auth.realUser,id),
+          issue: (label, expiry) => keys.issue(auth.realUser, label, expiry),
+          revoke: (id) => keys.revoke(auth.realUser, id),
         });
-        if (result.kind === 'revoked') return reply.redirect(apiKeyRevokeRedirect.location,apiKeyRevokeRedirect.status);
-        if (result.kind === 'invalid') throw new AppError(400,'bad_request',result.message);
+        if (result.kind === "revoked")
+          return reply.redirect(apiKeyRevokeRedirect.location, apiKeyRevokeRedirect.status);
+        if (result.kind === "invalid") throw new AppError(400, "bad_request", result.message);
         const issuedToken = result.token;
         return reply.type("text/html; charset=utf-8").send(
           renderApiKeyManagement({
@@ -133,8 +151,11 @@ export const apiKeyRoutes: FastifyPluginAsync<{ db: Database; origin: string; ow
           const owner = keys.ownerForToken(token);
           if (!owner) throw new AppError(401, "unauthenticated");
           let active: boolean;
-          try { active = await ownerStatus(owner); }
-          catch { throw new AppError(503, "identity_provider_error", "Current identity status is unavailable"); }
+          try {
+            active = await ownerStatus(owner);
+          } catch {
+            throw new AppError(503, "identity_provider_error", "Current identity status is unavailable");
+          }
           if (!active) throw new AppError(401, "unauthenticated");
         }
         return keys.ticket(token, (request.params as { key: string }).key);

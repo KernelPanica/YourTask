@@ -53,7 +53,9 @@ try {
     cwd: root,
     env: {
       ...process.env,
-      ...(scratch ? { YOURTASK_E2E_DATA_DIR: scratch, YOURTASK_E2E_PORT: process.env.YOURTASK_E2E_PORT ?? "3102" } : {}),
+      ...(scratch
+        ? { YOURTASK_E2E_DATA_DIR: scratch, YOURTASK_E2E_PORT: process.env.YOURTASK_E2E_PORT ?? "3102" }
+        : {}),
     },
     stdio: "inherit",
   });

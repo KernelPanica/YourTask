@@ -265,13 +265,16 @@ describe("notification email", () => {
     const id = f.queue(f.now - 16 * 60_000);
     let started!: (message: EmailMessage) => void;
     let failDelivery!: (error: Error) => void;
-    const pending = new Promise<EmailMessage>((resolve) => { started = resolve; });
+    const pending = new Promise<EmailMessage>((resolve) => {
+      started = resolve;
+    });
     const abandoned = createEmailWorker(app.db, {
       transport: {
-        send: (message) => new Promise((_resolve, reject) => {
-          failDelivery = reject;
-          started(message);
-        }),
+        send: (message) =>
+          new Promise((_resolve, reject) => {
+            failDelivery = reject;
+            started(message);
+          }),
       },
       from: "notifications@example.test",
       publicUrl: "https://task.example.test",
@@ -295,7 +298,8 @@ describe("notification email", () => {
   test("an expired final attempt exhausts the retry budget", async () => {
     const f = await fixture();
     const id = f.queue(f.now - 16 * 60_000);
-    app.db.prepare("UPDATE event_queue SET attempts=10,lease_until=?,next_attempt_at=? WHERE id=?")
+    app.db
+      .prepare("UPDATE event_queue SET attempts=10,lease_until=?,next_attempt_at=? WHERE id=?")
       .run(f.now, f.now - 5000, id);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);

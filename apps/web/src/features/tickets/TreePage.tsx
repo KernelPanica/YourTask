@@ -5,7 +5,7 @@ import { useMemo, useState, type CSSProperties, type DragEvent, type FormEvent }
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { TicketTree, TreeNode } from "@yourtask/contracts";
 import { useMoveTickets, useSpace, useTicketTypes, useTree, useWrapTickets } from "../../api/hooks";
-import { Badge, Button, Input, Select } from "../../components/ui";
+import { Badge, Button, Input } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n } from "../../i18n";
 import { Notice, PageHeader, useErrorText } from "../directory/shared";

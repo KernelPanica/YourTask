@@ -162,45 +162,56 @@ test("non-touching validation cannot keep an idle session alive", async () => {
 
 test("integrated bulk revocation marks only the selected user's sessions", async () => {
   app = await createTestApp();
-  const first = (await signIn(app, {login:"anna"})).user;
-  const second = (await signIn(app, {login:"anna"})).user;
-  const outsider = (await signIn(app, {login:"ben"})).user;
-  const a = (await me(first)).json().session.id, b = (await me(second)).json().session.id;
+  const first = (await signIn(app, { login: "anna" })).user;
+  const second = (await signIn(app, { login: "anna" })).user;
+  const outsider = (await signIn(app, { login: "ben" })).user;
+  const a = (await me(first)).json().session.id,
+    b = (await me(second)).json().session.id;
   const other = (await me(outsider)).json().session.id;
-  const marker = (id: string) => app.db.prepare("SELECT revoked_at AS marker FROM sessions WHERE id=?").get(id) as {marker: number | null};
-  expect((await first.request("POST", "/api/v1/me/sessions/revoke-others", undefined, await csrf(first))).json()).toEqual({revoked:1});
+  const marker = (id: string) =>
+    app.db.prepare("SELECT revoked_at AS marker FROM sessions WHERE id=?").get(id) as { marker: number | null };
+  expect(
+    (await first.request("POST", "/api/v1/me/sessions/revoke-others", undefined, await csrf(first))).json(),
+  ).toEqual({ revoked: 1 });
   expect(marker(a).marker).toBeNull();
   expect(marker(b).marker).not.toBeNull();
   expect(marker(other).marker).toBeNull();
   expect((await me(second)).statusCode).toBe(401);
   expect((await me(outsider)).statusCode).toBe(200);
-  expect((await first.request("POST", "/api/v1/me/sessions/revoke-all", undefined, await csrf(first))).json()).toEqual({revoked:1});
+  expect((await first.request("POST", "/api/v1/me/sessions/revoke-all", undefined, await csrf(first))).json()).toEqual({
+    revoked: 1,
+  });
   expect(marker(a).marker).not.toBeNull();
   expect(marker(other).marker).toBeNull();
   expect((await me(first)).statusCode).toBe(401);
   expect((await me(outsider)).statusCode).toBe(200);
 });
 
-
-test.skipIf(!!process.env.TEST_POSTGRES_SUITE_URL)("integrated sessions and revocation survive a SQLite reopen", async () => {
-  const root = await mkdtemp(join(tmpdir(), "task-session-contract-"));
-  const config = { databasePath: join(root, "task.db") };
-  try {
-    app = await createTestApp(config);
-    const first = (await signIn(app)).user;
-    const second = (await signIn(app)).user;
-    await app.close();
-    app = await createTestApp(config);
-    const active = client(app, first.jar), other = client(app, second.jar);
-    expect((await me(active)).statusCode).toBe(200);
-    expect((await me(other)).statusCode).toBe(200);
-    expect((await active.request("POST", "/api/v1/me/sessions/revoke-others", undefined, await csrf(active))).statusCode).toBe(200);
-    await app.close();
-    app = await createTestApp(config);
-    expect((await me(client(app, first.jar))).statusCode).toBe(200);
-    expect((await me(client(app, second.jar))).statusCode).toBe(401);
-  } finally {
-    await app?.close();
-    await rm(root,{recursive:true,force:true});
-  }
-});
+test.skipIf(!!process.env.TEST_POSTGRES_SUITE_URL)(
+  "integrated sessions and revocation survive a SQLite reopen",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "task-session-contract-"));
+    const config = { databasePath: join(root, "task.db") };
+    try {
+      app = await createTestApp(config);
+      const first = (await signIn(app)).user;
+      const second = (await signIn(app)).user;
+      await app.close();
+      app = await createTestApp(config);
+      const active = client(app, first.jar),
+        other = client(app, second.jar);
+      expect((await me(active)).statusCode).toBe(200);
+      expect((await me(other)).statusCode).toBe(200);
+      expect(
+        (await active.request("POST", "/api/v1/me/sessions/revoke-others", undefined, await csrf(active))).statusCode,
+      ).toBe(200);
+      await app.close();
+      app = await createTestApp(config);
+      expect((await me(client(app, first.jar))).statusCode).toBe(200);
+      expect((await me(client(app, second.jar))).statusCode).toBe(401);
+    } finally {
+      await app?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

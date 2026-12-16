@@ -1,4 +1,4 @@
-import {appliedPrefix} from "./sdk-postgres-migration-ledger.js";
+import { appliedPrefix } from "./sdk-postgres-migration-ledger.js";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -20,12 +20,18 @@ export function migratePostgres(db: PostgresDatabase, folder = postgresMigration
   db.transaction(() => {
     // Transaction-level advisory locks release even after process/network failure.
     db.query("SELECT pg_advisory_xact_lock(1498696531, 1413567307)", [], { timeoutMs: 120000 });
-    const target = db.prepare(`SELECT current_schema() AS name,
+    const target = db
+      .prepare(
+        `SELECT current_schema() AS name,
       EXISTS (SELECT 1 FROM pg_class WHERE relnamespace=current_schema()::regnamespace
               AND relname='yourtask_migrations' AND relkind='r') AS installed,
       EXISTS (SELECT 1 FROM pg_class WHERE relnamespace=current_schema()::regnamespace
-              AND relkind IN ('r','p','v','m','S','f')) AS populated`).get() as {
-      name: string | null; installed: boolean; populated: boolean;
+              AND relkind IN ('r','p','v','m','S','f')) AS populated`,
+      )
+      .get() as {
+      name: string | null;
+      installed: boolean;
+      populated: boolean;
     };
     if (!target.name || target.name.startsWith("pg_") || target.name === "information_schema")
       throw new Error("PostgreSQL requires a writable application schema");
@@ -39,7 +45,7 @@ export function migratePostgres(db: PostgresDatabase, folder = postgresMigration
       version: string;
       checksum: string;
     }[];
-    const count=appliedPrefix(migrations,applied);
+    const count = appliedPrefix(migrations, applied);
     for (const migration of migrations.slice(count)) {
       db.query(migration.sql, [], { timeoutMs: 120000 });
       db.prepare("INSERT INTO yourtask_migrations (version,checksum) VALUES (?,?)").run(

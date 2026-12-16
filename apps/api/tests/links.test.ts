@@ -259,7 +259,9 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     });
     const linkId = added.body.items[0]!.id;
     expect(added.body.items[0]?.title).toBe("ТехГДД: камера");
-    const anna = app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-anna'").get() as { id: string };
+    const anna = app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-anna'").get() as {
+      id: string;
+    };
     for (const lens of [
       { kind: "person", id: anna.id, show: true },
       { kind: "profile", id: "profile-member", show: true },
@@ -268,7 +270,9 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
       const seen = await items(admin, story.key);
       expect(seen[0]).toMatchObject({ title: null, document: null, unavailable: "sign_in_again" });
       expect(JSON.stringify(seen)).not.toContain("ТехГДД");
-      expect((await send(admin, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBeGreaterThanOrEqual(400);
+      expect((await send(admin, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBeGreaterThanOrEqual(
+        400,
+      );
       expect((await send(admin, "DELETE", "/api/v1/me/lens")).status).toBe(204);
     }
     expect((await items(admin, story.key))[0]?.title).toBe("ТехГДД: камера");

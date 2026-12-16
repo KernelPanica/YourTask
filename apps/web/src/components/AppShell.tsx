@@ -84,7 +84,8 @@ export function AppShell({ me }: { me: Me }) {
     ? "tree"
     : boardId && activeSpace
       ? "boards"
-      : requestedSpaceTab && ["overview", "boards", "tickets", "milestones", "links", "settings"].includes(requestedSpaceTab)
+      : requestedSpaceTab &&
+          ["overview", "boards", "tickets", "milestones", "links", "settings"].includes(requestedSpaceTab)
         ? requestedSpaceTab
         : new URLSearchParams(location.search).has("q")
           ? "tickets"
@@ -145,23 +146,21 @@ export function AppShell({ me }: { me: Me }) {
   const meLinks = [{ to: "/settings/sessions", label: t("shell.sessions"), icon: DeviceMobile, end: false }];
   const processEditor = { to: "/process-hints", label: t("shell.processHints"), icon: ChatText, end: false };
   const canConfigureProcess =
-    !me.lens &&
-    (canAdminister || spaces.data?.items.some((space) => space.rights?.includes("configure")));
-  const setup =
-    canAdminister
-      ? [
-          { to: "/types", label: t("shell.types"), icon: Shapes, end: false },
-          { to: "/fields", label: t("shell.fields"), icon: Rows, end: false },
-          ...(canConfigureProcess ? [processEditor] : []),
-          { to: "/estimates", label: t("shell.estimates"), icon: Ruler, end: false },
-          { to: "/link-types", label: t("shell.linkTypes"), icon: LinkSimple, end: false },
-          { to: "/attachment-settings", label: t("shell.attachments"), icon: Paperclip, end: false },
-          { to: "/tags", label: t("ticket.tags"), icon: Shapes, end: false },
-          { to: "/access", label: t("shell.access"), icon: LockSimple, end: false },
-        ]
-      : canConfigureProcess
-        ? [processEditor]
-        : [];
+    !me.lens && (canAdminister || spaces.data?.items.some((space) => space.rights?.includes("configure")));
+  const setup = canAdminister
+    ? [
+        { to: "/types", label: t("shell.types"), icon: Shapes, end: false },
+        { to: "/fields", label: t("shell.fields"), icon: Rows, end: false },
+        ...(canConfigureProcess ? [processEditor] : []),
+        { to: "/estimates", label: t("shell.estimates"), icon: Ruler, end: false },
+        { to: "/link-types", label: t("shell.linkTypes"), icon: LinkSimple, end: false },
+        { to: "/attachment-settings", label: t("shell.attachments"), icon: Paperclip, end: false },
+        { to: "/tags", label: t("ticket.tags"), icon: Shapes, end: false },
+        { to: "/access", label: t("shell.access"), icon: LockSimple, end: false },
+      ]
+    : canConfigureProcess
+      ? [processEditor]
+      : [];
 
   const renderLinks = (items: typeof organization) =>
     items.map(({ to, label, icon: Icon, end }) => (
@@ -183,9 +182,7 @@ export function AppShell({ me }: { me: Me }) {
     return (
       <NavLink
         aria-label={label}
-        className={({ isActive }) =>
-          `app-navigation__link app-navigation__link--board ${isActive ? "is-active" : ""}`
-        }
+        className={({ isActive }) => `app-navigation__link app-navigation__link--board ${isActive ? "is-active" : ""}`}
         key={board.id}
         title={label}
         to={`/boards/${board.id}`}
@@ -403,7 +400,9 @@ export function AppShell({ me }: { me: Me }) {
         <div className="app-header" data-yws-session-host="" ref={header}>
           <LensBanner me={me} />
         </div>
-        {activeSpace ? <SpaceWorkspaceNav compact={Boolean(boardId)} activeTab={activeSpaceTab} space={activeSpace} /> : null}
+        {activeSpace ? (
+          <SpaceWorkspaceNav compact={Boolean(boardId)} activeTab={activeSpaceTab} space={activeSpace} />
+        ) : null}
         <main className="app-main" id="main-content" tabIndex={-1}>
           <Outlet />
         </main>

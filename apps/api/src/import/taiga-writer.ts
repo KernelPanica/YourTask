@@ -359,7 +359,10 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
           emit({ kind: "ticket", sourceKey: ticket.sourceKey, state: "updated", targetId: old });
           spaces.add(space.id);
           for (const alias of ticket.aliases)
-            db.prepare(`INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?) ON CONFLICT DO NOTHING`).run(old, alias);
+            db.prepare(`INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?) ON CONFLICT DO NOTHING`).run(
+              old,
+              alias,
+            );
           // Historical rows remain append-only. New comments/events are reconciled below.
           reconcileChildren(ticket, old);
           continue;
@@ -459,7 +462,10 @@ export function writeTaiga(db: Database, input: TaigaImport, report: ReportImpor
         }
         reconcileChildren(ticket, id);
         for (const alias of ticket.aliases)
-          db.prepare(`INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)  ON CONFLICT DO NOTHING`).run(id, alias);
+          db.prepare(`INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)  ON CONFLICT DO NOTHING`).run(
+            id,
+            alias,
+          );
       }
       for (const relation of input.relations) {
         if (existing("link", relation.sourceKey, relation)) continue;

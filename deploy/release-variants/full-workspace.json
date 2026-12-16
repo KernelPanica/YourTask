@@ -4,11 +4,7 @@
   "variant": "full-workspace",
   "description": "Configure connections to the other services in YourWorkspace.",
   "identity": "yourspace",
-  "integrations": [
-    "YourSpace",
-    "YourWiki",
-    "YourDash"
-  ],
+  "integrations": ["YourSpace", "YourWiki", "YourDash"],
   "authenticationDefaults": {
     "YOURTASK_AUTH_PROVIDER": "yourspace"
   },

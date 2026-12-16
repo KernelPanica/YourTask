@@ -54,7 +54,9 @@ export function SpacePage() {
               {isSuperadmin || space.data.rights.includes("configure") ? (
                 <SpaceSchemes spaceId={space.data.id} />
               ) : null}
-              {isSuperadmin || space.data.rights.includes("configure") ? <SpaceAutomations spaceId={space.data.id} /> : null}
+              {isSuperadmin || space.data.rights.includes("configure") ? (
+                <SpaceAutomations spaceId={space.data.id} />
+              ) : null}
               <SpaceTemplatePanel spaceId={space.data.id} canManageTemplate={isSuperadmin} />
             </section>
           ) : null}

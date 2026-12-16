@@ -43,7 +43,7 @@ export function TicketMarkdownEditor({
   const { locale } = useI18n();
   const people = usePeople();
   return (
-    <div className="ticket-markdown-field" data-session-draft={readOnly?undefined:""}>
+    <div className="ticket-markdown-field" data-session-draft={readOnly ? undefined : ""}>
       <span className="ui-field__label">{label}</span>
       <MarkdownEditor
         source={value}

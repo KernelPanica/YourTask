@@ -81,7 +81,9 @@ export function CatalogReportPage() {
                     <td data-label={t("catalog.match")}>
                       <Badge variant={VARIANT[row.match]}>{t(`catalog.match.${row.match}` as MessageKey)}</Badge>
                     </td>
-                    <td data-label={t("catalog.action")}>{row.match === "unresolved" ? <ResolveRow row={row} /> : "—"}</td>
+                    <td data-label={t("catalog.action")}>
+                      {row.match === "unresolved" ? <ResolveRow row={row} /> : "—"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -23,7 +23,9 @@ test.skipIf(!url)("migration ledger upgrades atomically, is repeatable and rejec
     writeFileSync(join(folder, "0000_start.sql"), "CREATE TABLE fixture (id text PRIMARY KEY, value text NOT NULL);");
     db.exec("CREATE TABLE unrelated(id integer)");
     expect(() => migratePostgres(db, folder)).toThrow(/nonempty foreign/);
-    expect(db.prepare("SELECT to_regclass(?) AS ledger").get(schema + ".yourtask_migrations")).toEqual({ledger: null});
+    expect(db.prepare("SELECT to_regclass(?) AS ledger").get(schema + ".yourtask_migrations")).toEqual({
+      ledger: null,
+    });
     db.exec("DROP TABLE unrelated");
     migratePostgres(db, folder);
     migratePostgres(db, folder);

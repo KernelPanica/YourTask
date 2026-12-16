@@ -1,3 +1,4 @@
+import type { ImportEntry } from "../src/import/model.js";
 import { expect, test } from "vitest";
 import { parseRoadmap, readRoadmapInput } from "../src/import/roadmap.js";
 
@@ -84,7 +85,7 @@ test("applies dates and estimates once, reports ambiguous references and respect
     const input = {
       rows: [{ project: "Demo", ref: 7, startDate: "2026-12-01", endDate: "2026-12-08", size: "M", group: "Core" }],
     };
-    const entries: import("../src/import/model.js").ImportEntry[] = [];
+    const entries: ImportEntry[] = [];
     const options = { actor, keyPrefix: "AOS", namespace: "demo" };
     importRoadmap(app.db, input, (entry) => entries.push(entry), options);
     expect(entries.some((entry) => entry.state === "updated")).toBe(true);
@@ -165,7 +166,7 @@ test("creates ordinary masked absences only for explicitly mapped people and per
     const outsider = people.find((person) => person.name.includes("Вера"))!;
     app.db.prepare("UPDATE users SET is_test = 1 WHERE id = ?").run(outsider.id);
     outsider.isTest = true;
-    const entries: import("../src/import/model.js").ImportEntry[] = [];
+    const entries: ImportEntry[] = [];
     const input = {
       rows: [
         {

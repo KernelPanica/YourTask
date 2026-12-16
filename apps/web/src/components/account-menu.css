@@ -1,6 +1,27 @@
-.task-account{min-width:0}
-.task-account .shell-profile-panel{width:min(16rem,calc(100vw - 24px));font-size:var(--text-sm)}
-.task-account .shell-avatar{width:28px;height:28px;font-size:var(--text-xs)}
-.task-account [data-task-account-error] p{margin:var(--space-2);color:var(--color-danger);font-size:var(--text-xs)}
-.task-account .shell-profile-item[aria-disabled=true]{opacity:.6;cursor:wait}
-@media(max-width:600px){.task-account .shell-profile-trigger,.task-account .shell-profile-item{min-height:44px}}
+.task-account {
+  min-width: 0;
+}
+.task-account .shell-profile-panel {
+  width: min(16rem, calc(100vw - 24px));
+  font-size: var(--text-sm);
+}
+.task-account .shell-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: var(--text-xs);
+}
+.task-account [data-task-account-error] p {
+  margin: var(--space-2);
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+}
+.task-account .shell-profile-item[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
+}
+@media (max-width: 600px) {
+  .task-account .shell-profile-trigger,
+  .task-account .shell-profile-item {
+    min-height: 44px;
+  }
+}

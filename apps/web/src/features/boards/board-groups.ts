@@ -16,9 +16,11 @@ export function groupBoards(boards: readonly BoardSummary[], locale: string) {
   const compare = new Intl.Collator(locale, { numeric: true }).compare;
   return {
     personal: personal.sort((a, b) => Number(b.kind === "mine") - Number(a.kind === "mine") || compare(a.name, b.name)),
-    spaces: [...spaces.values()].sort((a, b) => compare(a.name, b.name)).map((group) => ({
-      ...group,
-      boards: group.boards.sort((a, b) => compare(a.name, b.name)),
-    })),
+    spaces: [...spaces.values()]
+      .sort((a, b) => compare(a.name, b.name))
+      .map((group) => ({
+        ...group,
+        boards: group.boards.sort((a, b) => compare(a.name, b.name)),
+      })),
   };
 }

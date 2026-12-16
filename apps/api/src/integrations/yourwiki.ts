@@ -290,10 +290,9 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
       "UPDATE dev_yourwiki_documents SET title = coalesce(nullif(trim(?), ''), title), state = ?, open_to_all = ?, updated_at = ? WHERE id = ?",
     ).run(body.title ?? "", state, body.open ? 1 : 0, Date.now(), id);
     if (body.grant?.trim()) {
-      db.prepare(`INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0) ON CONFLICT DO NOTHING`).run(
-        id,
-        body.grant.trim(),
-      );
+      db.prepare(
+        `INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0) ON CONFLICT DO NOTHING`,
+      ).run(id, body.grant.trim());
       db.prepare("DELETE FROM dev_yourwiki_requests WHERE document_id = ? AND subject = ?").run(id, body.grant.trim());
     }
     return reply.redirect(P, 303);

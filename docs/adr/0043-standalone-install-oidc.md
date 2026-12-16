@@ -14,7 +14,7 @@ integration. `external` uses only standard OIDC discovery, code exchange and JWK
 with RS256 signatures, issuer/audience/nonce/expiration validation and S256 PKCE.
 External sign-in never requires the YourSpace directory, role claim, products endpoint
 or token exchange. Userinfo is not required: sub is mandatory, email optional.
-External provider credentials use YOURTASK*OIDC*_; existing YOURSPACE\__ remains
+External provider credentials use YOURTASK*OIDC*\_; existing YOURSPACE\_\_ remains
 compatible. HTTPS and production stub/test-data prohibitions remain in force.
 
 Migration 0043 adds issuer/sub identity bindings referencing the existing user ID.

@@ -189,8 +189,7 @@ function CreateTicketDialog({
   const [description, setDescription] = useState("");
   const [typeId, setTypeId] = useState("");
   const [templateId, setTemplateId] = useState("");
-  const type =
-    types.find((item) => item.id === typeId) ?? types.find((item) => item.key === "task") ?? types[0];
+  const type = types.find((item) => item.id === typeId) ?? types.find((item) => item.key === "task") ?? types[0];
   const templates = type?.templates ?? [];
   const isAbsence = type?.key.toLowerCase() === "absence";
   const me = useMe();
@@ -220,7 +219,12 @@ function CreateTicketDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!type || create.isPending || (isAbsence ? !absenceReady : !title.trim() || description.length > DESCRIPTION_LIMIT)) return;
+    if (
+      !type ||
+      create.isPending ||
+      (isAbsence ? !absenceReady : !title.trim() || description.length > DESCRIPTION_LIMIT)
+    )
+      return;
     create.mutate(
       isAbsence
         ? {

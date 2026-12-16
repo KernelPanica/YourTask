@@ -36,10 +36,7 @@ export function AbsenceFields({
         value={value.personId}
         disabled={personDisabled}
         onChange={(personId) => onChange({ personId })}
-        options={[
-          { value: "", label: "—" },
-          ...people.map((person) => ({ value: person.id, label: person.name })),
-        ]}
+        options={[{ value: "", label: "—" }, ...people.map((person) => ({ value: person.id, label: person.name }))]}
       />
       <div className="ticket-create-fields">
         <Input

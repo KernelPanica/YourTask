@@ -1,4 +1,4 @@
-import { directorySearch } from './sdk-directory-search.js';
+import { directorySearch } from "./sdk-directory-search.js";
 import { recordSecurityEvent } from "../security/audit.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -180,8 +180,7 @@ export function peopleService(db: Database, catalog: CatalogSync) {
     }
   }
 
-  const select =
-    `SELECT u.id, u.name, u.email, u.locale, u.role, u.wip_limit, u.yourspace_subject, u.deactivated_at, p.full_name AS "fullName", p.nickname, p.username FROM users u LEFT JOIN catalog_profiles p ON p.user_id = u.id`;
+  const select = `SELECT u.id, u.name, u.email, u.locale, u.role, u.wip_limit, u.yourspace_subject, u.deactivated_at, p.full_name AS "fullName", p.nickname, p.username FROM users u LEFT JOIN catalog_profiles p ON p.user_id = u.id`;
 
   const service = {
     /** По умолчанию — только активные: их можно назначать. Деактивированные — по includeDeactivated. */
@@ -195,12 +194,14 @@ export function peopleService(db: Database, catalog: CatalogSync) {
              ORDER BY lower(u.name) LIMIT 5000`,
           )
           .all() as (PersonRow & { fullName: string | null; nickname: string | null; username: string | null })[]
-      ).filter(row => matches({
-        displayName: row.name,
-        fullName: row.fullName,
-        nickname: row.nickname,
-        username: row.username,
-      }));
+      ).filter((row) =>
+        matches({
+          displayName: row.name,
+          fullName: row.fullName,
+          nickname: row.nickname,
+          username: row.username,
+        }),
+      );
       return hydrate(viewer, rows.slice(0, 1000));
     },
     get(viewer: UserRow, id: string): Person {

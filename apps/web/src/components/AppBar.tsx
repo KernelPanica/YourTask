@@ -32,14 +32,18 @@ export function AppBar({ end }: { end?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const [markHost, setMarkHost] = useState<Element | null>(null);
   const markup = useMemo(() => {
-    const list = sortProducts(sites.data?.products.length ? sites.data.products : FALLBACK.filter((item) => item.id === CURRENT_SITE || item.url));
+    const list = sortProducts(
+      sites.data?.products.length
+        ? sites.data.products
+        : FALLBACK.filter((item) => item.id === CURRENT_SITE || item.url),
+    );
     const shown = list.some((item) => item.id === CURRENT_SITE) ? list : [...list, FALLBACK[1] as SiteProduct];
     return renderProductSwitcher({
       currentId: CURRENT_SITE,
       label: t("appbar.sites"),
       openLabel: t("appbar.open"),
       currentLabel: t("appbar.current"),
-      triggerMarkHtml: '<span data-task-brand-slot></span>',
+      triggerMarkHtml: "<span data-task-brand-slot></span>",
       products: shown.map((item) => ({
         id: item.id,
         name: item.name,
@@ -60,7 +64,9 @@ export function AppBar({ end }: { end?: ReactNode }) {
     <nav aria-label={t("appbar.sites")} className="appbar">
       <div ref={host} dangerouslySetInnerHTML={{ __html: markup }} />
       {markHost ? createPortal(<BrandMark size={28} />, markHost) : null}
-      <div className="appbar-end" data-slot="appbar-end">{end}</div>
+      <div className="appbar-end" data-slot="appbar-end">
+        {end}
+      </div>
     </nav>
   );
 }

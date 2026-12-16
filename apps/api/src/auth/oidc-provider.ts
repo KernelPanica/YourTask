@@ -231,8 +231,13 @@ export class OidcYourSpace implements IdentityProvider {
     const issuer = this.config.issuer.replace(/\/+$/, "");
     const hasUserinfo = userinfo && safeEndpoint(userinfo, this.config.issuer);
     const response = await this.fetchImpl(hasUserinfo ? userinfo : `${issuer}/.well-known/openid-configuration`, {
-      redirect: "error", signal: AbortSignal.timeout(2500), cache: "no-store",
-      headers: { "cache-control": "no-cache", ...(hasUserinfo && accessToken ? { authorization: `Bearer ${accessToken}` } : {}) },
+      redirect: "error",
+      signal: AbortSignal.timeout(2500),
+      cache: "no-store",
+      headers: {
+        "cache-control": "no-cache",
+        ...(hasUserinfo && accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      },
     });
     if (hasUserinfo && (response.status === 401 || response.status === 403)) return accessToken === null;
     if (!response.ok) throw new IdentityProviderError("The issuer is unavailable", false);
@@ -251,7 +256,9 @@ export class OidcYourSpace implements IdentityProvider {
       throw new IdentityProviderError("Issuer has no usable UserInfo endpoint", false);
     try {
       const response = await this.fetchImpl(endpoint, {
-        ...oidcRequest(), cache: "no-store", headers: { authorization: `Bearer ${token}`, "cache-control": "no-cache" },
+        ...oidcRequest(),
+        cache: "no-store",
+        headers: { authorization: `Bearer ${token}`, "cache-control": "no-cache" },
       });
       if (response.status === 401 || response.status === 403)
         throw new IdentityProviderError("Issuer rejected the active credentials", true);
@@ -274,7 +281,13 @@ export class OidcYourSpace implements IdentityProvider {
   }
 
   directoryStatus(subject: string) {
-    return yourSpaceSubjectStatus(this.fetchImpl, this.config.issuer, this.config.clientId, this.config.clientSecret, subject);
+    return yourSpaceSubjectStatus(
+      this.fetchImpl,
+      this.config.issuer,
+      this.config.clientId,
+      this.config.clientSecret,
+      subject,
+    );
   }
 
   async exchange({ code, codeVerifier, redirectUri, nonce }: CodeExchange): Promise<Identity> {

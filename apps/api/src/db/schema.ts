@@ -47,7 +47,9 @@ export const productApiKeys = sqliteTable("product_api_keys", {
   tokenHash: text("token_hash").notNull().unique(),
   audience: text("audience").notNull(),
   operations: text("operations").notNull(),
-  ownerId: text("owner_id").notNull().references(() => users.id),
+  ownerId: text("owner_id")
+    .notNull()
+    .references(() => users.id),
   createdAt: integer("created_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
   revokedAt: integer("revoked_at"),

@@ -19,7 +19,9 @@ export function isErrorCode(value: unknown): value is ErrorCode {
 
 let csrfToken: string | null = null;
 let sessionExpired = false;
-export function setSessionExpired(expired: boolean) { sessionExpired = expired; }
+export function setSessionExpired(expired: boolean) {
+  sessionExpired = expired;
+}
 export function setCsrfToken(token: string | null) {
   csrfToken = token;
 }

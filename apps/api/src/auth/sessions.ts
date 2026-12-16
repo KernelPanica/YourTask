@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { CSRF_HEADER, type LoginMethod, type SessionInfo } from "@yourtask/contracts";
 import type { Orm } from "../db/index.js";
-import { sessions, users } from "../db/schema.js";
+import { type sessions, users } from "../db/schema.js";
 import { createSessionRepository } from "./installed-sessions.js";
 import { AppError } from "../errors.js";
 
@@ -158,10 +158,14 @@ export class SessionStore {
 
   identityTokens(userId: string): string[] {
     const now = Date.now();
-    return this.repository.list(userId)
-      .filter(session => session.revokedAt === null && session.expiresAt > now && now - session.lastSeenAt < this.idleMinutes * 60_000)
+    return this.repository
+      .list(userId)
+      .filter(
+        (session) =>
+          session.revokedAt === null && session.expiresAt > now && now - session.lastSeenAt < this.idleMinutes * 60_000,
+      )
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
-      .flatMap(session => {
+      .flatMap((session) => {
         const token = this.yourspaceToken(session);
         return token ? [token] : [];
       });

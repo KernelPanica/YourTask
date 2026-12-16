@@ -108,11 +108,7 @@ function CreateAction({ action, ticket, spaceId, onDone }: Props) {
   if (!space) return <p role="status">{t("palette.noCreateSpace")}</p>;
   if (!type) return <p role="status">{t("palette.noQuickTypes")}</p>;
   const label =
-    action === "child"
-      ? t("relations.newChild")
-      : action === "parent"
-        ? t("relations.newParent")
-        : t("tickets.create");
+    action === "child" ? t("relations.newChild") : action === "parent" ? t("relations.newParent") : t("tickets.create");
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!ready || !space || !type || create.isPending) return;
@@ -167,12 +163,7 @@ function CreateAction({ action, ticket, spaceId, onDone }: Props) {
         disabled={create.isPending}
       >
         <div className="yws-create-record-selectors">
-          <TicketTypeSelect
-            label={t("tickets.type")}
-            types={allowedTypes}
-            value={type.id}
-            onChange={setSelectedType}
-          />
+          <TicketTypeSelect label={t("tickets.type")} types={allowedTypes} value={type.id} onChange={setSelectedType} />
           <OptionPicker
             label={t("search.space")}
             value={space.id}
@@ -188,9 +179,7 @@ function CreateAction({ action, ticket, spaceId, onDone }: Props) {
               people={people.data?.items ?? []}
             />
             {people.isPending ? <Loading /> : null}
-            {people.isError ? (
-              <ErrorState error={people.error} onRetry={() => void people.refetch()} />
-            ) : null}
+            {people.isError ? <ErrorState error={people.error} onRetry={() => void people.refetch()} /> : null}
           </>
         ) : null}
         <ParentSuggestions suggestions={suggestions} />

@@ -1,4 +1,4 @@
-import './sdk/session-heartbeat.css';
+import "./sdk/session-heartbeat.css";
 import "@fontsource-variable/ibm-plex-sans";
 import "@yourworkspace/tokens/styles.css";
 import "@yourworkspace/ui/styles.css";

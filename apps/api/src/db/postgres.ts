@@ -4,7 +4,6 @@ export type { PostgresResult } from "./sdk-postgres-transport.js";
 // Native synchronous repository bridge. Only positional markers are converted;
 // repositories select PostgreSQL SQL explicitly. Failed statements are never retried.
 
-
 function placeholders(sql: string) {
   let n = 0;
   return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?/g, (token) => (token === "?" ? "$" + ++n : token));
@@ -17,11 +16,12 @@ export class PostgresDatabase {
   private readonly transport: PostgresTransport;
   private depth = 0;
   private pin: string | undefined;
-  constructor(
-    url: string,
-    options: PostgresOptions = {},
-  ) {
-    this.transport = new PostgresTransport({url,module:options.driverModule ?? import.meta.resolve("pg"),numericOids:[20]});
+  constructor(url: string, options: PostgresOptions = {}) {
+    this.transport = new PostgresTransport({
+      url,
+      module: options.driverModule ?? import.meta.resolve("pg"),
+      numericOids: [20],
+    });
     try {
       this.query("SELECT 1");
     } catch (error) {
@@ -29,8 +29,8 @@ export class PostgresDatabase {
       throw error;
     }
   }
-  query(text: string, values: unknown[] = [], options: {timeoutMs?:number} = {}): PostgresResult {
-    return this.transport.query(text,values,options.timeoutMs,this.depth ? this.pin : undefined,this.depth>0);
+  query(text: string, values: unknown[] = [], options: { timeoutMs?: number } = {}): PostgresResult {
+    return this.transport.query(text, values, options.timeoutMs, this.depth ? this.pin : undefined, this.depth > 0);
   }
   exec(sql: string) {
     this.query(sql);

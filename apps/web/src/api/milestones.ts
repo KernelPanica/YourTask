@@ -14,9 +14,11 @@ const path = (spaceId: string) => `/api/v1/spaces/${encodeURIComponent(spaceId)}
 export function useMilestones(spaceId: string, ticketKey?: string) {
   return useQuery({
     queryKey: ["milestones", spaceId, ticketKey ?? "all"],
-    queryFn: ({ signal }) => api<{ items: Milestone[]; canManage: boolean }>(
-      path(spaceId) + (ticketKey ? `?ticketKey=${encodeURIComponent(ticketKey)}` : ""), { signal },
-    ),
+    queryFn: ({ signal }) =>
+      api<{ items: Milestone[]; canManage: boolean }>(
+        path(spaceId) + (ticketKey ? `?ticketKey=${encodeURIComponent(ticketKey)}` : ""),
+        { signal },
+      ),
     enabled: Boolean(spaceId),
   });
 }

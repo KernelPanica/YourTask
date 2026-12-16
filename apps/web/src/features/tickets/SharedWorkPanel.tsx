@@ -179,8 +179,7 @@ function CreateParts({ view, close }: { view: SharedWorkView; close(): void }) {
   );
   const [typeId, setTypeId] = useState("");
   const [version] = useState(view.ticket.version);
-  const defaultType =
-    types.data?.items.find(({ key }) => key === "task")?.id ?? types.data?.items[0]?.id ?? "";
+  const defaultType = types.data?.items.find(({ key }) => key === "task")?.id ?? types.data?.items[0]?.id ?? "";
   function submit(event: FormEvent) {
     event.preventDefault();
     create.mutate({ version, teamIds: selected, typeId: typeId || defaultType }, { onSuccess: close });

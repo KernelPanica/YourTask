@@ -169,14 +169,18 @@ test("expired, foreign-audience, wrong-scope, ineligible-owner and deleted-ticke
 test("a standard external OIDC bootstrap administrator manages local keys without YourSpace", async () => {
   const issuer = "https://external.example",
     key = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  let nonce = "", externalAdmin = true, statusUnavailable = false;
+  let nonce = "",
+    externalAdmin = true,
+    statusUnavailable = false;
   const statusUrl = "https://identity-status.example/check";
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url === statusUrl) {
       expect(init?.method).toBe("POST");
       expect(init?.body?.toString()).toBe("sub=external-admin");
-      return statusUnavailable ? new Response("", {status:503}) : Response.json({sub:"external-admin", active:true, admin:externalAdmin});
+      return statusUnavailable
+        ? new Response("", { status: 503 })
+        : Response.json({ sub: "external-admin", active: true, admin: externalAdmin });
     }
     if (url.endsWith("/userinfo")) return Response.json({ sub: "external-admin", admin: externalAdmin });
     if (url.endsWith("/.well-known/openid-configuration"))
@@ -206,7 +210,8 @@ test("a standard external OIDC bootstrap administrator manages local keys withou
           });
       return Response.json({
         id_token: body + "." + sign("RSA-SHA256", Buffer.from(body), key.privateKey).toString("base64url"),
-        access_token: "external-access-token", expires_in: 60,
+        access_token: "external-access-token",
+        expires_in: 60,
       });
     }
     return new Response("", { status: 404 });
@@ -242,22 +247,25 @@ test("a standard external OIDC bootstrap administrator manages local keys withou
   expect((await me(admin)).json().user.role).toBe("superadmin");
   const issued = await issue(admin);
   expect(issued.statusCode).toBe(200);
-  const token = secret(issued.body), target = await ticket(admin);
+  const token = secret(issued.body),
+    target = await ticket(admin);
   const cookie = await csrf(admin);
   expect((await admin.request("POST", "/api/v1/auth/logout", undefined, cookie)).statusCode).toBe(204);
   const startTime = Date.now();
-  const clock = vi.spyOn(Date,"now").mockReturnValue(startTime);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(startTime);
   try {
-    expect((await read(token,target.key)).statusCode).toBe(200);
+    expect((await read(token, target.key)).statusCode).toBe(200);
     statusUnavailable = true;
     clock.mockReturnValue(startTime + 29_999);
-    expect((await read(token,target.key)).statusCode).toBe(200);
+    expect((await read(token, target.key)).statusCode).toBe(200);
     clock.mockReturnValue(startTime + 30_000);
-    expect((await read(token,target.key)).statusCode).toBe(503);
+    expect((await read(token, target.key)).statusCode).toBe(503);
     statusUnavailable = false;
     externalAdmin = false;
-    expect((await read(token,target.key)).statusCode).toBe(401);
-  } finally { clock.mockRestore(); }
+    expect((await read(token, target.key)).statusCode).toBe(401);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test.skipIf(!!process.env.TEST_POSTGRES_SUITE_URL)("local API keys survive an ordinary SQLite reopen", async () => {

@@ -33,7 +33,9 @@ describe("login", () => {
       "GET /api/v1/auth/config": () => ({ status: 200, body: { provider: "yourspace" } }),
     });
     renderApp("/login?error=mfa_required", "en");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Administrator sign-in requires a second factor from your identity provider.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Administrator sign-in requires a second factor from your identity provider.",
+    );
   });
 });
 
@@ -143,10 +145,22 @@ describe("workspace", () => {
     expect(disclosure?.open).toBe(false);
     await user.click(disclosure!.querySelector("summary")!);
     expect(disclosure?.open).toBe(true);
-    expect(new Set(within(disclosure!).getAllByRole("link").map((link) => link.textContent))).toEqual(new Set(["Core", "Юрмала"]));
+    expect(
+      new Set(
+        within(disclosure!)
+          .getAllByRole("link")
+          .map((link) => link.textContent),
+      ),
+    ).toEqual(new Set(["Core", "Юрмала"]));
     const main = await screen.findByRole("main");
     const coreGroup = await within(main).findByRole("region", { name: "Core" });
-    expect(new Set(within(coreGroup).getAllByRole("link").map((link) => link.textContent))).toEqual(new Set(["Core", "Юрмала"]));
+    expect(
+      new Set(
+        within(coreGroup)
+          .getAllByRole("link")
+          .map((link) => link.textContent),
+      ),
+    ).toEqual(new Set(["Core", "Юрмала"]));
     expect(within(coreGroup).queryByRole("link", { name: "Инфраструктура" })).not.toBeInTheDocument();
   });
 

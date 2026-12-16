@@ -189,7 +189,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.addHook("onSend", async (request, reply) => {
     reply.header("x-request-id", request.id);
     reply.header("X-Content-Type-Options", "nosniff");
-    reply.header("Referrer-Policy", (apiKeyPagePaths as readonly string[]).includes(request.url.split("?")[0] ?? "") ? "same-origin" : "no-referrer");
+    reply.header(
+      "Referrer-Policy",
+      (apiKeyPagePaths as readonly string[]).includes(request.url.split("?")[0] ?? "") ? "same-origin" : "no-referrer",
+    );
     reply.header("X-Frame-Options", "DENY");
     if (request.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
     if (
@@ -303,34 +306,44 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const sessionOutages = liveProvider ? new SqlSessionOutages(db) : undefined;
   const identitySubject = (userId: string) => {
     if (config.yourspace.mode !== "oidc") return;
-    return (db.prepare("SELECT subject FROM identity_bindings WHERE user_id=? AND issuer=?")
-      .get(userId, config.yourspace.issuer) as { subject: string } | undefined)?.subject;
+    return (
+      db
+        .prepare("SELECT subject FROM identity_bindings WHERE user_id=? AND issuer=?")
+        .get(userId, config.yourspace.issuer) as { subject: string } | undefined
+    )?.subject;
   };
-  const ownerStatus = liveProvider ? async (userId: string) => {
-    const subject = identitySubject(userId);
-    if (!subject) return false;
-    return ownerIdentity.check(subject, async () => {
-      if (config.authProvider === "yourspace") {
-        const status = await liveProvider.directoryStatus(subject);
-        return status.active && status.role === "superadmin";
+  const ownerStatus = liveProvider
+    ? async (userId: string) => {
+        const subject = identitySubject(userId);
+        if (!subject) return false;
+        return ownerIdentity.check(subject, async () => {
+          if (config.authProvider === "yourspace") {
+            const status = await liveProvider.directoryStatus(subject);
+            return status.active && status.role === "superadmin";
+          }
+          const status = await liveProvider.externalStatus(subject);
+          if (status) return status.active && status.admin;
+          for (const token of sessions.identityTokens(userId).slice(0, 3)) {
+            try {
+              const admin = await liveProvider.userinfoAdmin(token, subject);
+              if (admin !== undefined) return admin;
+            } catch (error) {
+              if (!(error instanceof IdentityProviderError) || !error.rejected) throw error;
+            }
+          }
+          throw new IdentityStatusUnavailable();
+        });
       }
-      const status = await liveProvider.externalStatus(subject);
-      if (status) return status.active && status.admin;
-      for (const token of sessions.identityTokens(userId).slice(0, 3)) {
-        try {
-          const admin = await liveProvider.userinfoAdmin(token, subject);
-          if (admin !== undefined) return admin;
-        }
-        catch (error) { if (!(error instanceof IdentityProviderError) || !error.rejected) throw error; }
-      }
-      throw new IdentityStatusUnavailable();
-    });
-  } : undefined;
+    : undefined;
   app.decorateRequest("auth", null);
   const configuredSessionCookie = sessionCookieName(config.secureCookies);
   resolveMaintenanceAuth = (request) => sessions.resolve(readCookie(request, configuredSessionCookie), false);
   app.addHook("onRequest", async (request, reply) => {
-    if (!request.url.startsWith("/api/") && !(apiKeyPagePaths as readonly string[]).includes(request.url.split("?")[0] ?? "")) return;
+    if (
+      !request.url.startsWith("/api/") &&
+      !(apiKeyPagePaths as readonly string[]).includes(request.url.split("?")[0] ?? "")
+    )
+      return;
     const path = request.url.split("?")[0];
     if (
       path === BOT_NOTIFICATION_FEED ||
@@ -341,7 +354,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     )
       return;
     const isBackgroundRead =
-      request.method === "GET" && (path === "/api/v1/events" || path === "/api/v1/notifications" || path === "/api/session/heartbeat");
+      request.method === "GET" &&
+      (path === "/api/v1/events" || path === "/api/v1/notifications" || path === "/api/session/heartbeat");
     request.auth = sessions.resolve(
       readCookie(request, configuredSessionCookie),
       !isBackgroundRead && !maintenanceService(db).state().enabled,
@@ -349,7 +363,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     const session = request.auth?.session;
     if (session) {
       const outage = sessionOutages?.deadline(session.id);
-      if (readCookie(request,"yws_expired_session") === session.id || (outage !== undefined && outage <= Date.now())) {
+      if (readCookie(request, "yws_expired_session") === session.id || (outage !== undefined && outage <= Date.now())) {
         sessions.revoke(request.auth!.realUser.id, session.id);
         sessionOutages?.clear(session.id);
         request.auth = null;
@@ -360,27 +374,36 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.get("/api/session/heartbeat", { schema: { hide: true } }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     const auth = request.auth;
-    if (!auth) return reply.code(401).send({code:"unauthenticated",requestId:request.id});
+    if (!auth) return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
     if (liveProvider && sessionOutages) {
       let accepted = false;
       try {
-        accepted = await liveProvider.checkAvailability(sessions.yourspaceToken(auth.session),identitySubject(auth.realUser.id));
+        accepted = await liveProvider.checkAvailability(
+          sessions.yourspaceToken(auth.session),
+          identitySubject(auth.realUser.id),
+        );
       } catch {
-        const expiresAt = sessionOutages.fail(auth.session.id,auth.session.expiresAt);
+        const expiresAt = sessionOutages.fail(auth.session.id, auth.session.expiresAt);
         if (expiresAt > Date.now())
-          return reply.code(503).send({state:"degraded",code:"IDENTITY_UNAVAILABLE",expiresAt,sessionId:auth.session.id,requestId:request.id});
+          return reply.code(503).send({
+            state: "degraded",
+            code: "IDENTITY_UNAVAILABLE",
+            expiresAt,
+            sessionId: auth.session.id,
+            requestId: request.id,
+          });
       }
       const deadline = sessionOutages.deadline(auth.session.id);
       if (deadline !== undefined) sessionOutages.clear(auth.session.id);
       if (!accepted || (deadline !== undefined && deadline <= Date.now())) {
-        sessions.revoke(auth.realUser.id,auth.session.id);
-        reply.header("Set-Cookie",clearSessionCookie(config.secureCookies));
-        return reply.code(401).send({code:"unauthenticated",requestId:request.id});
+        sessions.revoke(auth.realUser.id, auth.session.id);
+        reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
+        return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
       }
-      if (!sessions.resolve(readCookie(request,configuredSessionCookie),false))
-        return reply.code(401).send({code:"unauthenticated",requestId:request.id});
+      if (!sessions.resolve(readCookie(request, configuredSessionCookie), false))
+        return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
     }
-    return {state:"ok",sessionId:auth.session.id};
+    return { state: "ok", sessionId: auth.session.id };
   });
   // Пакет уведомлений на запрос (R-2.27, docs/adr/0024): события копятся до ответа; удачный ответ — одно
   // сообщение на получателя в массовой операции, ошибка — ничего (транзакция откатилась, и рассказывать не о чем).

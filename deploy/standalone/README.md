@@ -199,7 +199,10 @@ Example `updater.json` (replace all placeholder values, including the full signi
   "build_profile": "EXACT_IMAGE_BUILD_PROFILE",
   "repository": "https://github.com/OWNER/REPOSITORY.git",
   "trusted_signers": ["FULL_OPENPGP_FINGERPRINT"],
-  "compose_files": ["/absolute/path/to/installation/compose.yaml", "/absolute/path/to/installation/compose.override.yaml"],
+  "compose_files": [
+    "/absolute/path/to/installation/compose.yaml",
+    "/absolute/path/to/installation/compose.override.yaml"
+  ],
   "project_directory": "/absolute/path/to/installation",
   "override_file": "/absolute/path/to/installation/compose.override.yaml"
 }

@@ -39,7 +39,8 @@ export function ProcessHintsPage() {
           <div className="form-stack">
             <label className="ui-field">
               {ru ? "Категория" : "Category"}
-              <select className="ui-select"
+              <select
+                className="ui-select"
                 value={kind}
                 onChange={(e) => {
                   setKind(e.target.value as ProcessTarget["kind"]);
@@ -53,7 +54,11 @@ export function ProcessHintsPage() {
             </label>
             <label className="ui-field">
               {ru ? "Для чего" : "Target"}
-              <select className="ui-select" value={selected?.targetId ?? ""} onChange={(e) => setTargetId(e.target.value)}>
+              <select
+                className="ui-select"
+                value={selected?.targetId ?? ""}
+                onChange={(e) => setTargetId(e.target.value)}
+              >
                 {options.map((t) => (
                   <option key={t.targetId} value={t.targetId}>
                     {t.name}

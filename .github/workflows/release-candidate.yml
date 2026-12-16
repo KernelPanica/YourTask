@@ -29,7 +29,7 @@ on:
         type: string
       settings:
         description: JSON array of {name, description, needs_input} objects
-        default: '[]'
+        default: "[]"
         required: true
         type: string
       migrations:

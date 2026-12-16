@@ -146,7 +146,9 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
     expect(result.headers["cache-control"]).toBe("no-store");
     const normalSearch = await ben.request("GET", "/api/v1/search?q=DashAudit");
     expect(result.json().total).toEqual(normalSearch.json().total);
-    expect(result.json().items.map(({ timeline, ...item }: { timeline?: unknown; [key: string]: unknown }) => item)).toEqual(normalSearch.json().items);
+    expect(
+      result.json().items.map(({ timeline, ...item }: { timeline?: unknown; [key: string]: unknown }) => item),
+    ).toEqual(normalSearch.json().items);
     expect(result.json().items.map((item: { key: string }) => item.key)).toContain(visible.key);
     const visibleListItem = result.json().items.find((item: { key: string }) => item.key === visible.key);
     expect(visibleListItem.timeline).toMatchObject({
@@ -177,7 +179,7 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
     expect(activity.statusCode, activity.body).toBe(200);
     expect(activity.headers["cache-control"]).toBe("no-store");
     expect(activity.json().total).toBe(normalSearch.json().total);
-    const projected = activity.json().items.find((item: {key:string}) => item.key === visible.key);
+    const projected = activity.json().items.find((item: { key: string }) => item.key === visible.key);
     const normalTicket = detail.json();
     expect(projected.detail).toEqual({
       key: normalTicket.key,
@@ -190,23 +192,30 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
       cancelReason: Boolean(normalTicket.cancelReason),
       updatedAt: normalTicket.updatedAt,
       historyIncomplete: false,
-      people: { assignees: normalTicket.people.assignees.map(({id}:{id:string}) => ({id})) },
+      people: { assignees: normalTicket.people.assignees.map(({ id }: { id: string }) => ({ id })) },
     });
     const normalJournal = (await ben.request("GET", `/api/v1/tickets/${visible.key}/history`)).json();
-    expect(projected.history.items).toEqual(normalJournal.items.map((entry: {id:number;at:string;field:string;to:null|{raw:unknown}}) => ({
-        id: entry.id, at: entry.at, field: entry.field,
-        ...(entry.field === "people.assignees" ? {to:entry.to === null ? null : {raw:entry.to.raw}} : {}),
-      })));
+    expect(projected.history.items).toEqual(
+      normalJournal.items.map((entry: { id: number; at: string; field: string; to: null | { raw: unknown } }) => ({
+        id: entry.id,
+        at: entry.at,
+        field: entry.field,
+        ...(entry.field === "people.assignees" ? { to: entry.to === null ? null : { raw: entry.to.raw } } : {}),
+      })),
+    );
     const normalStatus = (await ben.request("GET", `/api/v1/tickets/${visible.key}/status-history`)).json();
-    expect(projected.status).toEqual({items:normalStatus.items});
+    expect(projected.status).toEqual({ items: normalStatus.items });
     const allActivity = await dash("activity-tickets?q=&limit=20&offset=0");
-    expect(allActivity.json().items.find((item: {key:string}) => item.key === titleOnly.key)).toEqual({key:titleOnly.key,titleOnly:true});
+    expect(allActivity.json().items.find((item: { key: string }) => item.key === titleOnly.key)).toEqual({
+      key: titleOnly.key,
+      titleOnly: true,
+    });
     expect(activity.body).not.toContain(hidden.key);
     expect(projected.detail).not.toHaveProperty("description");
     expect(projected.detail).not.toHaveProperty("values");
     expect((await dash("activity-tickets?q=&limit=1&offset=1")).json().items).toHaveLength(1);
     expect((await dash("activity-tickets?q=DashAudit&limit=21")).statusCode).toBe(400);
-    expect((await dash("activity-tickets?q=DashAudit", assertion({sub:"ys-test-ben"}))).statusCode).toBe(401);
+    expect((await dash("activity-tickets?q=DashAudit", assertion({ sub: "ys-test-ben" }))).statusCode).toBe(401);
     expect((await dash("tickets?q=DashAudit", assertion({ sub: "ys-test-ben" }))).statusCode).toBe(401);
     expect((await app.inject({ url: endpoint, headers: { authorization: valid } })).statusCode).toBe(401);
     app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE yourspace_subject = ?").run("ys-test-ben");

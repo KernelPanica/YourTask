@@ -11,11 +11,12 @@ import "./milestones.css";
 export function useMilestoneError() {
   const { t } = useI18n();
   const errorText = useErrorText();
-  return (error: unknown) => error instanceof ApiError && error.status === 403
-    ? t("milestones.forbidden")
-    : error instanceof ApiError && (error.status === 400 || error.status === 409 || error.status === 422)
-      ? t("milestones.invalid")
-      : errorText(error);
+  return (error: unknown) =>
+    error instanceof ApiError && error.status === 403
+      ? t("milestones.forbidden")
+      : error instanceof ApiError && (error.status === 400 || error.status === 409 || error.status === 422)
+        ? t("milestones.invalid")
+        : errorText(error);
 }
 
 export function MilestonesPanel({ spaceId }: { spaceId: string }) {
@@ -27,7 +28,9 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
     <section aria-labelledby="milestones-title" className="milestones">
       <header className="page-heading">
         <div>
-          <h2 id="milestones-title"><PushPin aria-hidden="true" size={22} /> {t("spaceNav.milestones")}</h2>
+          <h2 id="milestones-title">
+            <PushPin aria-hidden="true" size={22} /> {t("spaceNav.milestones")}
+          </h2>
           <p>{t("milestones.lead")}</p>
         </div>
       </header>
@@ -35,7 +38,11 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
       <p className="ui-field__hint">{t("milestones.permission")}</p>
       {milestones.isPending ? <Loading /> : null}
       {milestones.isError ? <ErrorState error={milestones.error} onRetry={() => void milestones.refetch()} /> : null}
-      {action.isError ? <p className="ui-field__error" role="alert">{errorText(action.error)}</p> : null}
+      {action.isError ? (
+        <p className="ui-field__error" role="alert">
+          {errorText(action.error)}
+        </p>
+      ) : null}
       {action.isSuccess ? <p role="status">{t("milestones.removed")}</p> : null}
       {milestones.data ? (
         milestones.data.items.length ? (
@@ -45,17 +52,31 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
                 <PushPin aria-hidden="true" className="milestones__magnet" size={24} weight="fill" />
                 <span className="ticket-key">{item.ticketKey}</span>
                 <h3>{item.title}</h3>
-                <p className="ui-field__hint">{t("milestones.pinnedAt", { date: new Date(item.pinnedAt).toLocaleDateString(locale) })}</p>
-                <Link className="link-action" to={`/tickets/${encodeURIComponent(item.ticketKey)}`}>{t("milestones.original")}</Link>
+                <p className="ui-field__hint">
+                  {t("milestones.pinnedAt", { date: new Date(item.pinnedAt).toLocaleDateString(locale) })}
+                </p>
+                <Link className="link-action" to={`/tickets/${encodeURIComponent(item.ticketKey)}`}>
+                  {t("milestones.original")}
+                </Link>
                 {item.canManage ? (
-                  <Button aria-label={t("milestones.removeLabel", { key: item.ticketKey })} disabled={action.isPending} onClick={() => action.mutate({ ticketKey: item.ticketKey, remove: true })} variant="ghost">
+                  <Button
+                    aria-label={t("milestones.removeLabel", { key: item.ticketKey })}
+                    disabled={action.isPending}
+                    onClick={() => action.mutate({ ticketKey: item.ticketKey, remove: true })}
+                    variant="ghost"
+                  >
                     <PushPinSlash aria-hidden="true" size={16} /> {t("milestones.unpin")}
                   </Button>
                 ) : null}
               </li>
             ))}
           </ul>
-        ) : <Card className="empty-state"><PushPin aria-hidden="true" size={30} /><p>{t("milestones.empty")}</p></Card>
+        ) : (
+          <Card className="empty-state">
+            <PushPin aria-hidden="true" size={30} />
+            <p>{t("milestones.empty")}</p>
+          </Card>
+        )
       ) : null}
     </section>
   );

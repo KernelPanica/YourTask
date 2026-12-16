@@ -19,15 +19,26 @@ export function PeoplePage() {
     <section className="page">
       <PageHeader description={t("people.description")} title={t("people.title")} />
       <ReadOnlyNote />
-      <form className="page-toolbar" role="search" onSubmit={(event) => {
-        event.preventDefault();
-        setQuery(search.trim());
-      }}>
-        <input className="ui-input" aria-label={t("people.search")} placeholder={t("people.search")} type="search" maxLength={100}
-          value={search} onChange={(event) => {
+      <form
+        className="page-toolbar"
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setQuery(search.trim());
+        }}
+      >
+        <input
+          className="ui-input"
+          aria-label={t("people.search")}
+          placeholder={t("people.search")}
+          type="search"
+          maxLength={100}
+          value={search}
+          onChange={(event) => {
             setSearch(event.target.value);
             if (!event.target.value) setQuery("");
-          }}/>
+          }}
+        />
         <Button type="submit">{t("people.find")}</Button>
       </form>
       <div className="page-toolbar">
@@ -44,7 +55,9 @@ export function PeoplePage() {
       </div>
       {people.isPending ? <Loading /> : null}
       {people.isError ? <ErrorState error={people.error} onRetry={() => void people.refetch()} /> : null}
-      {people.data?.items.length === 0 ? <Card className="empty-state">{t(query ? "people.noMatches" : "people.empty")}</Card> : null}
+      {people.data?.items.length === 0 ? (
+        <Card className="empty-state">{t(query ? "people.noMatches" : "people.empty")}</Card>
+      ) : null}
       {people.data?.items.length ? (
         <div className="table-wrap">
           <table className="data-table responsive-records">

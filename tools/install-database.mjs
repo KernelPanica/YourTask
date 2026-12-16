@@ -7,7 +7,9 @@ const type = requested === "sqlite" ? "integrated" : requested;
 if (!["integrated", "postgres"].includes(type)) throw Error("Database type must be integrated, sqlite or postgres");
 const rootAt = args.indexOf("--root");
 const root = resolve(rootAt < 0 ? process.cwd() : args[rootAt + 1]);
-const source = type === "postgres" ? `import { PostgresDatabase } from "./postgres.js";
+const source =
+  type === "postgres"
+    ? `import { PostgresDatabase } from "./postgres.js";
 import { migratePostgres } from "./postgres-migrations.js";
 import type { Database } from "./index.js";
 export const databaseType = "postgres";
@@ -16,7 +18,8 @@ export function openDatabase(_path: string, url?: string): Database {
  return new PostgresDatabase(url) as unknown as Database;
 }
 export function migrate(db: Database): void { migratePostgres(db as unknown as PostgresDatabase); }
-` : `import { openDatabase as openSqlite, migrate } from "./sqlite.js";
+`
+    : `import { openDatabase as openSqlite, migrate } from "./sqlite.js";
 export const databaseType = "integrated";
 export { migrate };
 export function openDatabase(path: string, url?: string) {
@@ -25,7 +28,11 @@ export function openDatabase(path: string, url?: string) {
 }
 `;
 await writeFile(join(root, "apps/api/src/db/installed-database.ts"), source);
-const files = type === "postgres" ? ["sqlite"] : ["postgres", "postgres-migrations", "sdk-postgres-transport","sdk-postgres-migration-ledger"];
-for (const name of files) for (const ext of ["js", "d.ts", "js.map", "d.ts.map"])
- await rm(join(root, "apps/api/dist/db", name + "." + ext), { force: true });
+const files =
+  type === "postgres"
+    ? ["sqlite"]
+    : ["postgres", "postgres-migrations", "sdk-postgres-transport", "sdk-postgres-migration-ledger"];
+for (const name of files)
+  for (const ext of ["js", "d.ts", "js.map", "d.ts.map"])
+    await rm(join(root, "apps/api/dist/db", name + "." + ext), { force: true });
 await writeFile(join(root, "installation-database.json"), JSON.stringify({ type }) + "\n");

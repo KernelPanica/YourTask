@@ -89,7 +89,7 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await field.pressSequentially("озвучишь?");
   await page.keyboard.insertText(" **Звук** <u>прыжка</u>");
   const composer = page.locator(".comment-composer");
-  await composer.getByRole("tab", {name: "Код + результат"}).click();
+  await composer.getByRole("tab", { name: "Код + результат" }).click();
   await expect(field).toBeVisible();
   await expect(composer.locator(".markdown-preview strong")).toHaveText("Звук");
   await expect(composer.locator(".markdown-preview u")).toHaveText("прыжка");
@@ -100,7 +100,7 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await expect(comment.getByRole("link", { name: other })).toBeVisible();
 
   await page.reload();
-  await expect(comment.locator("strong").filter({hasText: "Звук"})).toBeVisible();
+  await expect(comment.locator("strong").filter({ hasText: "Звук" })).toBeVisible();
   await expect(comment.locator("u")).toHaveText("прыжка");
 
   // Задача из комментария; комментарий показывает её статус.

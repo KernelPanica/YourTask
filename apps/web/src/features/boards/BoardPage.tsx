@@ -855,27 +855,34 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         ) : (
           displayControls
         )}
-        {!readOnly && !board.canEdit && <Disclosure label={locale==="ru"?"Поля и цвет карточек":"Card fields and color"} className="board-controls-fold"><BoardCardSettings value={personal} onChange={setPersonal}/></Disclosure>}
+        {!readOnly && !board.canEdit && (
+          <Disclosure
+            label={locale === "ru" ? "Поля и цвет карточек" : "Card fields and color"}
+            className="board-controls-fold"
+          >
+            <BoardCardSettings value={personal} onChange={setPersonal} />
+          </Disclosure>
+        )}
       </BoardViewTools>
       <div className="board-planning">
-      <SprintPanel boardId={board.id} onFilterChange={setSprintIds} />
-      <BoardBacklog
-        personal={personal}
-        boardQuery={[board.query, params.get("q")].filter(Boolean).join(" AND ")}
-        onChange={setPersonal}
-        cards={cards}
-        {...(ownerSpaceId ? { spaceId: ownerSpaceId } : {})}
-        readOnly={Boolean(readOnly)}
-        onDrag={(card) => {
-          setNotice(null);
-          setDrag(card);
-        }}
-        onDragEnd={() => {
-          setDrag(null);
-          setOver(null);
-        }}
-        onMove={openMoveMenu}
-      />
+        <SprintPanel boardId={board.id} onFilterChange={setSprintIds} />
+        <BoardBacklog
+          personal={personal}
+          boardQuery={[board.query, params.get("q")].filter(Boolean).join(" AND ")}
+          onChange={setPersonal}
+          cards={cards}
+          {...(ownerSpaceId ? { spaceId: ownerSpaceId } : {})}
+          readOnly={Boolean(readOnly)}
+          onDrag={(card) => {
+            setNotice(null);
+            setDrag(card);
+          }}
+          onDragEnd={() => {
+            setDrag(null);
+            setOver(null);
+          }}
+          onMove={openMoveMenu}
+        />
       </div>
       <BulkActions keys={selectedKeys} parent onClear={() => setSelected(new Set())} />
       {!readOnly && board.canEdit && panel === "settings" ? (

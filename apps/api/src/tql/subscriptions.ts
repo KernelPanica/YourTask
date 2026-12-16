@@ -97,7 +97,11 @@ export function filterSubscriptions(db: Database, tql: TqlService) {
         try {
           db.transaction(() => {
             // Competing worker processes must establish one durable match baseline.
-            if (isPostgresDatabase(db) && !db.prepare("SELECT id FROM filter_subscriptions WHERE id = ? FOR UPDATE").get(row.id)) return;
+            if (
+              isPostgresDatabase(db) &&
+              !db.prepare("SELECT id FROM filter_subscriptions WHERE id = ? FOR UPDATE").get(row.id)
+            )
+              return;
             const viewer = drizzle.select().from(users).where(eq(users.id, row.user_id)).get() as UserRow | undefined;
             if (!viewer || viewer.deactivatedAt !== null) return;
             const filter = visibleFilter(viewer, row.filter_id);

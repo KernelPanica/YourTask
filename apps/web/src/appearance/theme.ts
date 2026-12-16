@@ -9,7 +9,11 @@ let currentTheme: Theme = "system";
 
 function applyTheme() {
   if (String(selectedColorMode) !== "adaptive") currentTheme = selectedColorMode as Theme;
-  document.documentElement.dataset.theme = resolveTheme(selectedColorMode, currentTheme, window.matchMedia?.(darkQuery)?.matches ?? false);
+  document.documentElement.dataset.theme = resolveTheme(
+    selectedColorMode,
+    currentTheme,
+    window.matchMedia?.(darkQuery)?.matches ?? false,
+  );
 }
 
 export function getTheme() {
@@ -17,7 +21,7 @@ export function getTheme() {
 }
 
 export function setTheme(theme: Theme) {
-  currentTheme = String(selectedColorMode) === "adaptive" ? theme : selectedColorMode as Theme;
+  currentTheme = String(selectedColorMode) === "adaptive" ? theme : (selectedColorMode as Theme);
   applyTheme();
   try {
     localStorage.setItem(storageKey, theme);

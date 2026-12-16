@@ -92,21 +92,18 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
   const finish = (rows: QueueRow[], now: number) => {
     db.transaction(() => {
       for (const row of rows)
-        db.prepare(`UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
-          WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND lease_until > ?`).run(
-          now,
-          row.id,
-          row.attempts,
-          now,
-        );
+        db.prepare(
+          `UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
+          WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND lease_until > ?`,
+        ).run(now, row.id, row.attempts, now);
     })();
   };
   async function process() {
     const now = clock();
-    db.prepare(`UPDATE event_queue SET lease_until = NULL, last_error = ?
-      WHERE channel = 'email' AND delivered_at IS NULL AND attempts >= ? AND lease_until <= ?`).run(
-      "Email retries exhausted", maxAttempts, now,
-    );
+    db.prepare(
+      `UPDATE event_queue SET lease_until = NULL, last_error = ?
+      WHERE channel = 'email' AND delivered_at IS NULL AND attempts >= ? AND lease_until <= ?`,
+    ).run("Email retries exhausted", maxAttempts, now);
     // Schedule bounded new work separately: a large future morning digest cannot hide ready mail.
     const unscheduled = db
       .prepare(
@@ -119,9 +116,11 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
     for (const row of unscheduled) {
       const pref = settings(row.user_id);
       if (!pref?.enabled) {
-        db.prepare(`UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
+        db.prepare(
+          `UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
           WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND next_attempt_at IS NULL
-          AND (lease_until IS NULL OR lease_until <= ?)`).run(now, row.id, row.attempts, now);
+          AND (lease_until IS NULL OR lease_until <= ?)`,
+        ).run(now, row.id, row.attempts, now);
         continue;
       }
       const key = `${Math.floor(row.created_at / 60_000)}:${pref.timezone}:${pref.morning_hour}`;

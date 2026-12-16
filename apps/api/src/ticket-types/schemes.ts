@@ -285,7 +285,18 @@ export function schemeService(db: Database) {
              freeze_requirements = excluded.freeze_requirements, position = excluded.position`,
         );
         saved.forEach((status, position) =>
-          upsert.run(status.id,schemeId,status.name,status.category,Number(status.waiting),JSON.stringify(status.outcomes),JSON.stringify(status.requirements),JSON.stringify(status.responsibleRoles),Number(status.freezeRequirements),position),
+          upsert.run(
+            status.id,
+            schemeId,
+            status.name,
+            status.category,
+            Number(status.waiting),
+            JSON.stringify(status.outcomes),
+            JSON.stringify(status.requirements),
+            JSON.stringify(status.responsibleRoles),
+            Number(status.freezeRequirements),
+            position,
+          ),
         );
         remapTickets(typeId, spaceId, before.statuses, saved);
         for (const id of existing) if (!kept.has(id)) db.prepare("DELETE FROM scheme_statuses WHERE id = ?").run(id);

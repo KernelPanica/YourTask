@@ -980,7 +980,8 @@ export const ru = {
   "history.link.links.changed": "Связь изменена: {from} → {to}",
   "history.webLinks.added": "Добавлена ссылка: {link}",
   "history.webLinks.removed": "Убрана ссылка: {link}",
-  "ticket.descriptionHint": "Введите @, чтобы добавить человека, связанную карточку или документ YourWiki. Можно использовать Markdown.",
+  "ticket.descriptionHint":
+    "Введите @, чтобы добавить человека, связанную карточку или документ YourWiki. Можно использовать Markdown.",
   "error.upload_refused": "Файл нельзя прикрепить: он больше лимита или такой тип не разрешён.",
   "error.children_choice_required": "Выберите, что сделать с детьми удаляемого тикета.",
   "error.bulk_confirm_required": "Подтвердите удаление нескольких тикетов.",

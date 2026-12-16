@@ -33,7 +33,11 @@ describe("Markdown descriptions", () => {
   test("renders underline, spoiler and alternate links while preserving code and ACL media", () => {
     const { container } = preview(
       "<u>underlined **bold**</u> (пример)[example.com] (secure)[https://example.com/path]\n\n<details>\n<summary>Hidden details</summary>\n\nSecret **text** and @anna\n\n</details>\n\n`(plain)[example.com] <u>literal</u>`\n\n![photo](/api/v1/attachments/image)",
-      { people: [{ login: "anna", id: "u1", name: "Anna" }], tickets: [], attachments: [{ url: "/api/v1/attachments/image", name: "photo", group: "image" }] },
+      {
+        people: [{ login: "anna", id: "u1", name: "Anna" }],
+        tickets: [],
+        attachments: [{ url: "/api/v1/attachments/image", name: "photo", group: "image" }],
+      },
     );
     expect(container.querySelector("u strong")).toHaveTextContent("bold");
     expect(container.querySelector("details summary")).toHaveTextContent("Hidden details");
@@ -47,7 +51,9 @@ describe("Markdown descriptions", () => {
   });
 
   test("does not activate attributes on formatting tags or executable alternate links", () => {
-    const { container } = preview('<u onclick="evil()">literal</u>\n\n<details onclick="evil()"><summary>literal</summary>content</details>\n\n(unsafe)[javascript:alert]');
+    const { container } = preview(
+      '<u onclick="evil()">literal</u>\n\n<details onclick="evil()"><summary>literal</summary>content</details>\n\n(unsafe)[javascript:alert]',
+    );
     expect(container.querySelector("u, details, [onclick], a")).toBeNull();
   });
 

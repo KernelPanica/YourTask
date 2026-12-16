@@ -117,7 +117,20 @@ export class DevCatalog implements Catalog {
     const now = Date.now();
     this.db.transaction(() => {
       for (const account of [...testAccounts, ...testCatalogPeople]) {
-        const added = insert.run(account.subject,account.login,account.email,account.name,account.locale,account.role,account.telegram,account.phone,account.birthDate,account.google,account.otp,now);
+        const added = insert.run(
+          account.subject,
+          account.login,
+          account.email,
+          account.name,
+          account.locale,
+          account.role,
+          account.telegram,
+          account.phone,
+          account.birthDate,
+          account.google,
+          account.otp,
+          now,
+        );
         if (added.changes) this.event(account.subject, "created", now);
       }
     })();
@@ -212,7 +225,7 @@ export class DevCatalog implements Catalog {
         `UPDATE dev_yourspace_accounts SET full_name = ?, email = ?, telegram = ?, phone = ?,
          birth_date = ?, revision = revision + 1 WHERE id = ?`,
       )
-      .run(next.full_name,next.email,next.telegram,next.phone,next.birth_date,id);
+      .run(next.full_name, next.email, next.telegram, next.phone, next.birth_date, id);
     this.event(id, "updated");
     this.changed();
   }

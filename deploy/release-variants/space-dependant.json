@@ -4,9 +4,7 @@
   "variant": "space-dependant",
   "description": "Use YourSpace as the identity provider.",
   "identity": "yourspace",
-  "integrations": [
-    "YourSpace"
-  ],
+  "integrations": ["YourSpace"],
   "authenticationDefaults": {
     "YOURTASK_AUTH_PROVIDER": "yourspace"
   },

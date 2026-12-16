@@ -7,17 +7,32 @@ import { MilestonesPanel } from "../features/spaces/MilestonesPanel";
 import { MilestoneButton } from "../features/tickets/MilestoneButton";
 import { meFixture, mockApi, problem, renderApp, SPACE_RIGHTS } from "./utils";
 
-const item = { id: "pin-1", ticketKey: "AOS-15", title: "First playable build", pinnedAt: "2026-12-01T10:00:00Z", canManage: true };
+const item = {
+  id: "pin-1",
+  ticketKey: "AOS-15",
+  title: "First playable build",
+  pinnedAt: "2026-12-01T10:00:00Z",
+  canManage: true,
+};
 const base = "/api/v1/spaces/production/milestones";
 function mount(ui: React.ReactNode) {
-  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><I18nProvider locale="en"><MemoryRouter>{ui}</MemoryRouter></I18nProvider></QueryClientProvider>);
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <I18nProvider locale="en">
+        <MemoryRouter>{ui}</MemoryRouter>
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
 }
 
 test("milestones show persisted cards, original link and remove without deleting ticket", async () => {
   let items = [item];
   const calls = mockApi({
     [`GET ${base}`]: () => ({ status: 200, body: { items, canManage: true } }),
-    [`DELETE ${base}/AOS-15`]: () => { items = []; return { status: 204 }; },
+    [`DELETE ${base}/AOS-15`]: () => {
+      items = [];
+      return { status: 204 };
+    },
   });
   mount(<MilestonesPanel spaceId="production" />);
   expect(await screen.findByText(item.title)).toBeInTheDocument();
@@ -28,11 +43,15 @@ test("milestones show persisted cards, original link and remove without deleting
 });
 
 test("a PM pins a Done ticket and sees its refreshed pinned state", async () => {
-  let items: typeof item[] = [];
+  let items: (typeof item)[] = [];
   let payload: unknown;
   mockApi({
     [`GET ${base}?ticketKey=AOS-15`]: () => ({ status: 200, body: { items, canManage: true } }),
-    [`POST ${base}`]: (init) => { payload = JSON.parse(String(init?.body)); items = [item]; return { status: 201, body: item }; },
+    [`POST ${base}`]: (init) => {
+      payload = JSON.parse(String(init?.body));
+      items = [item];
+      return { status: 201, body: item };
+    },
   });
   mount(<MilestoneButton done spaceId="production" ticketKey="AOS-15" />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Pin to Milestones" })).toBeEnabled());
@@ -44,7 +63,9 @@ test("a PM pins a Done ticket and sees its refreshed pinned state", async () => 
 test("non-PM sees a disabled action with explicit permission feedback", async () => {
   mockApi({ [`GET ${base}?ticketKey=AOS-15`]: () => ({ status: 200, body: { items: [], canManage: false } }) });
   mount(<MilestoneButton done spaceId="production" ticketKey="AOS-15" />);
-  expect(await screen.findByText("The relevant team’s PM or a superadmin can pin and remove milestones.")).toBeInTheDocument();
+  expect(
+    await screen.findByText("The relevant team’s PM or a superadmin can pin and remove milestones."),
+  ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Pin to Milestones" })).toBeDisabled();
 });
 
@@ -61,13 +82,21 @@ test("server permission rejection is shown and leaves the card visible", async (
   });
   mount(<MilestonesPanel spaceId="production" />);
   fireEvent.click(await screen.findByRole("button", { name: "Remove milestone AOS-15" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("You cannot manage this milestone. Contact the team’s PM.");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "You cannot manage this milestone. Contact the team’s PM.",
+  );
   expect(screen.getByText(item.title)).toBeInTheDocument();
 });
 
-
 test("space navigation opens the Milestones tab and marks it current", async () => {
-  const space = { id: "production", slug: "production", name: "Production", role: "member", rights: SPACE_RIGHTS, createdAt: "2026-01-01T00:00:00Z" };
+  const space = {
+    id: "production",
+    slug: "production",
+    name: "Production",
+    role: "member",
+    rights: SPACE_RIGHTS,
+    createdAt: "2026-01-01T00:00:00Z",
+  };
   mockApi({
     "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
     "GET /api/v1/spaces": () => ({ status: 200, body: { items: [space] } }),

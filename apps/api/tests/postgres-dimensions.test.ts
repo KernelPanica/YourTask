@@ -1,8 +1,9 @@
+import type { Database } from "../src/db/index.js";
 import { CSRF_HEADER } from "@yourtask/contracts";
 import { expect, test } from "vitest";
 import { PostgresSliceDatabase } from "../../../tools/database-postgres/client.mjs";
 import { dimensionService } from "../src/directory/dimensions.js";
-import type { UserRow } from "../src/auth/sessions.js";
+import type { Auth, UserRow } from "../src/auth/sessions.js";
 import { randomUUID } from "node:crypto";
 const url = process.env.TEST_POSTGRES_URL;
 test.skipIf(!url)(
@@ -62,9 +63,9 @@ test.skipIf(!url)("the actual dimension HTTP plugin uses native PostgreSQL", asy
       session: { csrfToken: "pg-csrf", mfa: true, lensKind: null },
       user: viewer,
       realUser: viewer,
-    } as import("../src/auth/sessions.js").Auth;
+    } as Auth;
   });
-  await app.register(dimensionRoutes, { db: db as unknown as import("../src/db/index.js").Database });
+  await app.register(dimensionRoutes, { db: db as unknown as Database });
   let id: string | undefined;
   try {
     const headers = { [CSRF_HEADER]: "pg-csrf" };

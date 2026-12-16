@@ -199,7 +199,8 @@ describe("people come from the YourSpace catalog", () => {
     });
     const pm = (await signIn(app, { login: "ben" })).user; // ПМ команды «Лисы»
     // Existing installs can already contain the previous mask in cached profiles.
-    app.db.prepare("UPDATE catalog_profiles SET masks = ? WHERE user_id = ?")
+    app.db
+      .prepare("UPDATE catalog_profiles SET masks = ? WHERE user_id = ?")
       .run(JSON.stringify({ ...anna!.catalog!.masked, phone: "+… 22" }), anna!.id);
     const asPm = await get<Person>(pm, `/api/v1/people/${anna?.id}`);
     expect(asPm.catalog?.masked.phone).toBe("…");
