@@ -6,6 +6,7 @@ import { AppError, problemResponses } from "../errors.js";
 import { requireSuperadmin, requireAuth, type UserRow } from "../auth/sessions.js";
 import {
   createdAsTest,
+  groupRows,
   idListSchema,
   idParams,
   isUniqueViolation,
@@ -82,6 +83,7 @@ export function groupService(db: Database, kind: GroupKind) {
          ORDER BY lower(u.name)`,
       )
       .all(...ids) as (PersonRefRow & { groupId: string })[];
+    const byGroup = groupRows(members, (member) => member.groupId);
     const heads = new Map(
       (
         db
@@ -96,7 +98,7 @@ export function groupService(db: Database, kind: GroupKind) {
       name: row.name,
       key: row.key,
       [head]: row.head_id ? (heads.get(row.head_id) ?? null) : null,
-      members: members.filter((member) => member.groupId === row.id).map(toPersonRef),
+      members: (byGroup.get(row.id) ?? []).map(toPersonRef),
     }));
   }
 

@@ -133,3 +133,15 @@ export const idParams = {
   required: ["id"],
   properties: { id: { type: "string", maxLength: 64 } },
 } as const;
+
+// Keep database order within each bucket when assembling the directory response.
+export function groupRows<T>(rows: readonly T[], key: (row: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const id = key(row);
+    const bucket = groups.get(id);
+    if (bucket) bucket.push(row);
+    else groups.set(id, [row]);
+  }
+  return groups;
+}

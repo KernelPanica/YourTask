@@ -11,7 +11,7 @@ import {
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
 import { requireSuperadmin, requireAuth, type UserRow } from "../auth/sessions.js";
-import { createdAsTest, idParams, isUniqueViolation, nameSchema, slugify, visibleSql } from "./common.js";
+import { createdAsTest, groupRows, idParams, isUniqueViolation, nameSchema, slugify, visibleSql } from "./common.js";
 
 /**
  * Конструктор измерений (R-2.15, docs/adr/0008): «группа людей» — значения берутся из фичекоманд
@@ -80,6 +80,7 @@ export function dimensionService(db: Pick<Database, "prepare" | "transaction">) 
         `SELECT id, dimension_id AS "dimensionId", label FROM dimension_options WHERE dimension_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
       )
       .all(...ids) as { id: string; dimensionId: string; label: string }[];
+    const byDimension = groupRows(options, (option) => option.dimensionId);
     return rows.map((row) => ({
       id: row.id,
       key: row.key,
@@ -88,7 +89,7 @@ export function dimensionService(db: Pick<Database, "prepare" | "transaction">) 
       source: row.source,
       multiple: row.multiple === 1,
       system: row.is_system === 1,
-      options: options.filter((option) => option.dimensionId === row.id).map(({ id, label }) => ({ id, label })),
+      options: (byDimension.get(row.id) ?? []).map(({ id, label }) => ({ id, label })),
     }));
   }
 
