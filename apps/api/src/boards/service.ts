@@ -421,12 +421,17 @@ export function boardService(db: Database, keyPrefix: string) {
         }));
       }
       const values = JSON.parse(item.field_values) as Record<string, unknown>;
-      const due = typeof values.due_date === "string" ? values.due_date : item.end_date;
+      const masked = masksFor(accs.get(item.id)?.profiles);
+      for (const key of masked) delete values[key];
+      const due = masked.has("due_date")
+        ? null
+        : typeof values.due_date === "string"
+          ? values.due_date
+          : item.end_date;
       const team = typeof values.team === "string" ? values.team : null;
       const streams = Array.isArray(values.stream) ? (values.stream as string[]) : [];
       const sum = summaries.get(item.id);
       const own: BoardCard["dims"] = {};
-      const masked = masksFor(accs.get(item.id)?.profiles);
       const children = childrenByParent.get(item.id) ?? [];
       const manualTeams =
         !masked.has("involvedTeams") && Array.isArray(values.involvedTeams)

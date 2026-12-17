@@ -122,6 +122,67 @@ describe("boards are TQL filters", () => {
     expect((await view(admin, shared.id)).wip?.panel.length).toBeGreaterThan(0);
   });
 
+  test("board cards omit every field masked for the viewer while superadmins retain the values", async () => {
+    const { frogs, gd, create, board } = await world();
+    const now = Date.now();
+    app.db
+      .prepare(
+        `INSERT INTO dimensions (id, key, name, kind, source, multiple, is_system, is_test, created_at, updated_at)
+         VALUES ('dim-location', 'location', 'Локация', 'list', NULL, 0, 0, 0, ?, ?)`,
+      )
+      .run(now, now);
+    app.db
+      .prepare(
+        "INSERT INTO dimension_options (id, dimension_id, label, position) VALUES ('opt-swamp', 'dim-location', 'Болото', 0)",
+      )
+      .run();
+    app.db
+      .prepare(
+        `INSERT INTO ticket_fields (id, key, name, kind, multiple, scale_id, dimension_id, is_system, is_test, created_at, updated_at)
+         VALUES ('field-location', 'location', 'Локация', 'dimension', 0, NULL, 'dim-location', 0, 0, ?, ?)`,
+      )
+      .run(now, now);
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const ticket = await create("Masked board fields", "story", {
+      values: { team: frogs.id, stream: [gd.id], due_date: yesterday },
+    });
+    app.db
+      .prepare("UPDATE tickets SET field_values = json_set(field_values, '$.location', 'opt-swamp') WHERE id = ?")
+      .run(ticket.id);
+    const shared = await board(admin, "Masked fields", "");
+
+    const adminView = await view(admin, shared.id);
+    expect(adminView.cards.find((card) => card.id === ticket.id)).toMatchObject({
+      due: yesterday,
+      overdue: true,
+      team: { id: frogs.id },
+      streams: [{ id: gd.id }],
+      dims: { location: [{ id: "opt-swamp", name: "Болото" }] },
+    });
+    expect(adminView.dimensions).toContainEqual({ key: "location", name: "Локация" });
+
+    const fields = (await get<{ items: { id: string; key: string }[] }>(admin, "/api/v1/fields")).body.items;
+    for (const key of ["due_date", "team", "stream", "location"]) {
+      const field = fields.find((item) => item.key === key);
+      expect(field, key).toBeTruthy();
+      expect(
+        (await send(admin, "PUT", `/api/v1/access/masks/${field?.id}`, { profileIds: ["profile-member"] }))
+          .status,
+      ).toBe(204);
+    }
+
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const memberView = await view(anna, shared.id);
+    expect(memberView.cards.find((card) => card.id === ticket.id)).toMatchObject({
+      due: null,
+      overdue: false,
+      team: null,
+      streams: [],
+    });
+    expect(memberView.cards.find((card) => card.id === ticket.id)?.dims).toEqual({});
+    expect(memberView.dimensions).not.toContainEqual({ key: "location", name: "Локация" });
+  });
+
   test("shared board cards project participating teams and only visible parts; team templates include shared work", async () => {
     const { frogs, pigs, create, board, person, production } = await world();
     const shared = await create("Общий билд", "task");
