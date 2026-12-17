@@ -1,3 +1,4 @@
+import { restoreLocale, useRussianLocale, openTicketRelations } from "./tree-ticket-ui";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
 /**
@@ -6,7 +7,7 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
  */
 async function signIn(page: Page, login: string, otp?: string) {
   await page.goto("/login");
-  await page.getByRole("link", { name: "Войти через YourSpace" }).click();
+  await page.getByRole("link", { name: /Войти через YourSpace|Sign in with YourSpace/ }).click();
   await page.getByLabel("Логин / Login").fill(login);
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
@@ -14,7 +15,8 @@ async function signIn(page: Page, login: string, otp?: string) {
     await page.getByLabel("Код / Code").fill(otp);
     await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
   }
-  await expect(page.getByRole("heading", { name: /^(Пространства|Spaces)$/ })).toBeVisible();
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await useRussianLocale(page);
 }
 
 async function api<T>(page: Page, method: string, path: string, body?: unknown): Promise<T> {
@@ -47,6 +49,10 @@ async function link(page: Page, kind: string, key: string) {
   await form.getByRole("button", { name: "Связать" }).click();
 }
 
+test.afterEach(async ({ page }) => {
+  await restoreLocale(page);
+});
+
 test("a story blocks another → a bug is caused by the story → a YourWiki GDD with a live title → a user without access asks for it", async ({
   page,
   browser,
@@ -66,9 +72,11 @@ test("a story blocks another → a bug is caused by the story → a YourWiki GDD
 
   // Стори блокирует другую — видно с обеих сторон.
   await page.goto(`/tickets/${story.key}`);
+  await openTicketRelations(page);
   await link(page, "Блокирует", combo.key);
   await expect(page.getByRole("region", { name: "Блокирует" }).getByRole("link", { name: combo.key })).toBeVisible();
   await page.goto(`/tickets/${combo.key}`);
+  await openTicketRelations(page);
   await expect(page.getByRole("region", { name: "Заблокирован" }).getByRole("link", { name: story.key })).toBeVisible();
   // Тип меняется одним действием, тикеты остаются.
   await page.getByRole("region", { name: "Заблокирован" }).getByLabel("Тип связи").selectOption({ label: "Связан с" });
@@ -76,14 +84,20 @@ test("a story blocks another → a bug is caused by the story → a YourWiki GDD
 
   // Баг «вызван» стори и не становится ребёнком.
   await page.goto(`/tickets/${bug.key}`);
+  await openTicketRelations(page);
   await link(page, "Вызван", story.key);
   await expect(page.getByRole("region", { name: "Вызван" }).getByRole("link", { name: story.key })).toBeVisible();
   await page.goto(`/tickets/${story.key}`);
+  await openTicketRelations(page);
   await expect(page.getByRole("region", { name: "Вызывает" }).getByRole("link", { name: bug.key })).toBeVisible();
   await expect(page.getByText("Детей нет")).toBeVisible();
 
   // Ссылка на ГДД в YourWiki — живое название; переименовали в YourWiki — название в тикете тоже.
   const wiki = `${baseURL}/dev/yourwiki/documents`;
+  await page
+    .locator(".ticket-empty-section > summary")
+    .filter({ hasText: /^Ссылки$/ })
+    .click();
   await page.getByLabel("Адрес").fill(`${wiki}/gdd-combat`);
   await page.getByRole("button", { name: "Добавить ссылку" }).click();
   await expect(page.getByRole("link", { name: "ГДД: боевая система" })).toBeVisible();
@@ -96,16 +110,22 @@ test("a story blocks another → a bug is caused by the story → a YourWiki GDD
   await page.getByLabel("Название gdd-combat").fill("ГДД: боевая система, ред. 2");
   await page.getByLabel("Название gdd-combat").press("Enter");
   await page.goto(`/tickets/${story.key}`);
+  await openTicketRelations(page);
   await expect(page.getByRole("link", { name: "ГДД: боевая система, ред. 2" })).toBeVisible();
 
   // У Анны нет доступа к ТехГДД: «нет доступа», названия не видно, «Запросить» — запрос уходит в YourWiki.
   const anna = await asUser(browser, "anna", baseURL);
-  await anna.goto(`/tickets/${story.key}`);
-  await expect(anna.getByRole("link", { name: "ГДД: боевая система, ред. 2" })).toBeVisible();
-  await expect(anna.getByText("нет доступа")).toBeVisible();
-  await expect(anna.getByText("ТехГДД: камера")).toHaveCount(0);
-  await anna.getByRole("button", { name: "Запросить" }).click();
-  await expect(anna.getByText("Запрос отправлен")).toBeVisible();
-  await page.goto("/dev/yourwiki");
-  await expect(page.getByRole("row", { name: /ТехГДД/ })).toContainText("ys-test-anna");
+  try {
+    await anna.goto(`/tickets/${story.key}`);
+    await expect(anna.getByRole("link", { name: "ГДД: боевая система, ред. 2" })).toBeVisible();
+    await expect(anna.getByText("нет доступа")).toBeVisible();
+    await expect(anna.getByText("ТехГДД: камера")).toHaveCount(0);
+    await anna.getByRole("button", { name: "Запросить" }).click();
+    await expect(anna.getByText("Запрос отправлен")).toBeVisible();
+    await page.goto("/dev/yourwiki");
+    await expect(page.getByRole("row", { name: /ТехГДД/ })).toContainText("ys-test-anna");
+  } finally {
+    await restoreLocale(anna);
+    await anna.context().close();
+  }
 });

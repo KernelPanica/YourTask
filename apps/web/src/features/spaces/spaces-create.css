@@ -11,7 +11,8 @@
   min-block-size: 32px;
 }
 
-.space-create-card {
+.page .space-grid .space-create-card {
+  min-height: 72px;
   align-items: center;
   justify-content: center;
   padding: var(--space-3);

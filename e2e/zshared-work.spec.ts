@@ -119,6 +119,9 @@ test("YT-24: a coordinator creates one Build for three team boards and progress 
     const frog = shared.parts.find(({ team }) => team?.id === teams[0]!.id)!.ticket;
     await pm.goto(`/tickets/${frog.key}`);
     const move = async (status: string, id: string) => {
+      if (!(await pm.locator(".ticket-status-control[open]").count())) {
+        await pm.locator(".ticket-status-control > summary").click();
+      }
       await pm.getByLabel("Перевести в").selectOption({ label: status });
       await pm.getByRole("button", { name: "Перевести", exact: true }).click();
       await expect.poll(async () => (await api<Ticket>(pm, "GET", `/api/v1/tickets/${frog.key}`)).statusId).toBe(id);
@@ -129,6 +132,8 @@ test("YT-24: a coordinator creates one Build for three team boards and progress 
     await expect(card.getByText("Creation", { exact: true })).toBeVisible();
   } finally {
     await coordinatorContext.close();
+    const pm = pmContext.pages()[0];
+    if (pm) await api(pm, "PATCH", "/api/v1/me", { locale: "en" });
     await pmContext.close();
   }
 });

@@ -44,6 +44,8 @@ async function asUser(browser: Browser, login: string, baseURL: string | undefin
     throw error;
   });
   await signIn(page, login);
+  await api(page, "PATCH", "/api/v1/me", { locale: "en" });
+  await page.reload();
   return page;
 }
 

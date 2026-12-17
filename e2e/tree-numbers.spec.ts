@@ -1,12 +1,15 @@
+import { openTicketRelations, restoreLocale, useRussianLocale } from "./tree-ticket-ui";
 import { expect, test, type Page } from "@playwright/test";
 
 /** YT-11, «что показать команде»: поток из 10 задач → вставка двух в середину → номера пересчитаны, ссылки целы. */
 async function signIn(page: Page, login: string) {
   await page.goto("/login");
-  await page.getByRole("link", { name: "Войти через YourSpace" }).click();
+  await page.getByRole("link", { name: /Войти через YourSpace|Sign in with YourSpace/ }).click();
   await page.getByLabel("Логин / Login").fill(login);
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await useRussianLocale(page);
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
 }
 
@@ -25,6 +28,10 @@ async function api<T>(page: Page, method: string, path: string, body?: unknown):
     { method, path, body },
   );
 }
+
+test.afterEach(async ({ page }) => {
+  await restoreLocale(page);
+});
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => {
@@ -58,6 +65,8 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
   const sixth = keys[5] as string;
   // Ссылка по ключу на шестой шаг — в комментарии эпика.
   await page.goto(`/tickets/${epic.key}`);
+  await openTicketRelations(page);
+  await page.locator(".ticket-comment-compose > summary").click();
   await page.getByLabel("Комментарий", { exact: true }).fill(`Не забыть ${sixth}`);
   await page.getByRole("button", { name: "Отправить" }).click();
   await expect(page.locator(".comment").getByRole("link", { name: sixth })).toBeVisible();
@@ -68,7 +77,8 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
       await page.getByRole("button", { name: "+ ребёнок" }).click();
     }
     const form = page.getByRole("form", { name: "+ ребёнок" });
-    await form.getByLabel("Куда").selectOption(keys[4] as string);
+    await form.getByRole("combobox", { name: "Куда", exact: true }).click();
+    await form.getByRole("option", { name: new RegExp(keys[4] as string) }).click();
     await form.getByRole("textbox", { name: "+ ребёнок" }).fill(title);
     await form.getByRole("textbox", { name: "+ ребёнок" }).press("Enter");
     await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
@@ -84,10 +94,12 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
 
   // В истории сдвинутого — системная строка, а ссылка по ключу ведёт туда же.
   await page.goto(`/tickets/${sixth}`);
+  await openTicketRelations(page);
   await expect(page.getByRole("heading", { level: 1, name: "Шаг 6" })).toBeVisible();
   await page.getByRole("tab", { name: "Действия" }).click();
   await expect(page.locator(".history-list").getByText(/Номер \d+\.7 → \d+\.8, вставлен AOS-\d+/)).toBeVisible();
   await page.goto(`/tickets/${epic.key}`);
+  await openTicketRelations(page);
   await page.locator(".comment").getByRole("link", { name: sixth }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Шаг 6" })).toBeVisible();
   await expect(page.locator(".ticket-header .flow-number")).toHaveText(new RegExp(`\\.8 в ${epic.key}$`));

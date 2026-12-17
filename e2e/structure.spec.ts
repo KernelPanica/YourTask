@@ -25,7 +25,10 @@ async function addToCatalog(page: Page, login: string, fullName: string) {
 }
 
 async function nav(page: Page, name: string) {
-  await page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Навигация", exact: true })
+    .getByRole("link", { name, exact: true })
+    .click();
   await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
 }
 

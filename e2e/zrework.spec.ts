@@ -109,6 +109,9 @@ test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story 
     await expect(qa.getByRole("button", { name: "Подтвердить исправление", exact: true })).toHaveCount(0);
     await api(qa, "POST", `/api/v1${storyPath}/comments`, { body: "Стори принята после повторной проверки." });
     await page.goto(storyPath);
+    if (!(await page.locator(".ticket-status-control[open]").count())) {
+      await page.locator(".ticket-status-control > summary").click();
+    }
     await page.getByLabel("Перевести в").selectOption({ label: "Done" });
     await page.getByRole("button", { name: "Перевести", exact: true }).click();
     await expect
@@ -116,6 +119,8 @@ test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story 
       .toBe("status-story-done");
   } finally {
     await qaContext.close();
+    const coder = coderContext.pages()[0];
+    if (coder) await api(coder, "PATCH", "/api/v1/me", { locale: "en" });
     await coderContext.close();
   }
 });

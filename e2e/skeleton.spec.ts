@@ -75,14 +75,25 @@ test("administrator without a second factor is refused", async ({ page }) => {
   await signInWithPassword(page, "admin-no2fa");
   await expect(page.getByRole("heading", { name: "Вторая проверка не настроена" })).toBeVisible();
   await page.getByRole("button", { name: "Вернуться в YourTask" }).click();
-  await expect(page.getByRole("alert")).toContainText("Суперадмину и админам нужна вторая проверка");
+  expect((await page.request.get("/api/v1/me")).status()).toBe(401);
+  await expect(page.getByRole("alert")).toContainText(
+    "Для входа администратора подтвердите второй фактор у провайдера.",
+  );
 });
 
 test("a session is revoked from another device", async ({ browser }) => {
   const laptop = await browser.newPage();
   const phone = await browser.newPage({ storageState: undefined });
   await signInWithPassword(laptop, "ben");
+  await expect(laptop.locator(".app-shell")).toBeVisible();
+  // Other scenarios may already have signed Ben in on the shared fixture.
+  const me = await (await laptop.request.get("/api/v1/me")).json();
+  const headers = { "x-yourtask-csrf": me.csrfToken };
+  expect((await laptop.request.post("/api/v1/me/sessions/revoke-others", { headers })).ok()).toBe(true);
+  expect((await laptop.request.patch("/api/v1/me", { headers, data: { locale: "en" } })).ok()).toBe(true);
+  await laptop.reload();
   await signInWithPassword(phone, "ben");
+  await expect(phone.locator(".app-shell")).toBeVisible();
 
   // У ben в профиле английский — интерфейс берёт язык из профиля.
   await laptop.getByRole("button", { name: /Account:/ }).click();

@@ -62,8 +62,14 @@ test("YT-22: configure the process, freeze and revise requirements, notify the t
   await api(page, "PATCH", `/api/v1/tickets/${other.key}`, { version: other.version, tags: ["Дубль YT-22"] });
 
   await page.goto("/types/type-story/scheme");
+  await page.getByRole("button", { name: /^\d+ To Do / }).click();
+  await page
+    .getByRole("list", { name: "Настройки статуса" })
+    .getByRole("button", { name: "Изменить", exact: true })
+    .click();
   const toDo = page.getByRole("group", { name: "To Do: Обязательно на входе", exact: true });
   const requirement = toDo.getByRole("checkbox", { name: "Размер", exact: true });
+  await requirement.check();
   await expect(requirement).toBeChecked();
   await requirement.uncheck();
   // The scheme scenario may have added this requirement earlier in the same suite.
@@ -73,6 +79,9 @@ test("YT-22: configure the process, freeze and revise requirements, notify the t
 
   await page.goto(`/tickets/${story.key}`);
   const move = async (name: string, role: string) => {
+    if (!(await page.locator(".ticket-status-control[open]").count())) {
+      await page.locator(".ticket-status-control > summary").click();
+    }
     await page.getByLabel("Перевести в").selectOption({ label: name });
     await page.getByRole("button", { name: "Перевести", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: `Ожидает действия: ${role}` })).toBeVisible();
@@ -105,6 +114,7 @@ test("YT-22: configure the process, freeze and revise requirements, notify the t
     await context.close();
   }
 
+  await page.locator(".ticket-property > summary").filter({ hasText: /^Теги/ }).click();
   await page.getByRole("textbox", { name: "Теги", exact: true }).fill("веха yt-22");
   await expect(page.getByRole("button", { name: "Веха YT-22", exact: true })).toBeVisible();
   await page.goto("/tags");

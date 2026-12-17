@@ -23,6 +23,15 @@ async function signIn(page: Page, login: "admin" | "ben" | "anna") {
   return { headers, user: me.user };
 }
 
+test.afterEach(async ({ page }) => {
+  const me = await (await page.request.get("/api/v1/me")).json();
+  const restored = await page.request.patch("/api/v1/me", {
+    headers: { "x-yourtask-csrf": me.csrfToken },
+    data: { locale: "en" },
+  });
+  expect(restored.ok()).toBe(true);
+});
+
 test("PM pins a completed ticket and the original opens from Milestones in a new session", async ({
   page,
   browser,
@@ -59,9 +68,13 @@ test("PM pins a completed ticket and the original opens from Milestones in a new
   await page.goto(`/tickets/${ticket.key}`);
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
   await expect(page.getByRole("button", { name: "Закрепить в вехах" })).toHaveCount(0);
+  if (!(await page.locator(".ticket-status-control[open]").count())) {
+    await page.locator(".ticket-status-control > summary").click();
+  }
   await page.getByLabel("Перевести в").selectOption({ label: "Done" });
   await page.getByRole("button", { name: "Перевести", exact: true }).click();
   await expect(page.locator(".ticket-header__meta").getByText("Done", { exact: true })).toBeVisible();
+  await page.getByLabel("Действия с тикетом").click();
   await page.getByRole("button", { name: "Закрепить в вехах" }).click();
   await expect(page.getByRole("button", { name: "Снять с вех" })).toBeVisible();
 
@@ -90,6 +103,7 @@ test("PM pins a completed ticket and the original opens from Milestones in a new
     await expect(anna.getByText(title, { exact: true })).toBeVisible();
     await anna.getByRole("link", { name: "Открыть исходный тикет" }).click();
     await expect(anna.getByRole("heading", { name: title })).toBeVisible();
+    await anna.getByLabel("Действия с тикетом").click();
     const unpin = anna.getByRole("button", { name: "Снять с вех" });
     if (await unpin.count()) await expect(unpin).toBeDisabled();
     const denied = await anna.request.post(milestones, {

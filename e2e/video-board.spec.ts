@@ -54,7 +54,8 @@ test("Both create dialogs persist a multiline description", async ({ page }) => 
   for (const source of ["board", "space"]) {
     const fromBoard = source === "board";
     await page.goto(fromBoard ? "/boards/" + board.id : "/spaces/production?tab=tickets");
-    await button(page, fromBoard ? "Создать в «Бэклог»" : "Создать тикет")
+    await page
+      .getByRole("button", { name: fromBoard ? /^(Создать|Создать в «Discovery»)$/ : "Создать тикет", exact: true })
       .first()
       .click();
     const dialog = page.getByRole("dialog");
@@ -103,7 +104,10 @@ test("Compact selection uses the live theme and formats only the selected text",
     query: 'space = "production"',
   });
   await page.goto("/boards/" + board.id);
-  await button(page, "Создать в «Бэклог»").first().click();
+  await page
+    .getByRole("button", { name: /^(Создать|Создать в «Discovery»)$/, exact: true })
+    .first()
+    .click();
   const d = page.getByRole("dialog");
   await d.getByLabel("Название", { exact: true }).fill("Проверить освещение в порту");
   await d.getByRole("button", { name: /Описание.*Markdown/ }).click();

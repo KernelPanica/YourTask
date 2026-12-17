@@ -128,6 +128,7 @@ test("YT-20: a story is cloned from its ticket", async ({ page }) => {
     title: `Clone ${randomUUID().slice(0, 8)}`,
   });
   await page.goto(`/tickets/${original.key}`);
+  await page.getByLabel("Действия с тикетом", { exact: true }).click();
   await page.getByRole("button", { name: "Клонировать тикет" }).click();
   await page.getByRole("button", { name: "Создать клон" }).click();
   await expect(page).not.toHaveURL(new RegExp(`/tickets/${original.key}$`));

@@ -61,7 +61,7 @@ test("Russian keyboard palette finds a ticket by key and imported number", async
     const palette = await openPalette(page);
     const input = palette.getByLabel("Поиск или команда");
     await input.fill(term);
-    await expect(palette.getByRole("option").filter({ hasText: ticket.key })).toBeVisible();
+    await expect(palette.getByRole("listbox").getByRole("option").filter({ hasText: ticket.key })).toBeVisible();
     await input.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/tickets/${ticket.key}$`));
     await expect(page.getByRole("heading", { name: ticket.title, exact: true })).toBeVisible();
@@ -87,7 +87,7 @@ test("palette opens a saved space filter and a board by keyboard", async ({ page
   let palette = await openPalette(page);
   let input = palette.getByLabel("Поиск или команда");
   await input.fill(filterName);
-  await expect(palette.getByRole("option").filter({ hasText: filterName })).toBeVisible();
+  await expect(palette.getByRole("listbox").getByRole("option").filter({ hasText: filterName })).toBeVisible();
   await input.press("Enter");
   await expect(page).toHaveURL(/\/search\?/);
   await expect.poll(() => new URL(page.url()).searchParams.get("space")).toBe("production");
@@ -96,7 +96,7 @@ test("palette opens a saved space filter and a board by keyboard", async ({ page
   palette = await openPalette(page);
   input = palette.getByLabel("Поиск или команда");
   await input.fill(boardName);
-  await expect(palette.getByRole("option").filter({ hasText: boardName })).toBeVisible();
+  await expect(palette.getByRole("listbox").getByRole("option").filter({ hasText: boardName })).toBeVisible();
   await input.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/boards/${board.id}$`));
 });
@@ -113,7 +113,7 @@ test("keyboard actions change status, create a child and show help", async ({ pa
   let palette = await openPalette(page);
   let input = palette.getByLabel("Поиск или команда");
   await input.fill("Сменить статус");
-  await expect(palette.getByRole("option").filter({ hasText: "Сменить статус" })).toBeVisible();
+  await expect(palette.getByRole("listbox").getByRole("option").filter({ hasText: "Сменить статус" })).toBeVisible();
   await input.press("Enter");
   await palette.getByRole("combobox", { name: "Перевести в" }).selectOption({ label: "Creation" });
   await palette.getByRole("button", { name: "Перевести", exact: true }).focus();
@@ -125,7 +125,7 @@ test("keyboard actions change status, create a child and show help", async ({ pa
   palette = await openPalette(page);
   input = palette.getByLabel("Поиск или команда");
   await input.fill("+ ребёнок");
-  await expect(palette.getByRole("option").filter({ hasText: "+ ребёнок" })).toBeVisible();
+  await expect(palette.getByRole("listbox").getByRole("option").filter({ hasText: "+ ребёнок" })).toBeVisible();
   await input.press("Enter");
   await palette.getByRole("textbox", { name: "+ ребёнок" }).fill("Дочерний тикет с клавиатуры");
   await palette.getByRole("textbox", { name: "+ ребёнок" }).press("Enter");

@@ -1,3 +1,4 @@
+import { restoreLocale, useRussianLocale } from "./tree-ticket-ui";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -6,12 +7,18 @@ import { expect, test, type Page } from "@playwright/test";
  */
 async function signIn(page: Page, login: string) {
   await page.goto("/login");
-  await page.getByRole("link", { name: "Войти через YourSpace" }).click();
+  await page.getByRole("link", { name: /Войти через YourSpace|Sign in with YourSpace/ }).click();
   await page.getByLabel("Логин / Login").fill(login);
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await useRussianLocale(page);
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
 }
+
+test.afterEach(async ({ page }) => {
+  await restoreLocale(page);
+});
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => {
@@ -50,25 +57,24 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Жаба ныряет" })).toBeVisible();
 
-  // Несколько правок.
-  await page
-    .getByRole("group", { name: /Исполнители/ })
-    .getByLabel("Ben Tester")
-    .check();
-  await page.getByLabel("Приоритет").selectOption("high");
-  await page.getByLabel("Размер").selectOption({ label: "M" });
-  await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
-  await page
-    .getByRole("group", { name: /Исполнители/ })
-    .getByLabel("Ben Tester")
-    .uncheck();
-  await page
-    .getByRole("group", { name: /Исполнители/ })
-    .getByLabel("Анна Тестова")
-    .check();
-  await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  // Несколько правок через раскрываемые поля карточки.
+  const property = (label: string) =>
+    page
+      .locator(".ticket-property")
+      .filter({ has: page.locator(".ticket-property__label").getByText(label, { exact: true }) });
+  await property("Исполнители").locator("summary").click();
+  await property("Исполнители").getByLabel("Ben Tester").check();
+  await property("Приоритет").locator("summary").click();
+  await page.getByLabel("Приоритет", { exact: true }).selectOption("high");
+  await property("Размер").locator("summary").click();
+  await page.getByLabel("Размер", { exact: true }).selectOption({ label: "M" });
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
+  await property("Исполнители").locator("summary").click();
+  await property("Исполнители").getByLabel("Ben Tester").uncheck();
+  await property("Исполнители").getByLabel("Анна Тестова").check();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
 
   // Вкладка «Действия»: кто, когда, было → стало.
   await page.getByRole("tab", { name: "Действия" }).click();
@@ -82,6 +88,7 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
 
   // Комментарий с упоминанием человека и тикета.
   await page.getByRole("tab", { name: /Комментарии/ }).click();
+  await page.locator(".ticket-comment-compose > summary").click();
   const field = page.getByLabel("Комментарий", { exact: true });
   await field.fill(`Нужен звук, см. ${other}. `);
   await field.pressSequentially("@be");

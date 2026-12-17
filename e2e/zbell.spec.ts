@@ -107,6 +107,9 @@ test("the PM changes a status → the watcher's bell lights up → a bulk edit �
   // 1. ПМ (Бен) меняет статус в карточке тикета.
   const ben = await asUser(browser, "ben", baseURL);
   await ben.goto(`/tickets/${camera}`);
+  if (!(await ben.locator(".ticket-status-control[open]").count())) {
+    await ben.locator(".ticket-status-control > summary").click();
+  }
   await ben.getByLabel(/Move to|Перевести в/).selectOption({ label: "To Do" });
   await ben.getByRole("button", { name: /^(Move|Перевести)$/ }).click();
 

@@ -1,3 +1,4 @@
+import { openTicketRelations } from "../../tree-ticket-ui";
 import { expect, test, type Page } from "@playwright/test";
 
 async function signIn(page: Page, login: string, otp?: string) {
@@ -41,13 +42,15 @@ test("YT-09 · 8, 9 и 10. Core и Дирекция, видимость и вр�
     title: "Онбординг Веры",
   });
   await page.goto(`/tickets/${onboarding.key}`);
+  await openTicketRelations(page);
   await expect(page.getByRole("heading", { name: "Онбординг Веры" })).toBeVisible();
   const originalURL = page.url();
   await test.step("Создание ребёнка в Дирекции", async () => {
     await page.getByRole("button", { name: "+ ребёнок" }).click();
     const dialog = page.getByRole("dialog", { name: "+ ребёнок" });
     await expect(dialog).toBeVisible(); // Current implementation uses a dialog, so acceptance criterion 8 is not fully met.
-    await dialog.getByLabel("Пространство").selectOption({ label: "Дирекция" });
+    await dialog.getByRole("combobox", { name: "Пространство", exact: true }).click();
+    await dialog.getByRole("option", { name: "Дирекция", exact: true }).click();
     await dialog.getByRole("textbox", { name: "+ ребёнок" }).fill("Договор");
     await testInfo.attach("8. Создание открывает модальное окно", {
       body: await dialog.screenshot(),
@@ -89,8 +92,8 @@ test("YT-09 · 8, 9 и 10. Core и Дирекция, видимость и вр�
       `YT-09 timings: create API ${apiTime} ms; card ${cardTime} ms; tree navigation+render ${treeTime} ms; dialog observed`,
     );
     const viewer = await browser.newContext({ baseURL, locale: "ru-RU" });
+    const ben = await viewer.newPage();
     try {
-      const ben = await viewer.newPage();
       await signIn(ben, "ben");
       await api(ben, "PATCH", "/api/v1/me", { locale: "ru" });
       await ben.goto(`/tickets/${onboarding.key}`);
@@ -127,6 +130,7 @@ test("YT-09 · 8, 9 и 10. Core и Дирекция, видимость и вр�
         contentType: "image/png",
       });
     } finally {
+      await api(ben, "PATCH", "/api/v1/me", { locale: "en" });
       await viewer.close();
     }
   });

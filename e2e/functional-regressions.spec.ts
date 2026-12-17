@@ -108,7 +108,10 @@ async function openBoard(page: Page) {
 }
 test("absence dates survive board creation and a fresh ticket read", async ({ page }) => {
   const id = await openBoard(page);
-  await button(page, "Создать в «Бэклог»").first().click();
+  await page
+    .getByRole("button", { name: /^(Создать|Создать в «Discovery»)$/, exact: true })
+    .first()
+    .click();
   const d = page.getByRole("dialog");
   await d.getByLabel("Название", { exact: true }).fill("Отпуск");
   await d.getByRole("combobox", { name: "Тип", exact: true }).click();

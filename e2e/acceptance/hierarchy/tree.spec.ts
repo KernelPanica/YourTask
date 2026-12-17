@@ -1,3 +1,4 @@
+import { openTicketRelations } from "../../tree-ticket-ui";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { HistoryEntry, Ticket, TicketTree } from "@yourtask/contracts";
 
@@ -7,7 +8,7 @@ const titles = (page: Page) => page.getByRole("list", { name: "Дерево ти
 
 async function enter(page: Page) {
   await page.goto("/login");
-  await page.getByRole("link", { name: "Войти через YourSpace" }).click();
+  await page.getByRole("link", { name: /Войти через YourSpace|Sign in with YourSpace/ }).click();
   await page.getByLabel("Логин / Login").fill("admin");
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
@@ -67,6 +68,7 @@ test("YT-09 · 1 и 3. Шесть уровней дерева и запрет ц
   await test.step("3. Попытаться назначить последний узел родителем корня", async () => {
     const root = chain[0]!;
     await page.goto(`/tickets/${root.key}`);
+    await openTicketRelations(page);
     await page.getByLabel("Ключ тикета").fill(chain[5]!.key);
     const rejected = mutation(page, `/api/v1/tickets/${root.key}/parents`);
     await page.getByRole("button", { name: "Связать", exact: true }).click();
@@ -111,6 +113,7 @@ test("YT-09 · 2, 4, 5 и 6. Общая стори, обёртка, родите
     );
     await screenshot(page, info, "04-three-stories-wrapped");
     await page.goto(`/tickets/${story.key}`);
+    await openTicketRelations(page);
     await page.getByRole("tab", { name: "Действия" }).click();
     await expect(page.locator(".history-list").getByText(new RegExp(wrapperTitle)).first()).toBeVisible();
     await page.locator(".history-list").scrollIntoViewIfNeeded();
@@ -147,6 +150,7 @@ test("YT-09 · 2, 4, 5 и 6. Общая стори, обёртка, родите
 
   await test.step("5. Создать цель выше корневого эпика", async () => {
     await page.goto(`/tickets/${epic.key}`);
+    await openTicketRelations(page);
     const firstGoal = "YT-09 · Цель «Альфа»";
     await page.getByRole("button", { name: "+ родитель", exact: true }).click();
     const form = page.getByRole("form", { name: "+ родитель" });
@@ -173,6 +177,7 @@ test("YT-09 · 2, 4, 5 и 6. Общая стори, обёртка, родите
   await test.step("6. Добавить другую цель и проверить охват 2 у общей стори", async () => {
     const goal = await create("YT-09 · Цель «Плейтест»", "goal");
     await page.goto(`/tickets/${story.key}`);
+    await openTicketRelations(page);
     await page.getByLabel("Ключ тикета").fill(goal.key);
     const linked = mutation(page, `/api/v1/tickets/${story.key}/parents`);
     await page.getByRole("button", { name: "Связать", exact: true }).click();

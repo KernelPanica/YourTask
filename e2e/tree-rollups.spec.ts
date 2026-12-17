@@ -1,3 +1,4 @@
+import { openTicketRelations, restoreLocale, useRussianLocale } from "./tree-ticket-ui";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -7,12 +8,18 @@ import { expect, test, type Page } from "@playwright/test";
  */
 async function signIn(page: Page, login: string) {
   await page.goto("/login");
-  await page.getByRole("link", { name: "Войти через YourSpace" }).click();
+  await page.getByRole("link", { name: /Войти через YourSpace|Sign in with YourSpace/ }).click();
   await page.getByLabel("Логин / Login").fill(login);
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await useRussianLocale(page);
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
 }
+
+test.afterEach(async ({ page }) => {
+  await restoreLocale(page);
+});
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => {
@@ -34,6 +41,7 @@ async function newTicket(page: Page, title: string, type: string) {
 
 /** «+ ребёнок» / «+ родитель» в карточке: одна строка, Enter — создан и связан. */
 async function quick(page: Page, relation: "+ ребёнок" | "+ родитель", title: string, type: string) {
+  await openTicketRelations(page);
   const form = page.getByRole("form", { name: relation });
   if (!(await form.isVisible())) await page.getByRole("button", { name: relation }).click();
   await form.getByRole("combobox", { name: "Тип", exact: true }).click();
@@ -81,10 +89,12 @@ test("an epic with stories → a level between them → a second parent → a go
 
   // Над эпиком — цель; у «Удара» охват 1.
   await page.goto(`/tickets/${epic}`);
+  await openTicketRelations(page);
   await quick(page, "+ родитель", "Альфа к марту", "Цель");
   await page.goto("/spaces/test/tree");
   await expect(page.getByRole("list", { name: "Дерево тикетов" }).locator(".tree-row__title").first()).toBeVisible();
   await page.goto(`/tickets/${epic}`);
+  await openTicketRelations(page);
   await expect(page.getByText("охват: 1")).toBeVisible();
 });
 
@@ -100,6 +110,8 @@ test("an epic with children → one goes to work → all closed → «close?» f
 
   const move = async (key: string | null, status: string) => {
     await page.goto(`/tickets/${key}`);
+    await openTicketRelations(page);
+    await page.locator(".ticket-status-control > summary").click();
     await page.getByLabel("Перевести в").selectOption({ label: status });
     await page.getByRole("button", { name: "Перевести" }).click();
     await expect(page.locator(".ticket-header__meta").getByText(status, { exact: true })).toBeVisible();
@@ -107,6 +119,7 @@ test("an epic with children → one goes to work → all closed → «close?» f
 
   await move(first, "Creation");
   await page.goto(`/tickets/${epic}`);
+  await openTicketRelations(page);
   await expect(page.locator(".ticket-header__meta").getByText("In Progress", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Действия" }).click();
   await expect(
@@ -119,11 +132,13 @@ test("an epic with children → one goes to work → all closed → «close?» f
   await move(first, "Done");
   await move(second, "Done");
   await page.goto(`/tickets/${epic}`);
+  await openTicketRelations(page);
   await expect(page.getByText(/Все дети закрыты — закрыть тикет/)).toBeVisible();
   await expect(page.getByText("2 из 2", { exact: true })).toBeVisible();
   await expect(page.locator(".ticket-header__meta").getByText("In Progress", { exact: true })).toBeVisible();
 
   // ПМ закрывает эпик сам — флаг уходит.
+  await page.locator(".ticket-status-control > summary").click();
   await page.getByLabel("Перевести в").selectOption({ label: "Done" });
   await page.getByRole("button", { name: "Перевести" }).click();
   await expect(page.locator(".ticket-header__meta").getByText("Done", { exact: true })).toBeVisible();

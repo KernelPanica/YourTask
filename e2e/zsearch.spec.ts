@@ -134,7 +134,7 @@ test("the lead builds «stream = GD or assignee.guild = GD» with chips → swit
   await member.keyboard.press("Control+k");
   const palette = member.getByRole("dialog", { name: "Командная строка" });
   await palette.getByLabel("Поиск или команда").fill(streamed.key);
-  await expect(palette.getByRole("option").first()).toContainText(streamed.key);
+  await expect(palette.getByRole("listbox").getByRole("option").first()).toContainText(streamed.key);
   await palette.getByLabel("Поиск или команда").press("Enter");
   await expect(member).toHaveURL(new RegExp(`/tickets/${streamed.key}$`));
 });
