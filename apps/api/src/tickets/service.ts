@@ -522,12 +522,13 @@ export function ticketService(
 
   /**
    * Следы удалённых родителей (R-2.8): ключ и название сохранены в самом следе и видны даже после очистки.
-   * Показываем, пока ребёнок не привязан заново.
+   * Показываем доступные зрителю следы, пока ребёнок не привязан заново.
    */
-  function tracesFor(ticketId: string): ParentTrace[] {
+  function tracesFor(viewer: UserRow, ticketId: string, ctx: ViewerContext): ParentTrace[] {
     const rows = db
       .prepare(
         `SELECT tr.id, tr.parent_id, tr.parent_key, tr.parent_title, tr.created_at, tr.created_by, p.purged_at,
+           p.is_test AS parent_is_test,
            (SELECT count(*) FROM parent_traces o JOIN tickets c ON c.id = o.child_id
              WHERE o.parent_id = tr.parent_id AND o.child_id <> tr.child_id AND o.relinked_at IS NULL
                AND c.deleted_at IS NULL) AS others
@@ -542,17 +543,29 @@ export function ticketService(
       created_at: number;
       created_by: string | null;
       purged_at: number | null;
+      parent_is_test: number;
       others: number;
     }[];
-    return rows.map((row) => ({
-      id: row.id,
-      parentKey: row.parent_key,
-      parentTitle: row.parent_title,
-      parentState: row.purged_at === null ? "trash" : "purged",
-      removedAt: new Date(row.created_at).toISOString(),
-      removedBy: personRef(row.created_by),
-      others: row.others,
-    }));
+    const parentAccess = access.evaluateMany(
+      viewer,
+      rows.map((row) => row.parent_id),
+      ctx,
+    );
+    return rows
+      .filter(
+        (row) =>
+          (parentAccess.get(row.parent_id)?.level ?? "none") !== "none" &&
+          (row.parent_is_test !== 1 || viewer.isTest),
+      )
+      .map((row) => ({
+        id: row.id,
+        parentKey: row.parent_key,
+        parentTitle: row.parent_title,
+        parentState: row.purged_at === null ? "trash" : "purged",
+        removedAt: new Date(row.created_at).toISOString(),
+        removedBy: personRef(row.created_by),
+        others: row.others,
+      }));
   }
 
   /** Тикет глазами зрителя: маска полей, права для кнопок, связи, свёртки. */
@@ -622,7 +635,7 @@ export function ticketService(
       ),
       coverage: coverage([item.id]).get(item.id) ?? 0,
       links: linksFor(viewer, item.id, ctx),
-      traces: tracesFor(item.id),
+      traces: tracesFor(viewer, item.id, ctx),
     };
     for (const key of masked) delete ticket.rollup.estimates[key];
     const differ = (manual: string | null, rolled: string | null) => Boolean(manual && rolled && manual !== rolled);
