@@ -34,15 +34,20 @@ async function rule(extra = {}) {
   expect(response.statusCode, response.body).toBe(201);
   return response.json<{ id: string; authorId: string }>();
 }
-function revokeConfigure() {
-  for (const profile of app.db.prepare("SELECT id, rights FROM access_profiles").all() as {
-    id: string;
+function updateSpaceAdminRights(update: (rights: Record<string, string[]>) => void) {
+  const profile = app.db.prepare("SELECT rights FROM access_profiles WHERE id='profile-space-admin'").get() as {
     rights: string;
-  }[]) {
-    const rights = JSON.parse(profile.rights);
-    delete rights.configure;
-    app.db.prepare("UPDATE access_profiles SET rights=? WHERE id=?").run(JSON.stringify(rights), profile.id);
-  }
+  };
+  const rights = JSON.parse(profile.rights) as Record<string, string[]>;
+  update(rights);
+  app.db
+    .prepare("UPDATE access_profiles SET rights=? WHERE id='profile-space-admin'")
+    .run(JSON.stringify(rights));
+}
+function revokeAutomation() {
+  updateSpaceAdminRights((rights) => {
+    delete rights.automation;
+  });
 }
 async function ticket() {
   const response = await send("POST", "/api/v1/tickets", {
@@ -98,7 +103,7 @@ test("disabled and unmatched rules do nothing; current author permissions are re
   const unmatched = await rule({ conditions: { tag: "missing-tag" } });
   const item = await rule({ additionalActions: [{ kind: "priority", priority: "high" }] });
   app.db.prepare("UPDATE users SET role='member' WHERE id=?").run(item.authorId);
-  revokeConfigure();
+  revokeAutomation();
   const created = await ticket();
   expect(app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(0);
   expect(app.db.prepare("SELECT result, detail FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
@@ -109,9 +114,9 @@ test("disabled and unmatched rules do nothing; current author permissions are re
     app.db.prepare("SELECT id FROM automation_runs WHERE rule_id IN (?, ?)").all(disabled.id, unmatched.id),
   ).toHaveLength(0);
 });
-test("rule management requires permission, validates actions and keeps space isolation", async () => {
+test("rule management requires automation permission, validates actions and keeps space isolation", async () => {
   const item = await rule();
-  revokeConfigure();
+  revokeAutomation();
   const member = (await signIn(app, { login: "anna" })).user;
   expect((await member.request("GET", base())).statusCode).toBe(403);
   expect(
@@ -138,6 +143,35 @@ test("rule management requires permission, validates actions and keeps space iso
       })
     ).statusCode,
   ).toBe(404);
+});
+
+test("configure-only users are denied while automation-only users can manage rules and read runs", async () => {
+  const item = await rule();
+  const member = (await signIn(app, { login: "anna" })).user;
+  const input = {
+    name: "Dedicated permission",
+    enabled: true,
+    event: "ticket_created",
+    conditions: {},
+    action: { kind: "comment", body: "Allowed by automation permission" },
+  };
+  updateSpaceAdminRights((rights) => {
+    rights.configure = ["all"];
+    delete rights.automation;
+  });
+  expect((await member.request("GET", base())).statusCode).toBe(403);
+  expect((await member.request("POST", base(), input, await csrf(member))).statusCode).toBe(403);
+  expect((await member.request("PUT", `${base()}/${item.id}`, input, await csrf(member))).statusCode).toBe(403);
+  expect((await member.request("GET", `${base()}/${item.id}/runs`)).statusCode).toBe(403);
+
+  updateSpaceAdminRights((rights) => {
+    delete rights.configure;
+    rights.automation = ["all"];
+  });
+  expect((await member.request("GET", base())).statusCode).toBe(200);
+  expect((await member.request("POST", base(), input, await csrf(member))).statusCode).toBe(201);
+  expect((await member.request("PUT", `${base()}/${item.id}`, input, await csrf(member))).statusCode).toBe(200);
+  expect((await member.request("GET", `${base()}/${item.id}/runs`)).statusCode).toBe(200);
 });
 
 test("deactivated action target fails safely without blocking ticket creation", async () => {
