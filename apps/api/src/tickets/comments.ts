@@ -327,6 +327,14 @@ const keyParams = {
 const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", maxLength: 64 } } } as const;
 /** Записи журнала, ссылающиеся на другой тикет: raw — его id. */
 const LINK_FIELDS = new Set(["parents", "children", "links", "mergedFrom", "mergedInto"]);
+const SPREADSHEET_FORMULA_PREFIX = /^\s*[=+\-@\t\r]/u;
+
+/** Keep exported values as text when a spreadsheet could otherwise interpret them as formulas. */
+export function spreadsheetSafeCsvCell(value: unknown) {
+  const text = String(value ?? "");
+  const safe = SPREADSHEET_FORMULA_PREFIX.test(text) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
 
 const bodySchema = {
   type: "object",
@@ -439,12 +447,11 @@ export const historyRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string
       // Выгрузка — отдельное право; каждый экспорт пишется в журнал безопасности (R-2.20, R-3.2).
       tickets.requireRight(acc, "export");
       tickets.access.log(auth.realUser, "export.status_history", { key: ticket.key, format: "csv" });
-      const cell = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
       const csv = [
         ["key", "status", "category", "outcome", "entered_at", "left_at", "by"].join(","),
         ...periods.map((period) =>
           [ticket.key, period.name, period.category, period.outcome, period.enteredAt, period.leftAt, period.actorName]
-            .map(cell)
+            .map(spreadsheetSafeCsvCell)
             .join(","),
         ),
       ].join("\n");
