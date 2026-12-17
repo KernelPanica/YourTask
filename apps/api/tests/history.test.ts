@@ -9,6 +9,7 @@ import type {
   TicketComment,
   TicketType,
 } from "@yourtask/contracts";
+import { spreadsheetSafeCsvCell } from "../src/tickets/comments.js";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 
 /** YT-07: неизменяемый журнал и комментарии (R-2.25). */
@@ -57,6 +58,20 @@ async function story(user = admin, spaceSlug = "core") {
 const history = async (key: string, user = admin) =>
   (await get<{ items: HistoryEntry[] }>(user, `/api/v1/tickets/${key}/history`)).items;
 const entry = (items: HistoryEntry[], field: string) => items.find((item) => item.field === field);
+
+describe("status history CSV cells", () => {
+  test("spreadsheet formulas are neutralized without changing ordinary CSV escaping", () => {
+    for (const value of ["=SUM(1,1)", "+cmd", "-1", "@name", "\tcmd", "\rcmd", "  =cmd"]) {
+      expect(spreadsheetSafeCsvCell(value)).toBe(`"'${value}"`);
+    }
+    expect(spreadsheetSafeCsvCell('  =HYPERLINK("https://example.test","open")')).toBe(
+      `"'  =HYPERLINK(""https://example.test"",""open"")"`,
+    );
+    expect(spreadsheetSafeCsvCell("Обычный, текст")).toBe('"Обычный, текст"');
+    expect(spreadsheetSafeCsvCell('Сказал "да"')).toBe('"Сказал ""да"""');
+    expect(spreadsheetSafeCsvCell(null)).toBe('""');
+  });
+});
 
 describe("change log", () => {
   test("every change of fields, status, people and dates is logged with author, time, from and to", async () => {
@@ -144,13 +159,16 @@ describe("change log", () => {
   test("the status sequence with dates is exported as JSON and CSV", async () => {
     const { ticket, scheme } = await story();
     const id = (name: string) => scheme.statuses.find((status) => status.name === name)?.id as string;
+    const viewerId = (await get<{ user: { id: string } }>(admin, "/api/v1/me")).user.id;
     let current = (
       await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
         version: 1,
         values: { due_date: "2026-12-20" },
-        people: { assigneeIds: [(await get<{ user: { id: string } }>(admin, "/api/v1/me")).user.id] },
+        people: { assigneeIds: [viewerId] },
       })
     ).body;
+    const formulaName = '  =HYPERLINK("https://example.test","open")';
+    app.db.prepare("UPDATE users SET name = ? WHERE id = ?").run(formulaName, viewerId);
     current = (
       await send<Ticket>(admin, "POST", `/api/v1/tickets/${ticket.key}/transition`, {
         version: current.version,
@@ -170,6 +188,7 @@ describe("change log", () => {
     ]);
     expect(periods[0]?.leftAt).toBe(periods[1]?.enteredAt);
     expect(periods[2]?.leftAt).toBeNull();
+    expect(periods.slice(1).every((period) => period.actorName === formulaName)).toBe(true);
     expect(Date.parse(periods[0]?.enteredAt ?? "")).toBeLessThanOrEqual(Date.parse(periods[2]?.enteredAt ?? ""));
 
     const csv = await admin.request("GET", `/api/v1/tickets/${ticket.key}/status-history?format=csv`);
@@ -178,6 +197,7 @@ describe("change log", () => {
     expect(lines[0]).toBe("key,status,category,outcome,entered_at,left_at,by");
     expect(lines).toHaveLength(4);
     expect(lines[3]).toContain(`"${ticket.key}","Done","done","cancelled"`);
+    expect(lines[3]).toContain(`,"'  =HYPERLINK(""https://example.test"",""open"")"`);
   });
 
   test("moving tickets after a status scheme change is logged as a system change", async () => {
