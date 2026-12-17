@@ -307,7 +307,10 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as { port: number }).port;
     expect(await fetchTitle(`http://127.0.0.1:${port}/`, false)).toBeNull();
+    expect(await fetchTitle(`http://[::ffff:127.0.0.1]:${port}/`, false)).toBeNull();
+    expect(await fetchTitle(`http://[::ffff:7f00:1]:${port}/`, false)).toBeNull();
     expect(await fetchTitle(`http://127.0.0.1:${port}/`, true)).toBe("Внутренний");
+    expect(await fetchTitle(`http://[::ffff:7f00:1]:${port}/`, true)).toBe("Внутренний");
     expect(await fetchTitle("file:///etc/passwd", true)).toBeNull();
     expect(titleFromHtml('<meta property="og:title" content="OG заголовок"><title>T</title>')).toBe("OG заголовок");
   });
