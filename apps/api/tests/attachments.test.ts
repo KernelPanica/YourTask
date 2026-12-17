@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type {
   Attachment,
@@ -9,13 +11,18 @@ import type {
   UploadSession,
 } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
+import { attachmentService } from "../src/attachments/routes.js";
+import type { UserRow } from "../src/auth/sessions.js";
+import { testConfig } from "../src/config.js";
 
 /** YT-13: вложения через API. */
 let app: FastifyInstance;
 let admin: Client;
+let config: ReturnType<typeof testConfig>;
 afterEach(async () => app?.close());
 beforeEach(async () => {
-  app = await createTestApp();
+  config = testConfig();
+  app = await createTestApp(config);
   admin = (await signIn(app, { login: "admin" })).user;
 });
 
@@ -130,10 +137,7 @@ describe("attachments (R-2.24)", () => {
       name: "race.png",
       size: PNG.length,
     });
-    const attempts = await Promise.all([
-      chunk(admin, started.body.id, 0, PNG),
-      chunk(admin, started.body.id, 0, PNG),
-    ]);
+    const attempts = await Promise.all([chunk(admin, started.body.id, 0, PNG), chunk(admin, started.body.id, 0, PNG)]);
     expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
     const completed = attempts.find(({ status }) => status === 200)!;
     const attachment = completed.body.attachment as Attachment;
@@ -142,6 +146,50 @@ describe("attachments (R-2.24)", () => {
     expect(Number(file.headers["content-length"])).toBe(PNG.length);
     expect(file.rawPayload).toEqual(PNG);
     expect((await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`)).items).toHaveLength(1);
+  });
+
+  test("cancellation while the completed file is being finalized prevents publication", async () => {
+    const bug = await ticket();
+    const started = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+      name: "cancel.png",
+      size: PNG.length,
+    });
+    const viewer = app.db
+      .prepare(
+        'SELECT *, is_test AS "isTest" FROM users WHERE id = (SELECT user_id FROM attachment_uploads WHERE id = ?)',
+      )
+      .get(started.body.id) as UserRow;
+    const service = attachmentService(app.db, config.attachmentsPath, config.ticketKeyPrefix);
+    const pending = service.chunk(viewer, started.body.id, 0, PNG);
+    const rejected = expect(pending).rejects.toMatchObject({ status: 404, code: "not_found" });
+    await service.cancel(viewer, started.body.id);
+    await rejected;
+    expect(service.list(viewer, bug.key)).toEqual([]);
+    expect(app.db.prepare("SELECT id FROM attachment_uploads WHERE id = ?").get(started.body.id)).toBeUndefined();
+  });
+
+  test("a database error during publication restores the complete upload part", async () => {
+    const bug = await ticket();
+    const started = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+      name: "rollback.png",
+      size: PNG.length,
+    });
+    const prepare = app.db.prepare.bind(app.db);
+    const fault = vi.spyOn(app.db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("INSERT INTO attachments (")) throw new Error("publication failed");
+      return prepare(sql);
+    });
+    try {
+      const result = await chunk(admin, started.body.id, 0, PNG);
+      expect(result.status).toBe(500);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await readFile(join(config.attachmentsPath, "uploads", `${started.body.id}.part`))).toEqual(PNG);
+    expect(app.db.prepare("SELECT received FROM attachment_uploads WHERE id = ?").get(started.body.id)).toEqual({
+      received: PNG.length,
+    });
+    expect((await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`)).items).toEqual([]);
   });
 
   test("too big or a forbidden type is refused before the upload starts, with a clear reason, not 413", async () => {
@@ -211,6 +259,22 @@ describe("attachments (R-2.24)", () => {
     });
     const anna = (await signIn(app, { login: "anna" })).user;
     expect((await send(anna, "PUT", "/api/v1/attachment-settings", { ...current, allowed: ["png"] })).status).toBe(403);
+  });
+
+  test("parallel upload starts cannot reserve the same remaining quota", async () => {
+    const bug = await ticket();
+    const settings = await get<AttachmentSettings>(admin, "/api/v1/attachment-settings");
+    await send(admin, "PUT", "/api/v1/attachment-settings", {
+      maxFileBytes: 1024,
+      maxTicketBytes: 1100,
+      maxSpaceBytes: settings.maxSpaceBytes,
+      allowed: settings.allowed,
+    });
+    const results = await Promise.all(
+      ["a.png", "b.png"].map((name) => send(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, { name, size: 700 })),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([201, 422]);
+    expect(results.find((r) => r.status === 422)?.body.refusal?.reason).toBe("ticket_size");
   });
 
   test("the ticket limit counts files and pending uploads", async () => {

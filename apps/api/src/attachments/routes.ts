@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, fstatSync, openSync, rmSync, writeSync } from "node:fs";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { closeSync, createReadStream, fstatSync, openSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -26,6 +26,7 @@ import { requireAuth, requireSuperadmin, type UserRow } from "../auth/sessions.j
 import { forbidden } from "../access/service.js";
 import { idParams } from "../directory/common.js";
 import { ticketService, type TicketRow } from "../tickets/service.js";
+import { isPostgresDatabase } from "../db/capabilities.js";
 import { sniff } from "./sniff.js";
 
 /**
@@ -104,23 +105,24 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
 
   /** Сколько уже занято: файлы тикета и пространства плюс незавершённые загрузки (их место зарезервировано). */
   function used(ticket: Pick<TicketRow, "id" | "space_id">, exceptUpload?: string) {
-    const sum = (sql: string, ...params: unknown[]) => (db.prepare(sql).get(...params) as { n: number | null }).n ?? 0;
-    const pending = (where: string, ...params: unknown[]) =>
-      sum(
-        `SELECT sum(u.size) AS n FROM attachment_uploads u JOIN tickets t ON t.id = u.ticket_id WHERE ${where} AND u.id <> ?`,
-        ...params,
-        exceptUpload ?? "",
-      );
-    return {
-      ticket:
-        sum("SELECT sum(size) AS n FROM attachments WHERE ticket_id = ?", ticket.id) +
-        pending("u.ticket_id = ?", ticket.id),
-      space:
-        sum(
-          "SELECT sum(a.size) AS n FROM attachments a JOIN tickets t ON t.id = a.ticket_id WHERE t.space_id = ?",
-          ticket.space_id,
-        ) + pending("t.space_id = ?", ticket.space_id),
+    // A single snapshot avoids missing a reservation as it becomes an attachment.
+    // PostgreSQL returns SUM(bigint) as a decimal string.
+    const totals = db
+      .prepare(
+        `
+      SELECT sum(CASE WHEN sizes.ticket_id = ? THEN sizes.size ELSE 0 END) AS ticket,
+             sum(sizes.size) AS space
+      FROM (
+        SELECT a.ticket_id,a.size FROM attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.space_id=?
+        UNION ALL
+        SELECT u.ticket_id,u.size FROM attachment_uploads u JOIN tickets t ON t.id=u.ticket_id WHERE t.space_id=? AND u.id<>?
+      ) sizes`,
+      )
+      .get(ticket.id, ticket.space_id, ticket.space_id, exceptUpload ?? "") as {
+      ticket: string | number | null;
+      space: string | number | null;
     };
+    return { ticket: Number(totals.ticket ?? 0), space: Number(totals.space ?? 0) };
   }
 
   function refuse(ticket: TicketRow, file: { name: string; size: number }, exceptUpload?: string) {
@@ -196,41 +198,95 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       await dropUpload(upload.id);
       throw error;
     }
-    const physicalSize = (await stat(partOf(upload.id))).size;
-    if (upload.received !== upload.size || physicalSize !== upload.size) {
-      await dropUpload(upload.id);
-      throw new AppError(409, "conflict", "The uploaded bytes do not match the declared size; start again");
-    }
     const id = randomUUID();
     const storageKey = randomUUID();
     const target = fileOf(storageKey);
     await mkdir(join(filesDir, storageKey.slice(0, 2)), { recursive: true });
-    await rename(partOf(upload.id), target);
-    const sha256 = await hashOf(target);
-    const now = Date.now();
-    db.transaction(() => {
-      db.prepare(
-        `INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        ticket.id,
-        upload.name,
-        upload.kind,
-        isBuiltInFileKind(upload.kind) ? FILE_KINDS[upload.kind].mime : "application/octet-stream",
-        physicalSize,
-        sha256,
-        storageKey,
-        viewer.id,
-        now,
-      );
-      db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(upload.id);
-      tickets.history.record(ticket.id, tickets.actorOf(viewer), [
-        { field: "attachments", from: null, to: { raw: id, text: upload.name } },
-      ]);
-    })();
-    const row = db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id) as AttachmentRow;
-    return session({ ...upload, received: physicalSize }, toAttachment(viewer, row, true));
+    // Hash outside the transaction: this can take time for large files. A completed
+    // upload cannot accept more bytes, but cancellation may remove it while hashing.
+    let sha256: string;
+    try {
+      sha256 = await hashOf(partOf(upload.id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      ownUpload(viewer, upload.id);
+      await dropUpload(upload.id);
+      throw new AppError(409, "conflict", "The upload data is missing; start again");
+    }
+    let moved = false;
+    try {
+      const result = db
+        .transaction((): { value: UploadSession } | { error: unknown } => {
+          // Reacquire the row lock after every asynchronous operation. In particular,
+          // cancellation must not be followed by publishing a now-unowned upload.
+          db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(upload.id);
+          const current = ownUpload(viewer, upload.id);
+          try {
+            refuse(tickets.byId(current.ticket_id), current, current.id);
+          } catch (error) {
+            discardUpload(current.id);
+            return { error };
+          }
+          let physicalSize: number;
+          try {
+            physicalSize = statSync(partOf(current.id)).size;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            discardUpload(current.id);
+            return { error: new AppError(409, "conflict", "The upload data is missing; start again") };
+          }
+          if (current.received !== current.size || physicalSize !== current.size) {
+            discardUpload(current.id);
+            return {
+              error: new AppError(409, "conflict", "The uploaded bytes do not match the declared size; start again"),
+            };
+          }
+          renameSync(partOf(current.id), target);
+          moved = true;
+          try {
+            const now = Date.now();
+            db.prepare(
+              `INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              id,
+              ticket.id,
+              current.name,
+              current.kind,
+              isBuiltInFileKind(current.kind) ? FILE_KINDS[current.kind].mime : "application/octet-stream",
+              physicalSize,
+              sha256,
+              storageKey,
+              viewer.id,
+              now,
+            );
+            db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(current.id);
+            tickets.history.record(ticket.id, tickets.actorOf(viewer), [
+              { field: "attachments", from: null, to: { raw: id, text: current.name } },
+            ]);
+            const row = db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id) as AttachmentRow;
+            return { value: session(current, toAttachment(viewer, row, true)) };
+          } catch (error) {
+            renameSync(target, partOf(upload.id));
+            moved = false;
+            throw error;
+          }
+        })
+        .immediate();
+      if ("error" in result) throw result.error;
+      return result.value;
+    } catch (error) {
+      // A failed INSERT/history update rolls back the database. Keep the complete
+      // part available too, rather than leaving its row pointing at a missing file.
+      if (
+        moved &&
+        db.prepare("SELECT id FROM attachment_uploads WHERE id = ?").get(upload.id) &&
+        !db.prepare("SELECT id FROM attachments WHERE id = ?").get(id)
+      ) {
+        renameSync(target, partOf(upload.id));
+      }
+      throw error;
+    }
   }
 
   return {
@@ -290,16 +346,29 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       tickets.requireRight(acc, "comment");
       await cleanStale();
       const name = safeName(input.name);
-      refuse(ticket, { name, size: input.size });
-      const kind = kindFromName(name, settings().customTypes) as AttachmentKind;
       const id = randomUUID();
       await mkdir(partsDir, { recursive: true });
-      await (await open(partOf(id), "w")).close();
-      const now = Date.now();
-      db.prepare(
-        "INSERT INTO attachment_uploads (id, ticket_id, user_id, name, kind, size, received, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
-      ).run(id, ticket.id, viewer.id, name, kind, input.size, now, now);
-      return session(ownUpload(viewer, id));
+      await (await open(partOf(id), "wx")).close();
+      try {
+        return db
+          .transaction(() => {
+            // Serialize reservations in one space, including across PostgreSQL workers.
+            if (isPostgresDatabase(db))
+              db.prepare("SELECT id FROM spaces WHERE id = ? FOR UPDATE").get(ticket.space_id);
+            refuse(ticket, { name, size: input.size });
+            const kind = kindFromName(name, settings().customTypes) as AttachmentKind;
+            const now = Date.now();
+            db.prepare(
+              "INSERT INTO attachment_uploads (id, ticket_id, user_id, name, kind, size, received, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            ).run(id, ticket.id, viewer.id, name, kind, input.size, now, now);
+            return session(ownUpload(viewer, id));
+          })
+          .immediate();
+      } catch (error) {
+        // A lost COMMIT response can still mean the reservation is live.
+        if ((error as NodeJS.ErrnoException).code !== "08007") await rm(partOf(id), { force: true });
+        throw error;
+      }
     },
 
     /** Сколько уже на сервере — с этого места продолжают после обрыва. */
@@ -397,8 +466,11 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     },
 
     async cancel(viewer: UserRow, id: string) {
-      ownUpload(viewer, id);
-      await dropUpload(id);
+      db.transaction(() => {
+        db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(id);
+        ownUpload(viewer, id);
+        discardUpload(id);
+      }).immediate();
     },
 
     /** Файл для выдачи: только с доступом к содержимому тикета. */
