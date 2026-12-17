@@ -8,7 +8,7 @@ import type { Database } from "../db/index.js";
 import { orm } from "../db/index.js";
 import { users } from "../db/schema.js";
 import type { UserRow } from "../auth/sessions.js";
-import { accessService } from "../access/service.js";
+import { accessService, forbidden } from "../access/service.js";
 import { requireVisibleSpace } from "../spaces/routes.js";
 import { AppError } from "../errors.js";
 import { ticketService, type TicketRow } from "../tickets/service.js";
@@ -132,8 +132,8 @@ const project = (row: RuleRow) => ({
 });
 export function requireAutomationAdmin(db: Database, viewer: UserRow, spaceId: string) {
   requireVisibleSpace(db, viewer, spaceId);
-  if (viewer.deactivatedAt || !accessService(db).spaceRights(viewer, spaceId).has("configure"))
-    throw new AppError(403, "forbidden", "Space configuration permission is required");
+  if (viewer.deactivatedAt || !accessService(db).spaceRights(viewer, spaceId).has("automation"))
+    throw forbidden("automation");
 }
 export function automationService(db: Database) {
   function find(spaceId: string, id: string) {
