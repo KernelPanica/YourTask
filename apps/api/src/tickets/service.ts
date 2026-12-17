@@ -554,8 +554,7 @@ export function ticketService(
     return rows
       .filter(
         (row) =>
-          (parentAccess.get(row.parent_id)?.level ?? "none") !== "none" &&
-          (row.parent_is_test !== 1 || viewer.isTest),
+          (parentAccess.get(row.parent_id)?.level ?? "none") !== "none" && (row.parent_is_test !== 1 || viewer.isTest),
       )
       .map((row) => ({
         id: row.id,

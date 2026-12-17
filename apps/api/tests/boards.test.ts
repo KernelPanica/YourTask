@@ -166,8 +166,7 @@ describe("boards are TQL filters", () => {
       const field = fields.find((item) => item.key === key);
       expect(field, key).toBeTruthy();
       expect(
-        (await send(admin, "PUT", `/api/v1/access/masks/${field?.id}`, { profileIds: ["profile-member"] }))
-          .status,
+        (await send(admin, "PUT", `/api/v1/access/masks/${field?.id}`, { profileIds: ["profile-member"] })).status,
       ).toBe(204);
     }
 

@@ -40,9 +40,7 @@ function updateSpaceAdminRights(update: (rights: Record<string, string[]>) => vo
   };
   const rights = JSON.parse(profile.rights) as Record<string, string[]>;
   update(rights);
-  app.db
-    .prepare("UPDATE access_profiles SET rights=? WHERE id='profile-space-admin'")
-    .run(JSON.stringify(rights));
+  app.db.prepare("UPDATE access_profiles SET rights=? WHERE id='profile-space-admin'").run(JSON.stringify(rights));
 }
 function revokeAutomation() {
   updateSpaceAdminRights((rights) => {

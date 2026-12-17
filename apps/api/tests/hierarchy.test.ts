@@ -319,11 +319,7 @@ describe("hierarchy (YT-09, R-2.8)", () => {
     const anna = (await signIn(app, { login: "anna" })).user;
     expect((await get<Ticket>(anna, `/api/v1/tickets/${directChild.key}`)).body.permissions.move).toBe(true);
 
-    const direct = await send<Ticket>(
-      anna,
-      "DELETE",
-      `/api/v1/tickets/${directChild.key}/parents/${parent.key}`,
-    );
+    const direct = await send<Ticket>(anna, "DELETE", `/api/v1/tickets/${directChild.key}/parents/${parent.key}`);
     expect(direct).toMatchObject({ status: 404, body: { code: "not_found" } });
 
     const selected = await send(anna, "POST", "/api/v1/tickets/move", {

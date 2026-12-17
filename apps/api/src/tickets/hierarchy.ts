@@ -90,9 +90,7 @@ export function hierarchyService(db: Database, tickets: TicketService) {
       const before = input.beforeKey ? tickets.load(viewer, input.beforeKey, ctx).row : null;
       const moves = items.map(({ row }) => {
         const current = tree.parents(row.id);
-        const dropIds = (from ? current.filter((id) => id === from.id) : current).filter(
-          (id) => id !== target?.id,
-        );
+        const dropIds = (from ? current.filter((id) => id === from.id) : current).filter((id) => id !== target?.id);
         return {
           row,
           current,
