@@ -132,11 +132,13 @@ test("the producer hides an epic's content, views as a member from their profile
   // Сохранено: редактор закрылся, в описании — новый текст.
   await expect(lead.getByRole("textbox", { name: "Description" })).toHaveCount(0);
   await expect(lead.getByText("Босс меняет фазу на 50% здоровья")).toBeVisible();
-  await expect(
-    lead
-      .getByRole("group", { name: /Assignees/ })
-      .getByRole("checkbox")
-      .first(),
-  ).toBeDisabled();
+  const assignees = lead.locator("fieldset").filter({ hasText: "Assignees" });
+  await expect(assignees).toBeVisible();
+  await expect(assignees).toHaveJSProperty("disabled", true);
+  await expect(assignees.getByRole("button")).toHaveCount(0);
+  await lead
+    .locator("summary")
+    .filter({ hasText: /^Status:/ })
+    .click();
   await expect(lead.getByText(/team changes the status/)).toBeVisible();
 });

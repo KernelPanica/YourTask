@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { AccessGrantInput, AccessGrant, AccessProfile, Me, Space } from "@yourtask/contracts";
+import type { AccessGrantInput, AccessGrant, AccessProfile, Me, Space, Ticket, TicketType } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -87,16 +87,38 @@ test("space admin lists, creates and revokes normal grants only in their space",
 
 test("branch- and dimension-restricted rights cannot manage the whole space", async () => {
   const { space, annaId, input } = await fixtures();
+  const team = await write(admin, "POST", "/api/v1/feature-teams", { name: "Restricted team" });
+  expect(team.statusCode, team.body).toBe(201);
+  const types = (await admin.request("GET", "/api/v1/ticket-types")).json<{ items: TicketType[] }>().items;
+  const typeId = types.find((type) => type.key === "story")!.id;
+  const create = async (title: string, values = {}, parentKey?: string) => {
+    const response = await write(admin, "POST", "/api/v1/tickets", {
+      spaceId: space.id,
+      typeId,
+      title,
+      ...(parentKey ? { parentKey } : {}),
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    const ticket = response.json<Ticket>();
+    if (!Object.keys(values).length) return ticket;
+    const updated = await write(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+      version: ticket.version,
+      values,
+    });
+    expect(updated.statusCode, updated.body).toBe(200);
+    return updated.json<Ticket>();
+  };
+  const branch = await create("Restricted branch", { team: team.json().id });
+  const child = await create("Restricted descendant", { team: team.json().id }, branch.key);
+  const outside = await create("Outside grant");
   const profile = await write(admin, "POST", "/api/v1/access/profiles", {
     name: "Restricted grant",
-    rights: { grant: ["all"], configure: ["all"], export: ["all"], wip_override: ["all"] },
+    rights: { grant: ["all"], configure: ["all"], export: ["all"], wip_override: ["all"], edit: ["all"] },
   });
+  expect(profile.statusCode, profile.body).toBe(201);
   const fieldGrant = input(null, profile.json().id);
-  fieldGrant.place = { ...place(null), fieldKey: "team", fieldValue: "restricted" };
+  fieldGrant.place = { ...place(null), fieldKey: "team", fieldValue: team.json().id };
   expect((await write(admin, "POST", "/api/v1/access/grants", fieldGrant)).statusCode).toBe(201);
-  const branch = app.db
-    .prepare("SELECT key FROM tickets WHERE space_id = ? AND deleted_at IS NULL LIMIT 1")
-    .get(space.id) as { key: string };
   const branchGrant = input(space.id, profile.json().id, annaId);
   branchGrant.place = { ...place(space.id), branchKey: branch.key };
   expect((await write(admin, "POST", "/api/v1/access/grants", branchGrant)).statusCode).toBe(201);
@@ -110,11 +132,18 @@ test("branch- and dimension-restricted rights cannot manage the whole space", as
     }
     expect(entry!.role).not.toBe("owner");
     expect((await client.request("GET", `/api/v1/access/grants?spaceId=${space.id}`)).statusCode).toBe(403);
+    expect((await client.request("GET", `/api/v1/spaces/${space.id}/export`)).statusCode).toBe(403);
     expect((await write(client, "POST", "/api/v1/access/grants", input(space.id, "profile-member"))).statusCode).toBe(
       403,
     );
-    expect(
-      (await write(client, "PUT", "/api/v1/wip/mode", { spaceId: space.id, mode: "block" })).statusCode,
-    ).toBe(403);
+    expect((await write(client, "PUT", "/api/v1/wip/mode", { spaceId: space.id, mode: "block" })).statusCode).toBe(403);
+    for (const ticket of [branch, child]) {
+      const response = await client.request("GET", `/api/v1/tickets/${ticket.key}`);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json<Ticket>().permissions).toMatchObject({ edit: true, export: true });
+    }
+    const response = await client.request("GET", `/api/v1/tickets/${outside.key}`);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json<Ticket>().permissions).toMatchObject({ edit: false, export: false });
   }
 });
