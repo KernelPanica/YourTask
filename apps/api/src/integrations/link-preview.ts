@@ -1,5 +1,7 @@
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest, type RequestOptions } from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 
 /**
  * Заголовок внешней страницы для блока ссылок (R-2.24). Сервер сам ходит по адресу, поэтому защищён
@@ -8,39 +10,148 @@ import { isIP } from "node:net";
  */
 const MAX_BYTES = 256 * 1024;
 
-function privateAddress(address: string): boolean {
-  if (isIP(address) === 6) {
-    const lower = address.toLowerCase();
-    if (
-      lower === "::1" ||
-      lower === "::" ||
-      lower.startsWith("fc") ||
-      lower.startsWith("fd") ||
-      lower.startsWith("fe80")
-    )
-      return true;
-    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    return mapped ? privateAddress(mapped[1] as string) : false;
+type PinnedAddress = { address: string; family: 4 | 6 };
+
+const NON_GLOBAL_IPV4: readonly (readonly [number, number])[] = [
+  [0x00000000, 8],
+  [0x0a000000, 8],
+  [0x64400000, 10],
+  [0x7f000000, 8],
+  [0xa9fe0000, 16],
+  [0xac100000, 12],
+  [0xc0000000, 24],
+  [0xc0000200, 24],
+  [0xc0586300, 24],
+  [0xc0a80000, 16],
+  [0xc6120000, 15],
+  [0xc6336400, 24],
+  [0xcb007100, 24],
+  [0xe0000000, 4],
+  [0xf0000000, 4],
+];
+
+function ipv4Value(address: string): number | null {
+  const parts = address.split(".");
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet > 255) return null;
+    value = value * 256 + octet;
   }
-  const [a = 0, b = 0] = address.split(".").map(Number);
+  return value;
+}
+
+function ipv6Value(address: string): bigint | null {
+  if (address.includes("%")) return null;
+  let source = address.toLowerCase();
+  if (source.includes(".")) {
+    const colon = source.lastIndexOf(":");
+    const embedded = ipv4Value(source.slice(colon + 1));
+    if (colon < 0 || embedded === null) return null;
+    source = `${source.slice(0, colon)}:${(embedded >>> 16).toString(16)}:${(embedded & 0xffff).toString(16)}`;
+  }
+  const halves = source.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - left.length - right.length;
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+  const words = [...left, ...Array.from({ length: missing }, () => "0"), ...right];
+  if (words.length !== 8 || words.some((word) => !/^[0-9a-f]{1,4}$/.test(word))) return null;
+  return words.reduce((value, word) => (value << 16n) | BigInt(Number.parseInt(word, 16)), 0n);
+}
+
+function inIpv4Range(value: number, base: number, prefix: number): boolean {
+  const size = 2 ** (32 - prefix);
+  return Math.floor(value / size) === Math.floor(base / size);
+}
+
+function globalIpv4(value: number): boolean {
+  // The PCP and TURN anycast addresses are the two globally reachable exceptions in 192.0.0.0/24.
+  if (value === 0xc0000009 || value === 0xc000000a) return true;
+  return !NON_GLOBAL_IPV4.some(([base, prefix]) => inIpv4Range(value, base, prefix));
+}
+
+function inIpv6Range(value: bigint, base: bigint, prefix: number): boolean {
+  const shift = BigInt(128 - prefix);
+  return value >> shift === base >> shift;
+}
+
+function globalIpv6(value: bigint): boolean {
+  const embeddedIpv4 = Number(value & 0xffff_ffffn);
+  // IPv4-mapped and well-known NAT64 forms inherit the reachability of their embedded IPv4 address.
+  if (value >> 32n === 0xffffn) return globalIpv4(embeddedIpv4);
+  if (inIpv6Range(value, 0x0064_ff9b_0000_0000_0000_0000_0000_0000n, 96)) return globalIpv4(embeddedIpv4);
+
+  // 2001::/23 is reserved for special-purpose protocols; only its globally reachable assignments pass.
+  if (inIpv6Range(value, 0x2001_0000_0000_0000_0000_0000_0000_0000n, 23)) {
+    return (
+      value === 0x2001_0001_0000_0000_0000_0000_0000_0001n ||
+      value === 0x2001_0001_0000_0000_0000_0000_0000_0002n ||
+      inIpv6Range(value, 0x2001_0003_0000_0000_0000_0000_0000_0000n, 32) ||
+      inIpv6Range(value, 0x2001_0004_0112_0000_0000_0000_0000_0000n, 48) ||
+      inIpv6Range(value, 0x2001_0030_0000_0000_0000_0000_0000_0000n, 28)
+    );
+  }
+
   return (
-    a === 10 ||
-    a === 127 ||
-    a === 0 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a >= 224
+    inIpv6Range(value, 0x2000_0000_0000_0000_0000_0000_0000_0000n, 3) &&
+    !inIpv6Range(value, 0x2001_0db8_0000_0000_0000_0000_0000_0000n, 32) &&
+    !inIpv6Range(value, 0x2002_0000_0000_0000_0000_0000_0000_0000n, 16) &&
+    !inIpv6Range(value, 0x3fff_0000_0000_0000_0000_0000_0000_0000n, 20)
   );
 }
 
-async function safe(url: URL, allowPrivate: boolean) {
-  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-  if (allowPrivate) return true;
+function globalAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) {
+    const value = ipv4Value(address);
+    return value !== null && globalIpv4(value);
+  }
+  if (family === 6) {
+    const value = ipv6Value(address);
+    return value !== null && globalIpv6(value);
+  }
+  return false;
+}
+
+async function resolveTarget(url: URL, allowPrivate: boolean): Promise<PinnedAddress | null> {
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  // Native fetch rejects credentials in request URLs; retain that behavior with the pinned client below.
+  if (url.username || url.password) return null;
   const host = url.hostname.replace(/^\[|\]$/g, "");
-  const addresses = isIP(host) ? [host] : (await lookup(host, { all: true })).map((item) => item.address);
-  return addresses.length > 0 && !addresses.some(privateAddress);
+  const literalFamily = isIP(host);
+  const resolved = literalFamily ? [{ address: host, family: literalFamily }] : await lookup(host, { all: true });
+  const addresses: PinnedAddress[] = [];
+  for (const item of resolved) {
+    if (item.family !== 4 && item.family !== 6) return null;
+    if (!allowPrivate && !globalAddress(item.address)) return null;
+    addresses.push({ address: item.address, family: item.family });
+  }
+  return addresses[0] ?? null;
+}
+
+function pinnedLookup(target: PinnedAddress): LookupFunction {
+  return (_hostname, _options, callback) => callback(null, target.address, target.family);
+}
+
+function get(url: URL, target: PinnedAddress, signal: AbortSignal): Promise<IncomingMessage> {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const options: RequestOptions = {
+    agent: false,
+    family: target.family,
+    headers: { accept: "text/html,application/xhtml+xml", host: url.host, "user-agent": "YourTask link preview" },
+    lookup: pinnedLookup(target),
+    signal,
+    ...(url.protocol === "https:" && !isIP(host) ? { servername: host } : {}),
+  };
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, options, resolve);
+    request.on("error", reject);
+    request.end();
+  });
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -67,33 +178,35 @@ export async function fetchTitle(raw: string, allowPrivate: boolean): Promise<st
   try {
     let url = new URL(raw);
     for (let hop = 0; hop < 4; hop += 1) {
-      if (!(await safe(url, allowPrivate))) return null;
-      const response = await fetch(url, {
-        redirect: "manual",
-        headers: { accept: "text/html,application/xhtml+xml", "user-agent": "YourTask link preview" },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        if (!location) return null;
-        url = new URL(location, url);
-        continue;
+      const target = await resolveTarget(url, allowPrivate);
+      if (!target) return null;
+      const response = await get(url, target, AbortSignal.timeout(3000));
+      try {
+        const status = response.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          const location = response.headers.location;
+          if (!location) return null;
+          url = new URL(location, url);
+          continue;
+        }
+        const contentType = response.headers["content-type"] ?? "";
+        if (status < 200 || status >= 300 || !contentType.includes("html")) return null;
+        let received = 0;
+        let html = "";
+        const decoder = new TextDecoder();
+        for await (const chunk of response) {
+          const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          const remaining = MAX_BYTES - received;
+          if (remaining <= 0) break;
+          const bounded = value.subarray(0, remaining);
+          received += bounded.byteLength;
+          html += decoder.decode(bounded, { stream: true });
+          if (/<\/title>/i.test(html) && /<\/head>/i.test(html)) break;
+        }
+        return titleFromHtml(html);
+      } finally {
+        response.destroy();
       }
-      if (!response.ok || !(response.headers.get("content-type") ?? "").includes("html")) return null;
-      const reader = response.body?.getReader();
-      if (!reader) return null;
-      let received = 0;
-      let html = "";
-      const decoder = new TextDecoder();
-      while (received < MAX_BYTES) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        received += value.byteLength;
-        html += decoder.decode(value, { stream: true });
-        if (/<\/title>/i.test(html) && /<\/head>/i.test(html)) break;
-      }
-      await reader.cancel().catch(() => undefined);
-      return titleFromHtml(html);
     }
     return null;
   } catch {
