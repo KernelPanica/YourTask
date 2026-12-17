@@ -1,3 +1,4 @@
+import { setAccentAccount } from "@yourworkspace/tokens/accent";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   SavedFilter,
@@ -81,10 +82,12 @@ export function useMe() {
       try {
         const me = await api<Me>("/api/v1/me", { signal });
         setCsrfToken(me.csrfToken);
+        setAccentAccount("yourtask", me.accentAccount || `local:${me.user.id}`);
         return me;
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           setCsrfToken(null);
+          setAccentAccount("yourtask", null);
           return null;
         }
         throw error;
@@ -123,6 +126,7 @@ export function useLogout() {
     mutationFn: () => api<void>("/api/v1/auth/logout", { method: "POST" }),
     onSuccess: async () => {
       setCsrfToken(null);
+      setAccentAccount("yourtask", null);
       await client.cancelQueries();
       client.setQueryData(keys.me, null);
       client.removeQueries({ predicate: (query) => query.queryKey.length !== 1 || query.queryKey[0] !== "me" });
@@ -174,6 +178,7 @@ export function useRevokeAllSessions() {
     mutationFn: () => api<{ revoked: number }>("/api/v1/me/sessions/revoke-all", { method: "POST" }),
     onSuccess: async () => {
       setCsrfToken(null);
+      setAccentAccount("yourtask", null);
       await client.cancelQueries();
       client.setQueryData(keys.me, null);
       client.removeQueries({ predicate: (query) => query.queryKey.length !== 1 || query.queryKey[0] !== "me" });

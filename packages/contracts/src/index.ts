@@ -106,6 +106,8 @@ export interface User {
 }
 
 export interface Me {
+  /** Stable authenticated account for personal preferences; unaffected by view-as. */
+  accentAccount?: string;
   user: User;
   csrfToken: string;
   session: { id: string; method: LoginMethod; mfa: boolean; expiresAt: string };

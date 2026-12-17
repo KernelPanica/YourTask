@@ -2,14 +2,17 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { initializeTheme, setTheme } from "../appearance/theme";
-import { restoreAccent } from "@yourworkspace/tokens/accent";
+import { restoreAccent, setAccentAccount } from "@yourworkspace/tokens/accent";
 import { meFixture, mockApi, renderApp } from "./utils";
 
 afterEach(() => {
   setTheme("system");
   localStorage.removeItem("yourtask.theme");
   delete document.documentElement.dataset.theme;
-  localStorage.removeItem("yws.yourtask.accent");
+  setAccentAccount("yourtask", null);
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("yws.") && key.includes("accent")) localStorage.removeItem(key);
+  }
   delete document.documentElement.dataset.ywsAccent;
   vi.unstubAllGlobals();
 });

@@ -52,6 +52,7 @@ const meSchema = {
   required: ["user", "csrfToken", "session", "lens", "showProfileId", "canViewAsPerson"],
   properties: {
     user: userSchema,
+    accentAccount: { type: "string" },
     lens: {
       anyOf: [
         { type: "null" },
@@ -122,6 +123,7 @@ export function toMe(auth: Auth, db: Database): Me {
         : null;
   return {
     user: toUser(auth.realUser),
+    accentAccount: auth.realUser.yourspaceSubject || `local:${auth.realUser.id}`,
     lens:
       auth.session.lensKind && auth.session.lensId && lensName !== null
         ? { kind: auth.session.lensKind, id: auth.session.lensId, name: lensName, show: auth.session.lensShow }

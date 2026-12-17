@@ -50,6 +50,7 @@ describe("YourSpace site switcher", () => {
     const current = links.filter((link) => link.getAttribute("aria-current") === "true");
     expect(current).toHaveLength(1);
     expect(current[0]).toHaveAttribute("href", "/");
+    expect(current[0]?.querySelector("rect")).toHaveAttribute("fill", expect.stringContaining("--yws-brand-tile"));
     expect(current[0]?.querySelector(".appswitch-check")).not.toBeNull();
     expect(current[0]).toHaveTextContent("открыт сейчас");
     expect(links[0]).toHaveAttribute("href", "https://id.example.com/");

@@ -30,7 +30,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
   const { t, locale } = useI18n();
   const sites = useSites();
   const host = useRef<HTMLDivElement>(null);
-  const [markHost, setMarkHost] = useState<Element | null>(null);
+  const [markHosts, setMarkHosts] = useState<Element[]>([]);
   const markup = useMemo(() => {
     const list = sortProducts(
       sites.data?.products.length
@@ -47,6 +47,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
       products: shown.map((item) => ({
         id: item.id,
         name: item.name,
+        ...(item.id === CURRENT_SITE ? { markHtml: "<span data-task-current-brand-slot></span>" } : {}),
         href: item.id === CURRENT_SITE ? "/" : item.url,
         logo: item.id === CURRENT_SITE ? YOURTASK_MARK : item.id === "yourwiki" ? YOURWIKI_MARK : item.logo,
         description: locale === "en" ? item.description.en : item.description.ru,
@@ -55,7 +56,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
   }, [sites.data, locale, t]);
 
   useEffect(() => {
-    setMarkHost(host.current?.querySelector("[data-task-brand-slot]") ?? null);
+    setMarkHosts(Array.from(host.current?.querySelectorAll("[data-task-brand-slot], [data-task-current-brand-slot]") ?? []));
     const details = host.current?.querySelector<HTMLDetailsElement>("details");
     return details ? bindShellMenu(details) : undefined;
   }, [markup]);
@@ -63,7 +64,7 @@ export function AppBar({ end }: { end?: ReactNode }) {
   return (
     <nav aria-label={t("appbar.sites")} className="appbar">
       <div ref={host} dangerouslySetInnerHTML={{ __html: markup }} />
-      {markHost ? createPortal(<BrandMark size={28} />, markHost) : null}
+      {markHosts.map((markHost, index) => createPortal(<BrandMark size={index ? 32 : 28} />, markHost, String(index)))}
       <div className="appbar-end" data-slot="appbar-end">
         {end}
       </div>
