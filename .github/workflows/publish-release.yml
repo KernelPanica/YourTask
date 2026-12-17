@@ -105,6 +105,29 @@ jobs:
           sed -i "s|ghcr.io/kernelpanica/yourtask:full-workspace|$ref|g" full-workspace.compose.yaml full-workspace.env.example
           grep -Fq "$ref" full-workspace.compose.yaml
           docker compose -f full-workspace.compose.yaml config --no-interpolate --quiet
+      - name: Export and reload all three Docker images
+        run: |
+          set -euo pipefail
+          cd release-assets
+          echo 'Docker images for Linux x86-64. Verify the selected archive with SHA256SUMS before loading.' > DOCKER.md
+          for variant in standalone space-dependant full-workspace; do
+            tag=$(jq -er --arg v "$variant" '.[] | select(.variant == $v) | .tag' images.json)
+            archive="yourtask-$variant.tar.gz"
+            expected=$(docker image inspect -f '{{.Id}}' "$tag")
+            docker image save "$tag" | gzip -1n > "$archive"
+            test "$(stat -c %s "$archive")" -lt 2147483648
+            # The moving variant tag keeps the layers available on the runner.
+            docker image rm "$tag"
+            docker image load -i "$archive"
+            test "$(docker image inspect -f '{{.Id}}' "$tag")" = "$expected"
+            test "$(docker run --pull=never --rm --entrypoint node "$tag" -p 'require("/opt/yourworkspace/release-variant.json").variant')" = "$variant"
+            key=YWS_IMAGE_REF
+            if [ "$variant" = full-workspace ]; then key=YWS_YOURTASK_IMAGE; fi
+            printf '\n## %s\n\n    docker load -i %s\n    export %s=%s\n' "$variant" "$archive" "$key" "$tag" >> DOCKER.md
+          done
+          echo 'Use the exported value with Compose. See VARIANTS.md for the base file or INSTALL.md for the full stack. Each archive contains one application only. Use --pull never --no-build when all required images are local.' >> DOCKER.md
+          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
