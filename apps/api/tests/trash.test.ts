@@ -158,6 +158,45 @@ describe("trash (R-2.22) and deleting a parent (R-2.8)", () => {
     expect((await fresh(camera.key)).body.relations.traces).toEqual([]);
   });
 
+  test("a hidden deleted parent's trace does not disclose its key or title through an open child", async () => {
+    const { create, fresh, trash } = await kit();
+    const parent = await create("Hidden boss plan", "epic");
+    const child = await create("Open scene", "story", admin, { parentKey: parent.key });
+    const childBefore = (await fresh(child.key)).body;
+    expect(
+      (
+        await send<Ticket>(admin, "PUT", `/api/v1/tickets/${child.key}/visibility`, {
+          version: childBefore.version,
+          visibility: "open",
+        })
+      ).status,
+    ).toBe(200);
+    const parentBefore = (await fresh(parent.key)).body;
+    expect(
+      (
+        await send<Ticket>(admin, "PUT", `/api/v1/tickets/${parent.key}/visibility`, {
+          version: parentBefore.version,
+          visibility: "hidden",
+        })
+      ).status,
+    ).toBe(200);
+    const anna = (await signIn(app, { login: "anna" })).user;
+    expect((await fresh(parent.key, anna)).status).toBe(404);
+    expect((await fresh(child.key, anna)).body.relations.parents).toEqual([{ available: false }]);
+
+    expect((await trash(admin, { keys: [parent.key], children: "keep" })).status).toBe(200);
+    expect((await fresh(child.key)).body.relations.traces).toMatchObject([
+      { parentKey: parent.key, parentTitle: "Hidden boss plan", parentState: "trash" },
+    ]);
+    expect((await fresh(child.key, anna)).body.relations.traces).toEqual([]);
+
+    expect((await send(admin, "POST", "/api/v1/trash/purge", { keys: [parent.key] })).status).toBe(200);
+    expect((await fresh(child.key)).body.relations.traces).toMatchObject([
+      { parentKey: parent.key, parentTitle: "Hidden boss plan", parentState: "purged" },
+    ]);
+    expect((await fresh(child.key, anna)).body.relations.traces).toEqual([]);
+  });
+
   test("children go to the parent of the deleted ticket or to a new parent; «Undo» puts them back", async () => {
     const { create, trash, restore, parentsOf, epicWithChildren } = await kit();
     const { epic, camera, switcher } = await epicWithChildren();
