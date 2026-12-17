@@ -282,6 +282,16 @@ export function accessService(db: Database) {
     return true;
   }
 
+  /** Whole-space operations cannot be authorized by a ticket-scoped place. */
+  function coversWholeSpace(grant: AppliedGrant, spaceId: string) {
+    return (
+      (grant.spaceId === null || grant.spaceId === spaceId) &&
+      grant.branchId === null &&
+      grant.fieldKey === null &&
+      grant.fieldValue === null
+    );
+  }
+
   /** Права по выдачам, без учёта видимости. */
   function grantRights(ctx: ViewerContext, ticket: TicketFacts) {
     const rights = new Set<Right>();
@@ -449,7 +459,7 @@ export function accessService(db: Database) {
     delegationRights(viewer: UserRow, spaceId: string): ProfileRights {
       const rights: ProfileRights = {};
       for (const grant of context(viewer).grants) {
-        if ((grant.spaceId && grant.spaceId !== spaceId) || grant.branchId || grant.fieldKey) continue;
+        if (!coversWholeSpace(grant, spaceId)) continue;
         for (const right of RIGHTS) {
           rights[right] = [...new Set([...(rights[right] ?? []), ...(grant.rights[right] ?? [])])];
         }
@@ -457,21 +467,15 @@ export function accessService(db: Database) {
       return rights;
     },
 
-    /** Права в пространстве хотя бы в части тикетов: выдачи на всё пространство или шире. */
+    /** Rights for operations over an entire space, from grants covering that whole space or all spaces. */
     spaceRights(viewer: UserRow, spaceId: string, ctx = context(viewer)): Set<Right> {
       if (ctx.superadmin) return ALL_RIGHTS;
       const rights = new Set<Right>();
       for (const grant of ctx.grants) {
-        if (grant.spaceId && grant.spaceId !== spaceId) continue;
-        if (grant.branchId) {
-          const branch = db.prepare("SELECT space_id FROM tickets WHERE id = ?").get(grant.branchId) as
-            | { space_id: string }
-            | undefined;
-          if (branch?.space_id !== spaceId) continue;
-        }
+        if (!coversWholeSpace(grant, spaceId)) continue;
         for (const right of RIGHTS) {
-          // Space settings and owner status require a space-wide delegation.
-          if (right === "grant" && (grant.branchId || grant.fieldKey || !grant.rights.grant?.includes("all"))) continue;
+          // Grant administration and owner status also require an unrestricted right scope.
+          if (right === "grant" && !grant.rights.grant?.includes("all")) continue;
           if (grant.rights[right]?.length) rights.add(right);
         }
       }

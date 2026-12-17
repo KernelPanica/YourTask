@@ -85,20 +85,36 @@ test("space admin lists, creates and revokes normal grants only in their space",
   expect((await write(anna, "DELETE", `/api/v1/access/grants/${grant.json().id}`)).statusCode).toBe(204);
 });
 
-test("dimension-restricted grant rights cannot manage the whole space", async () => {
-  const { space, input } = await fixtures();
+test("branch- and dimension-restricted rights cannot manage the whole space", async () => {
+  const { space, annaId, input } = await fixtures();
   const profile = await write(admin, "POST", "/api/v1/access/profiles", {
     name: "Restricted grant",
-    rights: { grant: ["all"] },
+    rights: { grant: ["all"], configure: ["all"], export: ["all"], wip_override: ["all"] },
   });
-  const grantInput = input(space.id, profile.json().id);
-  grantInput.place = { ...place(space.id), fieldKey: "team", fieldValue: "restricted" };
-  expect((await write(admin, "POST", "/api/v1/access/grants", grantInput)).statusCode).toBe(201);
-  const spaces = (await ben.request("GET", "/api/v1/spaces")).json<{ items: Space[] }>().items;
-  const entry = spaces.find((item) => item.id === space.id);
-  expect(entry).toBeDefined();
-  expect(entry!.rights).not.toContain("grant");
-  expect(entry!.role).not.toBe("owner");
-  expect((await ben.request("GET", `/api/v1/access/grants?spaceId=${space.id}`)).statusCode).toBe(403);
-  expect((await write(ben, "POST", "/api/v1/access/grants", input(space.id, "profile-member"))).statusCode).toBe(403);
+  const fieldGrant = input(null, profile.json().id);
+  fieldGrant.place = { ...place(null), fieldKey: "team", fieldValue: "restricted" };
+  expect((await write(admin, "POST", "/api/v1/access/grants", fieldGrant)).statusCode).toBe(201);
+  const branch = app.db
+    .prepare("SELECT key FROM tickets WHERE space_id = ? AND deleted_at IS NULL LIMIT 1")
+    .get(space.id) as { key: string };
+  const branchGrant = input(space.id, profile.json().id, annaId);
+  branchGrant.place = { ...place(space.id), branchKey: branch.key };
+  expect((await write(admin, "POST", "/api/v1/access/grants", branchGrant)).statusCode).toBe(201);
+
+  for (const client of [ben, anna]) {
+    const spaces = (await client.request("GET", "/api/v1/spaces")).json<{ items: Space[] }>().items;
+    const entry = spaces.find((item) => item.id === space.id);
+    expect(entry).toBeDefined();
+    for (const right of ["grant", "configure", "export", "wip_override"]) {
+      expect(entry!.rights).not.toContain(right);
+    }
+    expect(entry!.role).not.toBe("owner");
+    expect((await client.request("GET", `/api/v1/access/grants?spaceId=${space.id}`)).statusCode).toBe(403);
+    expect((await write(client, "POST", "/api/v1/access/grants", input(space.id, "profile-member"))).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await write(client, "PUT", "/api/v1/wip/mode", { spaceId: space.id, mode: "block" })).statusCode,
+    ).toBe(403);
+  }
 });
