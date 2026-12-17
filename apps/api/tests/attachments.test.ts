@@ -124,6 +124,26 @@ describe("attachments (R-2.24)", () => {
     expect(part.body).toBe("ftypisom");
   });
 
+  test("simultaneous chunks at the same offset write and publish the declared bytes only once", async () => {
+    const bug = await ticket();
+    const started = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+      name: "race.png",
+      size: PNG.length,
+    });
+    const attempts = await Promise.all([
+      chunk(admin, started.body.id, 0, PNG),
+      chunk(admin, started.body.id, 0, PNG),
+    ]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const completed = attempts.find(({ status }) => status === 200)!;
+    const attachment = completed.body.attachment as Attachment;
+    expect(attachment.size).toBe(PNG.length);
+    const file = await admin.request("GET", attachment.url);
+    expect(Number(file.headers["content-length"])).toBe(PNG.length);
+    expect(file.rawPayload).toEqual(PNG);
+    expect((await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`)).items).toHaveLength(1);
+  });
+
   test("too big or a forbidden type is refused before the upload starts, with a clear reason, not 413", async () => {
     const bug = await ticket();
     const settings = await get<AttachmentSettings>(admin, "/api/v1/attachment-settings");

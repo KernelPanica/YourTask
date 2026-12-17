@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { appendFile, mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { closeSync, createReadStream, fstatSync, openSync, rmSync, writeSync } from "node:fs";
+import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -158,6 +158,12 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     await rm(partOf(id), { force: true });
   }
 
+  /** Remove an invalid upload while its database row is locked by the caller. */
+  function discardUpload(id: string) {
+    rmSync(partOf(id), { force: true });
+    db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
+  }
+
   async function cleanStale() {
     const stale = db
       .prepare("SELECT id FROM attachment_uploads WHERE updated_at < ?")
@@ -190,6 +196,11 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       await dropUpload(upload.id);
       throw error;
     }
+    const physicalSize = (await stat(partOf(upload.id))).size;
+    if (upload.received !== upload.size || physicalSize !== upload.size) {
+      await dropUpload(upload.id);
+      throw new AppError(409, "conflict", "The uploaded bytes do not match the declared size; start again");
+    }
     const id = randomUUID();
     const storageKey = randomUUID();
     const target = fileOf(storageKey);
@@ -207,7 +218,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
         upload.name,
         upload.kind,
         isBuiltInFileKind(upload.kind) ? FILE_KINDS[upload.kind].mime : "application/octet-stream",
-        upload.size,
+        physicalSize,
         sha256,
         storageKey,
         viewer.id,
@@ -219,7 +230,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       ]);
     })();
     const row = db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id) as AttachmentRow;
-    return session({ ...upload, received: upload.size }, toAttachment(viewer, row, true));
+    return session({ ...upload, received: physicalSize }, toAttachment(viewer, row, true));
   }
 
   return {
@@ -302,42 +313,87 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
 
     /** Часть файла с позиции offset. Позиция не та — 409 с актуальной: клиент продолжит с неё. */
     async chunk(viewer: UserRow, id: string, offset: number, data: Buffer): Promise<UploadSession> {
-      const upload = ownUpload(viewer, id);
-      const { row: ticket, acc } = tickets.load(viewer, upload.ticket_id);
+      const existing = ownUpload(viewer, id);
+      const { row: ticket, acc } = tickets.load(viewer, existing.ticket_id);
       tickets.requireRight(acc, "comment");
-      refuse(ticket, upload, upload.id);
-      if (offset !== upload.received) {
-        throw new AppError(409, "conflict", "Continue from the offset the server already has", undefined, {
-          offset: upload.received,
-        });
-      }
-      if (data.length === 0 || offset + data.length > upload.size) {
-        throw new AppError(400, "validation_failed", "The chunk does not fit the declared size", [
-          { field: "offset", message: `the file is ${upload.size} bytes` },
-        ]);
-      }
+      refuse(ticket, existing, existing.id);
       // Тип проверяется по первым байтам сразу — подменённое расширение отклоняется до загрузки остального.
       const head = data.subarray(0, 4096);
-      const invalidContent = isBuiltInFileKind(upload.kind)
-        ? !sniff(head).includes(upload.kind)
+      const invalidContent = isBuiltInFileKind(existing.kind)
+        ? !sniff(head).includes(existing.kind)
         : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"));
-      if (offset === 0 && invalidContent) {
-        await dropUpload(id);
-        throw new AppError(
-          422,
-          "file_type_mismatch",
-          `The content of the file is not ${upload.kind.toUpperCase()}: the extension does not match what is inside`,
-        );
-      }
-      await appendFile(partOf(id), data);
-      const received = (await stat(partOf(id))).size;
-      db.prepare("UPDATE attachment_uploads SET received = ?, updated_at = ? WHERE id = ?").run(
-        received,
-        Date.now(),
-        id,
-      );
-      const current = { ...upload, received };
-      return received >= upload.size ? finish(viewer, current) : session(current);
+      type ChunkMutation = { error: unknown } | { upload: UploadRow; received: number };
+      const mutation = db
+        .transaction((): ChunkMutation => {
+          // The no-op update takes this upload's write lock on both SQLite and PostgreSQL.
+          db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(id);
+          const upload = ownUpload(viewer, id);
+          if (offset !== upload.received) {
+            throw new AppError(409, "conflict", "Continue from the offset the server already has", undefined, {
+              offset: upload.received,
+            });
+          }
+          if (data.length === 0 || offset + data.length > upload.size) {
+            throw new AppError(400, "validation_failed", "The chunk does not fit the declared size", [
+              { field: "offset", message: `the file is ${upload.size} bytes` },
+            ]);
+          }
+          if (offset === 0 && invalidContent) {
+            discardUpload(id);
+            return {
+              error: new AppError(
+                422,
+                "file_type_mismatch",
+                `The content of the file is not ${upload.kind.toUpperCase()}: the extension does not match what is inside`,
+              ),
+            };
+          }
+
+          let descriptor: number;
+          try {
+            descriptor = openSync(partOf(id), "r+");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
+            return { error: new AppError(409, "conflict", "The upload data is missing; start again") };
+          }
+          let received = 0;
+          let writeError: unknown;
+          try {
+            const before = fstatSync(descriptor).size;
+            if (before !== upload.received) {
+              writeError = new AppError(409, "conflict", "The uploaded bytes are inconsistent; start again");
+            } else {
+              let written = 0;
+              while (written < data.length) {
+                const count = writeSync(descriptor, data, written, data.length - written, offset + written);
+                if (!count) throw new Error("Unable to advance attachment upload");
+                written += count;
+              }
+              received = fstatSync(descriptor).size;
+              if (received !== offset + data.length)
+                writeError = new AppError(409, "conflict", "The uploaded bytes are inconsistent; start again");
+            }
+          } catch (error) {
+            writeError = error;
+          } finally {
+            closeSync(descriptor);
+          }
+          if (writeError) {
+            discardUpload(id);
+            return { error: writeError };
+          }
+          db.prepare("UPDATE attachment_uploads SET received = ?, updated_at = ? WHERE id = ?").run(
+            received,
+            Date.now(),
+            id,
+          );
+          return { upload, received };
+        })
+        .immediate();
+      if ("error" in mutation) throw mutation.error;
+      const current = { ...mutation.upload, received: mutation.received };
+      return mutation.received === mutation.upload.size ? finish(viewer, current) : session(current);
     },
 
     async cancel(viewer: UserRow, id: string) {
