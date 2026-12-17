@@ -254,6 +254,28 @@ describe("rights and the show mode (R-2.20)", () => {
     expect(keysOf(seen)).toEqual(["Открытая камера"]);
   });
 
+  test("relationship predicates treat hidden ticket keys like unknown keys", async () => {
+    const { create } = await world();
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const hidden = await create("Скрытый источник связей", "epic");
+    await send(admin, "PUT", `/api/v1/tickets/${hidden.key}/visibility`, {
+      version: hidden.version,
+      visibility: "hidden",
+    });
+
+    for (const predicate of ["childrenOf", "parentsOf", "branch", "causedBy", "linkedTo"]) {
+      const inaccessible = await search(anna, `${predicate}(${hidden.key})`);
+      const nonexistent = await search(anna, `${predicate}(AOS-999999999)`);
+      for (const result of [inaccessible, nonexistent]) {
+        expect(result.status).toBe(400);
+        expect(result.body).toMatchObject({
+          code: "tql_invalid",
+          tql: { code: "unknown_value", detail: "key" },
+        });
+      }
+    }
+  });
+
   test("in the show mode the search does not find tickets hidden from the chosen role", async () => {
     const { create } = await world();
     const hidden = await create("Секретный эпик", "epic");

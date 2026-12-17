@@ -282,6 +282,72 @@ describe("hierarchy (YT-09, R-2.8)", () => {
     expect(removed.body.relations.parents).toMatchObject([{ key: b.key }]);
     expect((await fresh(a.key)).relations.children).toEqual([]);
   });
+
+  test("hidden parents cannot be selected, detached, or used as ordering anchors", async () => {
+    const { create, fresh } = await kit();
+    const parent = await create("Скрытый родитель", "epic");
+    const directChild = await create("Прямое удаление", "task", { parentKey: parent.key });
+    const bulkChild = await create("Массовое перемещение", "task", { parentKey: parent.key });
+    const root = await create("Верхний тикет");
+    const teams = (await get<{ items: { id: string; name: string }[] }>(admin, "/api/v1/feature-teams")).body.items;
+    const owls = teams.find((team) => team.name === "Совы") as { id: string };
+
+    for (const ticket of [directChild, bulkChild, root]) {
+      const assigned = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+        version: ticket.version,
+        values: { team: owls.id },
+      });
+      expect(assigned.status).toBe(200);
+      expect(
+        (
+          await send(admin, "PUT", `/api/v1/tickets/${ticket.key}/visibility`, {
+            version: assigned.body.version,
+            visibility: "open",
+          })
+        ).status,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await send(admin, "PUT", `/api/v1/tickets/${parent.key}/visibility`, {
+          version: parent.version,
+          visibility: "hidden",
+        })
+      ).status,
+    ).toBe(200);
+
+    const anna = (await signIn(app, { login: "anna" })).user;
+    expect((await get<Ticket>(anna, `/api/v1/tickets/${directChild.key}`)).body.permissions.move).toBe(true);
+
+    const direct = await send<Ticket>(
+      anna,
+      "DELETE",
+      `/api/v1/tickets/${directChild.key}/parents/${parent.key}`,
+    );
+    expect(direct).toMatchObject({ status: 404, body: { code: "not_found" } });
+
+    const selected = await send(anna, "POST", "/api/v1/tickets/move", {
+      keys: [bulkChild.key],
+      fromParentKey: parent.key,
+      toParentKey: null,
+    });
+    expect(selected).toMatchObject({ status: 404, body: { code: "not_found" } });
+
+    const allParents = await send(anna, "POST", "/api/v1/tickets/move", {
+      keys: [bulkChild.key],
+      toParentKey: null,
+    });
+    expect(allParents).toMatchObject({ status: 404, body: { code: "not_found" } });
+
+    const anchored = await send(anna, "POST", "/api/v1/tickets/move", {
+      keys: [root.key],
+      toParentKey: null,
+      beforeKey: parent.key,
+    });
+    expect(anchored).toMatchObject({ status: 404, body: { code: "not_found" } });
+    expect((await fresh(directChild.key)).relations.parents).toMatchObject([{ key: parent.key }]);
+    expect((await fresh(bulkChild.key)).relations.parents).toMatchObject([{ key: parent.key }]);
+  });
 });
 
 describe("rollups (YT-10, R-2.12)", () => {
