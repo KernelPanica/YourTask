@@ -170,7 +170,9 @@ export function tqlService(db: Database, tickets: TicketService) {
       const row = db
         .prepare(`SELECT id, key FROM tickets WHERE key = ? AND ${visibleSql(viewer, "is_test")}`)
         .get(key) as { id: string } | undefined;
-      if (!row) throw problem("unknown_value", key, { detail: "key" });
+      if (!row || access.evaluate(viewer, row.id, ctx).level !== "full") {
+        throw problem("unknown_value", key, { detail: "key" });
+      }
       return row.id;
     };
 

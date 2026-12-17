@@ -50,8 +50,8 @@ export function hierarchyService(db: Database, tickets: TicketService) {
     removeParent(viewer: UserRow, childKey: string, parentKey: string) {
       const ctx = access.context(viewer);
       const child = movable(viewer, childKey, ctx);
-      const parentRow = tickets.baseRow(viewer, parentKey);
-      if (!parentRow || !tree.parents(child.row.id).includes(parentRow.id)) {
+      const parentRow = tickets.load(viewer, parentKey, ctx).row;
+      if (!tree.parents(child.row.id).includes(parentRow.id)) {
         throw new AppError(404, "not_found", "This ticket has no such parent");
       }
       db.transaction(() => {
@@ -86,22 +86,31 @@ export function hierarchyService(db: Database, tickets: TicketService) {
       const items = keys.map((key) => movable(viewer, key, ctx));
       requireBulk(viewer, items);
       const target = input.toParentKey ? tickets.load(viewer, input.toParentKey, ctx).row : null;
-      const from = input.fromParentKey ? tickets.baseRow(viewer, input.fromParentKey) : null;
-      if (input.fromParentKey && !from) throw new AppError(404, "not_found", "The old parent is not found");
+      const from = input.fromParentKey ? tickets.load(viewer, input.fromParentKey, ctx).row : null;
+      const before = input.beforeKey ? tickets.load(viewer, input.beforeKey, ctx).row : null;
+      const moves = items.map(({ row }) => {
+        const current = tree.parents(row.id);
+        const dropIds = (from ? current.filter((id) => id === from.id) : current).filter(
+          (id) => id !== target?.id,
+        );
+        return {
+          row,
+          current,
+          drop: dropIds.map((id) => tickets.load(viewer, id, ctx).row),
+        };
+      });
       const touched = new Set<string>();
       const spaces = new Set<string>();
       db.transaction(() => {
-        let position = target ? tree.positionBefore(target.id, input.beforeKey) : undefined;
-        for (const { row } of items) {
-          const current = tree.parents(row.id);
+        let position = target ? tree.positionBefore(target.id, before?.key) : undefined;
+        for (const { row, current, drop } of moves) {
           if (current.length === 0) spaces.add(row.space_id);
-          const drop = (from ? current.filter((id) => id === from.id) : current).filter((id) => id !== target?.id);
           if (drop.length) {
             tickets.detach(
               viewer,
-              drop.map((id) => ({ parent: tickets.byId(id), child: row })),
+              drop.map((parent) => ({ parent, child: row })),
             );
-            drop.forEach((id) => touched.add(id));
+            drop.forEach((parent) => touched.add(parent.id));
           }
           if (target) {
             if (current.includes(target.id)) {
@@ -120,7 +129,6 @@ export function hierarchyService(db: Database, tickets: TicketService) {
             touched.add(target.id);
           } else {
             // Без родителя — верхний уровень: ручной порядок в пространстве, beforeKey — перед кем встать.
-            const before = input.beforeKey ? tickets.baseRow(viewer, input.beforeKey) : null;
             db.prepare("UPDATE tickets SET root_position = ? WHERE id = ?").run(
               numbering.rootPosition(row.space_id, before?.id ?? null),
               row.id,
