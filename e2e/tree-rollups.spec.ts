@@ -42,12 +42,14 @@ async function newTicket(page: Page, title: string, type: string) {
 /** «+ ребёнок» / «+ родитель» в карточке: одна строка, Enter — создан и связан. */
 async function quick(page: Page, relation: "+ ребёнок" | "+ родитель", title: string, type: string) {
   await openTicketRelations(page);
-  const form = page.getByRole("form", { name: relation });
+  const form = page.getByRole("form", {
+    name: relation === "+ ребёнок" ? /^Дочерняя карточка для .+/ : /^Родительская карточка для .+/,
+  });
   if (!(await form.isVisible())) await page.getByRole("button", { name: relation }).click();
   await form.getByRole("combobox", { name: "Тип", exact: true }).click();
   await form.getByRole("option", { name: type, exact: true }).click();
-  await form.getByRole("textbox", { name: relation }).fill(title);
-  await form.getByRole("textbox", { name: relation }).press("Enter");
+  await form.getByRole("textbox", { name: "Название", exact: true }).fill(title);
+  await form.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
   await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
 }
 

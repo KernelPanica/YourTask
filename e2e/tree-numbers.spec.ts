@@ -73,14 +73,14 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
 
   // Вставка двух задач в середину: перед пятым шагом, одной строкой в карточке эпика.
   for (const title of ["Срочный фикс", "Ревью"]) {
-    if (!(await page.getByRole("form", { name: "+ ребёнок" }).isVisible())) {
+    if (!(await page.getByRole("form", { name: /^Дочерняя карточка для .+/ }).isVisible())) {
       await page.getByRole("button", { name: "+ ребёнок" }).click();
     }
-    const form = page.getByRole("form", { name: "+ ребёнок" });
+    const form = page.getByRole("form", { name: /^Дочерняя карточка для .+/ });
     await form.getByRole("combobox", { name: "Куда", exact: true }).click();
     await form.getByRole("option", { name: new RegExp(keys[4] as string) }).click();
-    await form.getByRole("textbox", { name: "+ ребёнок" }).fill(title);
-    await form.getByRole("textbox", { name: "+ ребёнок" }).press("Enter");
+    await form.getByRole("textbox", { name: "Название", exact: true }).fill(title);
+    await form.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
     await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
   }
 

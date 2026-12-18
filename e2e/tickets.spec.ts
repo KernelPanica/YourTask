@@ -157,11 +157,11 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   // Discovery также требует связь с целью.
   await page.locator("summary", { hasText: "Связи" }).click();
   await page.getByRole("button", { name: "+ родитель" }).click();
-  const parent = page.getByRole("form", { name: "+ родитель" });
+  const parent = page.getByRole("form", { name: /^Родительская карточка для .+/ });
   await parent.getByRole("combobox", { name: "Тип", exact: true }).click();
   await parent.getByRole("option", { name: "Цель", exact: true }).click();
-  await parent.getByRole("textbox", { name: "+ родитель" }).fill("Цель жабы");
-  await parent.getByRole("textbox", { name: "+ родитель" }).press("Enter");
+  await parent.getByRole("textbox", { name: "Название", exact: true }).fill("Цель жабы");
+  await parent.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
   await expect(page.locator(".relation-list").getByText("Цель жабы")).toBeVisible();
 
   // Статус: Discovery требует исполнителя, срок и связь с целью.
