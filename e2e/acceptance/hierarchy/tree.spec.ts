@@ -153,12 +153,12 @@ test("YT-09 · 2, 4, 5 и 6. Общая стори, обёртка, родите
     await openTicketRelations(page);
     const firstGoal = "YT-09 · Цель «Альфа»";
     await page.getByRole("button", { name: "+ родитель", exact: true }).click();
-    const form = page.getByRole("form", { name: "+ родитель" });
+    const form = page.getByRole("form", { name: /^Родительская карточка для .+/ });
     await form.getByRole("combobox", { name: "Тип", exact: true }).click();
     await form.getByRole("option", { name: "Цель", exact: true }).click();
     const newParent = mutation(page, "/api/v1/tickets");
-    await form.getByRole("textbox", { name: "+ родитель" }).fill(firstGoal);
-    await form.getByRole("textbox", { name: "+ родитель" }).press("Enter");
+    await form.getByRole("textbox", { name: "Название", exact: true }).fill(firstGoal);
+    await form.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
     const response = await newParent;
     expect(response.status()).toBe(201);
     const { key } = (await response.json()) as Ticket;
