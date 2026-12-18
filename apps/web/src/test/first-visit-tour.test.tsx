@@ -1,12 +1,13 @@
 import { StrictMode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Me } from "@yourtask/contracts";
 import { I18nProvider } from "../i18n";
 import { FirstVisitTour, replayTour } from "../features/onboarding/FirstVisitTour";
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../api/client", () => ({ api: request }));
+vi.mock("../api/boards", () => ({ useBoards: () => ({ data: { items: [] } }) }));
 vi.mock("../api/hooks", () => ({ useSpaces: () => ({ data: { items: [] } }), useMe: () => ({}) }));
 const me = { user: { id: "tour-user", role: "member" }, session: { mfa: false }, lens: null } as Me;
 function Tour({ viewer = me }: { viewer?: Me }) {
@@ -14,13 +15,32 @@ function Tour({ viewer = me }: { viewer?: Me }) {
     <StrictMode>
       <MemoryRouter>
         <I18nProvider locale="ru">
+          <div className="space-group-directory">
+            <a href="/teams">Teams</a>
+          </div>
+          <div className="board-settings__form">
+            <input />
+          </div>
+          <div className="query-editor__modes">
+            <button>Text</button>
+          </div>
+          <div className="search-save">
+            <input />
+          </div>
+          <button data-testid="onboarding-replay-tour">Replay</button>
           <FirstVisitTour me={viewer} />
         </I18nProvider>
       </MemoryRouter>
     </StrictMode>
   );
 }
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 beforeEach(() => {
+  vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([
+    new DOMRect(10, 10, 80, 40),
+  ] as unknown as DOMRectList);
   request.mockReset();
   request.mockResolvedValue({ show: true });
 });
@@ -29,16 +49,18 @@ test("claims once under StrictMode, supports back, next, TQL guidance and comple
   expect(await screen.findByRole("dialog", { name: "Добро пожаловать в YourTask" })).toBeVisible();
   expect(request).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Далее" }));
-  expect(screen.getByRole("dialog", { name: "Найдите своё пространство" })).toBeVisible();
+  expect(await screen.findByRole("dialog", { name: "Ваши доски" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Назад" }));
-  expect(screen.getByRole("dialog", { name: "Добро пожаловать в YourTask" })).toBeVisible();
-  for (let index = 0; index < 4; index++) fireEvent.click(screen.getByRole("button", { name: "Далее" }));
-  expect(screen.getByText(/assignee = me\(\)/)).toBeVisible();
+  expect(await screen.findByRole("dialog", { name: "Добро пожаловать в YourTask" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Далее" }));
-  expect(screen.getByRole("dialog", { name: "Подсказки о процессе команды" })).toBeVisible();
+  await screen.findByRole("dialog", { name: "Ваши доски" });
+  fireEvent.click(screen.getByRole("button", { name: "Далее" }));
+  expect(await screen.findByText(/assignee = me\(\)/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Далее" }));
+  expect(await screen.findByRole("dialog", { name: "Сохранить фильтр" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Открыть подсказки по процессу" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Далее" }));
-  fireEvent.click(screen.getByRole("button", { name: "Завершить" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(request).toHaveBeenLastCalledWith(
     "/api/v1/me/onboarding/outcome",

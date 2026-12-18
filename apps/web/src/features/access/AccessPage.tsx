@@ -627,10 +627,11 @@ function SecurityLog() {
           <span className="history-list__when">
             {new Date(event.at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })} · {event.actorName}
           </span>
-          <span className="history-list__what">
-            {t(`access.action.${event.action}` as MessageKey)}{" "}
-            <code className="access-log__detail">{JSON.stringify(event.detail)}</code>
-          </span>
+          <span className="history-list__what">{t(`access.action.${event.action}` as MessageKey)}</span>
+          <details className="access-log__details">
+            <summary>{locale === "ru" ? "Подробности события" : "Event details"}</summary>
+            <pre className="access-log__detail">{JSON.stringify(event.detail, null, 2)}</pre>
+          </details>
         </li>
       ))}
     </ol>

@@ -1,185 +1,206 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { Me } from "@yourtask/contracts";
 import { api } from "../../api/client";
 import { useSpaces } from "../../api/hooks";
+import { useBoards } from "../../api/boards";
 import { useI18n } from "../../i18n";
-import { Button, Dialog } from "../../components/ui";
-import { canAdministerTask } from "../directory/shared";
+import { showProductTour, type ProductTourStep } from "../../sdk/shell-ui.js";
+
 import "./onboarding.css";
 
 const replayEvent = "yourtask.onboarding.replay";
 export const replayTour = () => window.dispatchEvent(new Event(replayEvent));
-type Step = { title: string; text: string; path?: string; action?: string };
+
 export function FirstVisitTour({ me }: { me: Me }) {
   const ru = useI18n().locale === "ru";
-  const spaces = useSpaces();
-  const navigate = useNavigate();
-  const [step, setStep] = useState<number | null>(null);
+  const spaces = useSpaces(),
+    boards = useBoards();
+  const navigate = useNavigate(),
+    location = useLocation();
+  const [requested, request] = useState(false);
   const claim = useRef<{ userId: string; promise: Promise<{ show: boolean }>; consumed?: boolean } | null>(null);
-  const admin = canAdministerTask(me);
-  const canCreate = admin || spaces.data?.items.some((space) => space.rights?.includes("create"));
-  const canConfigure = admin || spaces.data?.items.some((space) => space.rights?.includes("configure"));
-  const steps: Step[] = ru
-    ? [
-        {
-          title: "Добро пожаловать в YourTask",
-          text: "За несколько шагов познакомимся с пространствами, карточками, досками и поиском. Тур можно пропустить и повторить в своём профиле.",
-        },
-        {
-          title: "Найдите своё пространство",
-          text: "В левом меню откройте пространство команды. Здесь собраны её доски, карточки и дерево работ. Ваши права определяют доступные данные и действия.",
-          action: "Открыть пространства",
-          path: "/",
-        },
-        {
-          title: "Доска — ход работы",
-          text: "На доске колонки объединяют статусы, а дорожки группируют карточки. Нажмите ключ карточки, чтобы открыть её. Перенос между колонками меняет статус, если позволяют схема и права. Быстрые фильтры и «Уточнить» помогают найти нужное.",
-          action: "Открыть список досок",
-          path: "/boards",
-        },
-        {
-          title: "Карточка и связи",
-          text: `${canCreate ? "Создайте карточку в пространстве или колонке доски. Тип определяет поля, а шаблон заполняет исходное описание. " : "Откройте карточку по её ключу. Создание и редактирование доступны при наличии прав. "}В карточке меняйте описание и статус, добавляйте комментарии. Связи с родителем и детьми формируют дерево работ. История сохраняет изменения.`,
-        },
-        {
-          title: "TQL: запросы и сохранённые шаблоны",
-          text: "В «Поиске» выберите пример TQL, настройте условия и нажмите «Найти». Запрос assignee = me() найдёт назначенные вам карточки. Задайте имя и сохраните фильтр как шаблон для повторного поиска. Личные и общие фильтры доступны рядом с редактором. Для публикации общего нужны права в пространстве.",
-          action: "Перейти к поиску TQL",
-          path: "/search",
-        },
-        {
-          title: canConfigure ? "Настройте процесс команды" : "Подсказки о процессе команды",
-          text: canConfigure
-            ? "Вам доступна настройка процесса в своих пространствах. Типы задают поля и статусы карточки, а шаблоны помогают повторять стандартные задачи. В «Подсказках по процессу» добавьте правила для коллег рядом с нужными элементами."
-            : "Рядом с типами, статусами и полями могут появляться пояснения команды и ссылки на регламенты. Они помогают понять, когда менять статус и что заполнять. Если действие недоступно, проверьте свои права с администратором пространства.",
-          ...(canConfigure ? { action: "Открыть подсказки по процессу", path: "/process-hints" } : {}),
-        },
-        {
-          title: "Всё готово для работы",
-          text: "Начните с доски или сохранённого фильтра. Подсказки «Как это работает?» помогут на месте. Повторить тур и включить подсказки заново можно в своём профиле.",
-          action: "Открыть мой профиль",
-          path: `/people/${me.user.id}`,
-        },
-      ]
-    : [
-        {
-          title: "Welcome to YourTask",
-          text: "A short introduction to navigation, tickets, boards and search. Skip whenever you like and replay from your profile. The automatic introduction is shown on your account's first application visit across devices.",
-        },
-        {
-          title: "Find your space",
-          text: "The left menu opens spaces, boards, search and people. A space provides overview, boards, tickets and tree tabs. Your permissions determine available data and actions.",
-          action: "Open spaces",
-          path: "/",
-        },
-        {
-          title: "Boards show progress",
-          text: "Columns show zones grouping statuses; lanes group tickets. Click a ticket key to open its card. Moving cards changes status when workflow and permissions allow it. Quick filters and Refine narrow the board.",
-          action: "Open boards",
-          path: "/boards",
-        },
-        {
-          title: "Tickets and relationships",
-          text: `${canCreate ? "Create a ticket in a space or board column. Choose a type and an available template to fill the initial description and fields. " : "Open an accessible ticket by its key. Creating and editing require the corresponding permissions. "}A ticket contains description, fields, status, relationships, comments and history. Parents and children form the work tree; repeated rows represent the same ticket.`,
-        },
-        {
-          title: "TQL and saved query templates",
-          text: "Open Search. Start with an example in the TQL editor, adjust conditions and run Find. For example, assignee = me() finds tickets assigned to you. Verify results, then name and save the filter to reuse the query. Select personal or shared saved filters next to the editor to apply them. Sharing requires permission in the selected space.",
-          action: "Open TQL search",
-          path: "/search",
-        },
-        {
-          title: canConfigure ? "Configure your team's process" : "Your team's process guidance",
-          text: canConfigure
-            ? "You can configure the process in your permitted spaces. Types define fields and workflows; ticket templates help repeat standard work. Process guidance explains types, statuses and fields beside the corresponding control."
-            : "Types, statuses and fields may have team guidance and links to regulations. These explain when to change status and what to fill in. Ask your space administrator about unavailable actions.",
-          ...(canConfigure ? { action: "Open process guidance", path: "/process-hints" } : {}),
-        },
-        {
-          title: "Ready to work",
-          text: "Start from an available board or saved TQL filter. How does this work? help remains beside each feature. Your profile lets you restore tips and replay this tour. Signing out or changing devices does not repeat it automatically.",
-          action: "Open my profile",
-          path: `/people/${me.user.id}`,
-        },
-      ];
   const hasLens = Boolean(me.lens);
+  const userId = me.user.id;
   useEffect(() => {
-    setStep(null);
+    request(false);
     if (hasLens) return;
-    if (claim.current?.userId !== me.user.id)
-      claim.current = {
-        userId: me.user.id,
-        promise: api<{ show: boolean }>("/api/v1/me/onboarding/visit", { method: "POST" }),
-      };
-    const pendingClaim = claim.current;
+    if (claim.current?.userId !== userId)
+      claim.current = { userId, promise: api<{ show: boolean }>("/api/v1/me/onboarding/visit", { method: "POST" }) };
+    const pending = claim.current;
     let active = true;
-    void pendingClaim.promise
+    const replay = () => request(true);
+    window.addEventListener(replayEvent, replay);
+    void pending.promise
       .then(({ show }) => {
-        if (!active || pendingClaim.consumed) return;
-        pendingClaim.consumed = true;
-        if (show) setStep(0);
+        if (!active || pending.consumed) return;
+        pending.consumed = true;
+        if (show) request(true);
       })
       .catch(() => {
-        if (claim.current?.userId === me.user.id) claim.current = null;
+        if (claim.current === pending) claim.current = null;
       });
     return () => {
       active = false;
+      window.removeEventListener(replayEvent, replay);
     };
-  }, [me.user.id, hasLens]);
+  }, [userId, hasLens]);
+
+  // Keep the original route and the available controls stable through SPA navigation.
+  const route = useRef({ navigate, location });
+  route.current = { navigate, location };
+  const ready = !spaces.isPending && !boards.isPending;
   useEffect(() => {
-    const replay = () => {
-      setStep(0);
+    if (!requested || hasLens || !ready) return;
+    const initial = route.current.location;
+    const go = (path: string) => {
+      const here = route.current.location;
+      if (here.pathname + here.search + here.hash !== path) void route.current.navigate(path, { replace: true });
     };
-    window.addEventListener(replayEvent, replay);
-    return () => window.removeEventListener(replayEvent, replay);
-  }, []);
-  function finish(outcome: "skipped" | "completed") {
-    // The visit is already persisted. Closing must work even when saving the outcome fails.
-    setStep(null);
-    void api<void>("/api/v1/me/onboarding/outcome", {
-      method: "PUT",
-      body: JSON.stringify({ outcome }),
-    }).catch(() => undefined);
-  }
-  const current = step === null ? null : steps[step];
-  return (
-    <Dialog
-      open={current !== null}
-      onClose={() => void finish("skipped")}
-      title={current?.title ?? ""}
-      className="first-visit-tour"
-    >
-      {current && step !== null ? (
-        <>
-          <p className="ui-field__hint" aria-live="polite">
-            {ru ? "Шаг" : "Step"} {step + 1} {ru ? "из" : "of"} {steps.length}
-          </p>
-          <p className="first-visit-tour__copy">{current.text}</p>
-          {current.path ? (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                finish("skipped");
-                navigate(current.path!);
-              }}
-            >
-              {current.action}
-            </Button>
-          ) : null}
-          <div className="first-visit-tour__actions">
-            <Button variant="ghost" onClick={() => void finish("skipped")}>
-              {ru ? "Пропустить тур" : "Skip tour"}
-            </Button>
-            <Button variant="secondary" disabled={step === 0} onClick={() => setStep(step - 1)}>
-              {ru ? "Назад" : "Back"}
-            </Button>
-            <Button onClick={() => (step === steps.length - 1 ? void finish("completed") : setStep(step + 1))}>
-              {step === steps.length - 1 ? (ru ? "Завершить" : "Finish") : ru ? "Далее" : "Next"}
-            </Button>
-          </div>
-        </>
-      ) : null}
-    </Dialog>
-  );
+    const t = (r: string, e: string) => (ru ? r : e);
+    const list = spaces.data?.items ?? [];
+
+    const space = list.find((s) => s.rights?.includes("create")) ?? list[0];
+    const board = boards.data?.items[0];
+    const steps: ProductTourStep[] = [];
+    function step(path: string, target: string, title: string, text: string) {
+      steps.push({ target, title, text, prepare: () => go(path) });
+    }
+    step(
+      "/",
+      space ? `.space-grid a.space-card[href="/spaces/${encodeURIComponent(space.slug)}"]` : ".space-group-directory a",
+      t("Добро пожаловать в YourTask", "Welcome to YourTask"),
+      space
+        ? t(
+            "Это ваше пространство. Откройте его, чтобы увидеть доски и карточки команды.",
+            "Open a space to see its boards and team tickets.",
+          )
+        : t(
+            "Здесь можно найти команды. Когда вас добавят в пространство, оно появится на этой странице.",
+            "Find teams here. Spaces appear on this page as you join them.",
+          ),
+    );
+    if (space) {
+      const base = "/spaces/" + encodeURIComponent(space.slug);
+      step(
+        base,
+        '.space-overview__action[href*="tab=tickets"]',
+        t("Карточки пространства", "Space tickets"),
+        t(
+          "Здесь собраны все доступные карточки пространства, даже если они не попали на доску.",
+          "This opens all accessible tickets in the space, including those outside the board filter.",
+        ),
+      );
+      const create = space.rights?.includes("create");
+      step(
+        base + "?tab=tickets",
+        create ? '.tickets-panel__head button[aria-haspopup="dialog"]' : ".tickets-panel__sort select",
+        create ? t("Создать карточку", "Create a ticket") : t("Порядок карточек", "Sort tickets"),
+        create
+          ? t(
+              "Эта кнопка открывает форму. Выберите тип, укажите название и добавьте описание. Во время экскурсии ничего не создаётся.",
+              "Open the form, choose a type, name the ticket and add a description. This tour creates nothing.",
+            )
+          : t(
+              "Выберите, в каком порядке показать карточки. Нажмите на название, чтобы прочитать описание и комментарии.",
+              "Choose the ticket order. Open a title to read its description and comments.",
+            ),
+      );
+      if (create) {
+        let opened = false;
+        steps.push({
+          title: t("Тип карточки", "Ticket type"),
+          text: t(
+            "Здесь выбирают задачу, баг или другой тип. От типа зависят поля формы и доступные статусы.",
+            "Choose a task, bug or another type here. The type determines the available fields and statuses.",
+          ),
+          prepare: () => go(base + "?tab=tickets"),
+          target: () => {
+            const form = document.querySelector(".ui-dialog .ticket-create-form");
+            if (!opened && !form) {
+              const trigger = document.querySelector<HTMLButtonElement>(
+                '.tickets-panel__head button[aria-haspopup="dialog"]',
+              );
+              if (trigger) {
+                opened = true;
+                trigger.click();
+              }
+            }
+            return form?.querySelector(".ticket-type-select");
+          },
+          cleanup: () => {
+            if (opened)
+              document
+                .querySelector<HTMLButtonElement>(".ui-dialog:has(.ticket-create-form) .ui-dialog__header button")
+                ?.click();
+            opened = false;
+          },
+        });
+      }
+    }
+    step(
+      "/boards",
+      board ? `.boards-list a[href="/boards/${encodeURIComponent(board.id)}"]` : ".board-settings__form input",
+      t("Ваши доски", "Your boards"),
+      board
+        ? t(
+            "Нажмите на название доски, чтобы открыть её колонки. Общие доски сгруппированы по пространствам.",
+            "Select a board to view its columns. Shared boards are grouped by space.",
+          )
+        : t(
+            "Дайте личной доске название и задайте фильтр, чтобы собрать нужные карточки.",
+            "Name your personal board and set a filter to select tickets.",
+          ),
+    );
+    if (board)
+      step(
+        "/boards/" + encodeURIComponent(board.id),
+        ".board-heading__actions button[data-tour-view], #board-lanes",
+        t("Вид доски", "Board view"),
+        t(
+          "Колонки показывают этапы работы. В настройках вида можно сгруппировать карточки по исполнителям или командам.",
+          "Columns show stages of work. Use the view controls to group tickets by assignee or team.",
+        ),
+      );
+    const search = "/search?q=assignee%20%3D%20me%28%29";
+    step(
+      search,
+      ".query-editor__modes button:last-of-type",
+      t("Мои задачи", "My tickets"),
+      t(
+        "Мы открыли поиск с условием assignee = me(). Здесь можно переключаться между конструктором и текстом TQL.",
+        "The search now uses assignee = me(). Switch between visual conditions and TQL text here.",
+      ),
+    );
+    step(
+      search,
+      ".search-save input:not([type=checkbox])",
+      t("Сохранить фильтр", "Save a filter"),
+      t(
+        "Назовите запрос, например «Мои задачи». После сохранения его можно выбрать из списка над конструктором.",
+        "Name the query, for example “My tickets”. Saved filters appear above the query builder.",
+      ),
+    );
+    step(
+      "/people/" + encodeURIComponent(userId),
+      '[data-testid="onboarding-replay-tour"]',
+      t("Повторить экскурсию", "Replay the tour"),
+      t(
+        "В вашем профиле эта кнопка запускает показ заново. После завершения вернёмся туда, откуда начали.",
+        "Use this button in your profile to start again. Finishing returns you to the page where you started.",
+      ),
+    );
+    return showProductTour({
+      language: ru ? "ru" : "en",
+      steps,
+      onFinish(outcome) {
+        request(false);
+        go(initial.pathname + initial.search + initial.hash);
+        void api<void>("/api/v1/me/onboarding/outcome", { method: "PUT", body: JSON.stringify({ outcome }) }).catch(
+          () => undefined,
+        );
+      },
+    });
+  }, [requested, ready, hasLens, userId]);
+  return null;
 }

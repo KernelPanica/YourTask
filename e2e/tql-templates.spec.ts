@@ -66,10 +66,14 @@ test("first tracker visit is shared across browser contexts and can be replayed 
   await login(page, "anna");
   const tour = page.locator(".first-visit-tour");
   await expect(tour).toBeVisible();
+  await expect(tour.locator(".yws-tour-ring")).toBeVisible();
   if (process.env.YOURTASK_TQL_SHOTS) await page.screenshot({ path: "output/tql/tour.png", animations: "disabled" });
   expect(await tour.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await tour.getByRole("button", { name: "Далее" }).click();
+  await expect(page).toHaveURL(/\/spaces\/[^/?]+$/);
+  await expect(tour.locator("h2")).toHaveText("Карточки пространства");
   await tour.getByRole("button", { name: "Назад" }).click();
+  await expect(tour.locator("h2")).toHaveText("Добро пожаловать в YourTask");
   await tour.getByRole("button", { name: "Пропустить тур" }).click();
   await expect(tour).toBeHidden();
   const fresh = await browser.newPage({ baseURL, locale: "ru-RU" });
@@ -83,8 +87,33 @@ test("first tracker visit is shared across browser contexts and can be replayed 
     await fresh.goto("/people/" + me.user.id);
     await fresh.getByTestId("onboarding-replay-tour").click();
     await expect(again).toBeVisible();
-    for (let i = 0; i < 10 && (await again.getByRole("button", { name: "Далее" }).isVisible()); i++) {
+    for (const selector of [
+      ".space-overview__action[href*='tab=tickets']",
+      ".tickets-panel__head button[aria-haspopup]",
+      ".ticket-type-select",
+      ".boards-list a",
+      "#board-lanes, [data-tour-view]",
+      ".query-editor__modes button:last-of-type",
+      ".search-save input:not([type=checkbox])",
+      "[data-testid=onboarding-replay-tour]",
+    ]) {
       await again.getByRole("button", { name: "Далее" }).click();
+      await expect
+        .poll(async () =>
+          fresh.evaluate((selector) => {
+            const ring = document.querySelector(".yws-tour-ring")?.getBoundingClientRect();
+            return Array.from(document.querySelectorAll(selector)).some((el) => {
+              const rect = el.getBoundingClientRect();
+              return (
+                !!ring &&
+                rect.width > 0 &&
+                Math.abs(rect.left - ring.left - 5) < 2 &&
+                Math.abs(rect.top - ring.top - 5) < 2
+              );
+            });
+          }, selector),
+        )
+        .toBe(true);
     }
     await again.getByRole("button", { name: "Завершить" }).click();
     await expect(again).toBeHidden();

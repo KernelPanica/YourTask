@@ -218,6 +218,7 @@ function page(title: string, body: string, wide = false) {
 <title>${escapeHtml(title)} · YourSpace (dev)</title>
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif}
+*,*::before,*::after{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1020;color:#e8ecf5}
 main{width:min(380px,calc(100vw - 32px));}main.wide{width:min(760px,calc(100vw - 32px));}main{background:#141b2e;border:1px solid #26304a;border-radius:12px;padding:28px}
 h1{font-size:20px;margin:0 0 4px}p{color:#a7b0c4;font-size:14px;margin:0 0 18px}

@@ -56,7 +56,9 @@ export function AppBar({ end }: { end?: ReactNode }) {
   }, [sites.data, locale, t]);
 
   useEffect(() => {
-    setMarkHosts(Array.from(host.current?.querySelectorAll("[data-task-brand-slot], [data-task-current-brand-slot]") ?? []));
+    setMarkHosts(
+      Array.from(host.current?.querySelectorAll("[data-task-brand-slot], [data-task-current-brand-slot]") ?? []),
+    );
     const details = host.current?.querySelector<HTMLDetailsElement>("details");
     return details ? bindShellMenu(details) : undefined;
   }, [markup]);

@@ -580,7 +580,8 @@ describe("rights, visibility, hierarchy and rollups in the card (YT-08…YT-10)"
     expect(screen.getByRole("checkbox", { name: /Пункт-ребёнок/ })).toBeDisabled();
 
     await userEvent.click(screen.getByRole("button", { name: "+ ребёнок" }));
-    const line = screen.getByRole("textbox", { name: "+ ребёнок" });
+    const dialog = screen.getByRole("dialog", { name: /Дочерняя карточка для AOS-/ });
+    const line = within(dialog).getByRole("textbox", { name: "Название" });
     await userEvent.type(line, "Звук смены{Enter}");
     await waitFor(() =>
       expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/tickets")).toBe(true),

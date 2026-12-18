@@ -801,6 +801,8 @@ export const en: Record<MessageKey, string> = {
   "relations.removeParent": "Remove the link to {key}",
   "relations.newChild": "+ child",
   "relations.newParent": "+ parent",
+  "relations.childDialog": "Child issue for {key}",
+  "relations.parentDialog": "Parent issue for {key}",
   "relations.quickTitle": "Title",
   "relations.quickHint": "Enter creates the ticket and links it",
   "relations.space": "Space",

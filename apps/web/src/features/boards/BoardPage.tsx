@@ -667,6 +667,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           {compact ? (
             <Button
               aria-haspopup="dialog"
+              data-tour-view=""
               aria-expanded={panel === "view"}
               onClick={() => setPanel("view")}
               variant="secondary"

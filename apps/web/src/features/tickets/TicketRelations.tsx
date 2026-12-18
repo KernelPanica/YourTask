@@ -171,7 +171,7 @@ export function QuickLinkCreate({
   const [typeId, setTypeId] = useState("");
   const [spaceId, setSpaceId] = useState(ticket.spaceId);
   const [beforeKey, setBeforeKey] = useState("");
-  const label = relation === "child" ? t("relations.newChild") : t("relations.newParent");
+  const label = t(relation === "child" ? "relations.childDialog" : "relations.parentDialog", { key: ticket.key });
   const close = () => {
     if (!create.isPending) onClose();
   };
@@ -181,7 +181,7 @@ export function QuickLinkCreate({
         label={label}
         pending={create.isPending}
         titleField={{
-          label,
+          label: t("relations.quickTitle"),
           hint: t("relations.quickHint"),
           value: title,
           onChange: setTitle,
