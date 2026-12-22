@@ -16,13 +16,13 @@ async function fixture() {
   app = await createTestApp();
   const admin = (await signIn(app, { login: "admin" })).user;
   const anna = (await signIn(app, { login: "anna" })).user;
-  for (const profile of app.db.prepare("SELECT id,rights FROM access_profiles").all() as {
+  for (const profile of (await app.db.prepare("SELECT id,rights FROM access_profiles").all()) as {
     id: string;
     rights: string;
   }[]) {
     const rights = JSON.parse(profile.rights);
     delete rights.boards_space;
-    app.db.prepare("UPDATE access_profiles SET rights=? WHERE id=?").run(JSON.stringify(rights), profile.id);
+    await app.db.prepare("UPDATE access_profiles SET rights=? WHERE id=?").run(JSON.stringify(rights), profile.id);
   }
   const source = await send(
     admin,

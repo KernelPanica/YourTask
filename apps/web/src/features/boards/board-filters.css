@@ -1,0 +1,209 @@
+.board-actions-line,
+.board-share-action,
+.board-query-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.85rem;
+  min-width: 0;
+}
+.board-actions-line {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
+.board-actions-line .board-filter {
+  margin: 0;
+  min-width: 0;
+}
+.board-actions-line .board-chips {
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.board-actions-line .board-chip {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.board-share-action {
+  margin-inline-start: auto;
+}
+.board-actions-line .ui-button,
+.board-actions-line .board-select {
+  min-height: 36px;
+  padding: 0.375rem 0.625rem;
+  font-size: var(--text-sm);
+}
+.board-actions-line .board-filter__field {
+  white-space: nowrap;
+  max-width: 100%;
+}
+.board-active-query {
+  max-width: 12rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: monospace;
+}
+#board-query-panel {
+  width: 100%;
+  min-width: 0;
+  padding: 0.75rem 0;
+  border-block: 1px solid var(--color-border);
+  margin-bottom: 0.5rem;
+}
+.board-query-info {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  margin-bottom: 0.75rem;
+}
+.board-query-info code {
+  overflow-wrap: anywhere;
+  color: var(--color-text);
+}
+#board-query-panel .board-filter--refine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+#board-query-panel .board-refine-field {
+  display: grid;
+  gap: 0.375rem;
+  flex: 1 1 15rem;
+}
+#board-query-panel .board-refine {
+  width: 100%;
+}
+#board-refine-error {
+  flex: 1 0 100%;
+  min-width: 0;
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+.board-refine-recovery {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  max-width: 42rem;
+  overflow-wrap: anywhere;
+}
+#board-query-panel .filter-templates {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+#board-query-panel .board-hint {
+  margin: 0.75rem 0 0;
+}
+.board-drawer .board-actions-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem 0.5rem;
+}
+.board-drawer .board-actions-line .board-filter__field,
+.board-drawer .board-actions-line .board-filter {
+  grid-column: 1/-1;
+}
+.board-drawer .board-actions-line .board-filter__field {
+  display: grid;
+  gap: 0.375rem;
+}
+.board-drawer .board-actions-line .board-share-action {
+  grid-row: 2;
+  grid-column: 2;
+}
+.board-drawer .board-actions-line .ui-button,
+.board-drawer .board-actions-line .board-select {
+  min-height: 44px;
+  width: 100%;
+}
+.board-drawer .board-active-query {
+  max-width: 4rem;
+}
+.board-drawer #board-query-panel .board-refine-field {
+  flex-basis: 100%;
+}
+.board-drawer #board-query-panel .filter-templates {
+  flex-basis: 100%;
+}
+.board-drawer .board-query-info .board-filter__field {
+  display: grid;
+  gap: 0.25rem;
+}
+.board-relations {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.board-relations:has(.board-relation-list) {
+  flex-basis: 100%;
+}
+.board-card__meta .board-relation {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  min-width: 28px;
+  max-width: 100%;
+  padding: 0 6px;
+  gap: 4px;
+  color: var(--yw-sub);
+  font: 500 12px/1.35 var(--yw-sans);
+  font-variant-numeric: tabular-nums;
+  background: var(--yw-quiet);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  cursor: pointer;
+}
+.board-relation .yw-icon {
+  color: var(--yw-tint);
+}
+.board-card__meta .board-relation:is(:hover, [aria-expanded="true"], :focus-visible) {
+  color: var(--yw-ink);
+  background: var(--yw-sel);
+  border-color: var(--yw-tint);
+}
+.board-relation-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  flex: 1 0 100%;
+  max-height: 14rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--yw-edge);
+}
+.board-relation-list li + li {
+  border-block-start: 1px solid var(--yw-line);
+}
+.board-relation-list a {
+  display: block;
+  line-height: 1.55;
+  padding: 8px 4px;
+  white-space: normal;
+  text-decoration: none;
+  color: var(--yw-ink);
+  overflow-wrap: anywhere;
+}
+.board-relation-list a:hover,
+.board-relation-list a:focus-visible {
+  background: var(--yw-quiet);
+}
+.board-relation-list a span {
+  display: block;
+  color: var(--yw-muted);
+}
+.board-relation-list a strong {
+  color: var(--yw-tint);
+  font-weight: 550;
+}
+@media (pointer: coarse) {
+  .board-card__meta .board-relation {
+    min-height: 40px;
+  }
+}

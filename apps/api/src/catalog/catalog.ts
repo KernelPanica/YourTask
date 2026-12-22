@@ -118,8 +118,8 @@ export class YourSpaceCatalog implements Catalog {
     return body?.items ?? [];
   }
 
-  profile(id: string) {
-    return this.get<CatalogProfileData>(`/api/directory/people/${encodeURIComponent(id)}`, true);
+  async profile(id: string) {
+    return await this.get<CatalogProfileData>(`/api/directory/people/${encodeURIComponent(id)}`, true);
   }
 
   async events(after: number) {

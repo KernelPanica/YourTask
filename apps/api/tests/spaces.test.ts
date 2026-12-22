@@ -31,7 +31,7 @@ describe("spaces and test data", () => {
     const slugs = (await user.request("GET", "/api/v1/spaces"))
       .json()
       .items.map((space: { slug: string }) => space.slug);
-    expect(slugs).toEqual(["infrastructure", "production"]);
+    expect(slugs).toEqual([]);
     expect((await user.request("GET", "/api/v1/spaces/test")).json().code).toBe("not_found");
   });
 
@@ -50,6 +50,6 @@ describe("spaces and test data", () => {
     const slugs = (await user.request("GET", "/api/v1/spaces"))
       .json()
       .items.map((space: { slug: string }) => space.slug);
-    expect(slugs).toEqual(["infrastructure", "production"]);
+    expect(slugs).toEqual([]);
   });
 });

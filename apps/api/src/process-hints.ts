@@ -1,6 +1,8 @@
+import { mapSeries } from "./db/series.js";
+import { requireAdministrator } from "./access/administrator.js";
 import { navigationUrl } from "./navigation-url.js";
 import type { FastifyPluginAsync } from "fastify";
-import { requireAuth, requireSuperadmin, type UserRow } from "./auth/sessions.js";
+import { requireAuth, type UserRow } from "./auth/sessions.js";
 import { accessService } from "./access/service.js";
 import type { Database } from "./db/index.js";
 import { visibleSql } from "./directory/common.js";
@@ -42,56 +44,57 @@ function regulationTarget(value: string, wikiBase?: string): string | null {
 }
 
 export function processHintService(db: Database, wikiBase?: string) {
-  function targets(user: UserRow): Target[] {
-    const spaces = accessService(db).visibleSpaceIds(user);
-    const catalog = (table: string, kind: Kind) =>
+  async function targets(user: UserRow): Promise<Target[]> {
+    const spaces = await accessService(db).visibleSpaceIds(user);
+    const catalog = async (table: string, kind: Kind) =>
       (
-        db.prepare(`SELECT id AS "targetId", name FROM ${table} WHERE ${visibleSql(user)}`).all() as Omit<
+        (await db.prepare(`SELECT id AS "targetId", name FROM ${table} WHERE ${visibleSql(user)}`).all()) as Omit<
           Target,
           "kind"
         >[]
       ).map((row) => ({ ...row, kind, canEdit: user.role === "superadmin" }));
-    const statuses = db
+    const statuses = (await db
       .prepare(
         `SELECT s.id AS "targetId", s.name || ' · ' || t.name || CASE WHEN sp.name IS NULL THEN '' ELSE ' · ' || sp.name END AS name, sc.space_id AS "spaceId" FROM scheme_statuses s JOIN status_schemes sc ON sc.id = s.scheme_id JOIN ticket_types t ON t.id = sc.type_id LEFT JOIN spaces sp ON sp.id = sc.space_id WHERE ${visibleSql(user, "t.is_test")}`,
       )
-      .all() as { targetId: string; name: string; spaceId: string | null }[];
+      .all()) as { targetId: string; name: string; spaceId: string | null }[];
     return [
-      ...catalog("ticket_types", "type"),
-      ...catalog("ticket_fields", "field"),
-      ...statuses
-        .filter((s) => !s.spaceId || spaces === "all" || spaces.has(s.spaceId))
-        .map(({ targetId, name, spaceId }) => ({
+      ...(await catalog("ticket_types", "type")),
+      ...(await catalog("ticket_fields", "field")),
+      ...(await mapSeries(
+        statuses.filter((s) => !s.spaceId || spaces === "all" || spaces.has(s.spaceId)),
+        async ({ targetId, name, spaceId }) => ({
           kind: "status" as const,
           targetId,
           name,
           spaceId,
           canEdit:
             user.role === "superadmin" ||
-            Boolean(spaceId && accessService(db).spaceRights(user, spaceId).has("configure")),
-        })),
+            Boolean(spaceId && (await accessService(db).spaceRights(user, spaceId)).has("configure")),
+        }),
+      )),
     ];
   }
-  function requireTarget(user: UserRow, kind: Kind, id: string) {
-    const target = targets(user).find((t) => t.kind === kind && t.targetId === id);
+  async function requireTarget(user: UserRow, kind: Kind, id: string) {
+    const target = (await targets(user)).find((t) => t.kind === kind && t.targetId === id);
     if (!target) throw new AppError(404, "not_found", "Process guidance target not found");
     return target;
   }
-  function editableTarget(user: UserRow, kind: Kind, id: string) {
-    const target = requireTarget(user, kind, id);
+  async function editableTarget(user: UserRow, kind: Kind, id: string) {
+    const target = await requireTarget(user, kind, id);
     if (!target.canEdit)
       throw new AppError(403, "forbidden", "Configuring this process guidance requires the configure right");
     return target;
   }
   return {
     target: requireTarget,
-    list(user: UserRow) {
-      const allowed = targets(user);
-      const rows = db
+    async list(user: UserRow) {
+      const allowed = await targets(user);
+      const rows = (await db
         .prepare(
           `SELECT kind, target_id AS "targetId", text_ru AS "textRu", text_en AS "textEn", regulation_url AS "regulationUrl" FROM process_hints WHERE ${visibleSql(user)} ORDER BY is_test DESC`,
         )
-        .all() as Hint[];
+        .all()) as Hint[];
       const seen = new Set<string>();
       const items = rows.flatMap((row) => {
         const target = allowed.find((t) => t.kind === row.kind && t.targetId === row.targetId);
@@ -108,9 +111,9 @@ export function processHintService(db: Database, wikiBase?: string) {
       });
       return { items, targets: allowed };
     },
-    save(user: UserRow, kind: Kind, targetId: string, input: Input) {
-      return db.transaction(() => {
-        const target = editableTarget(user, kind, targetId);
+    async save(user: UserRow, kind: Kind, targetId: string, input: Input) {
+      return await db.transaction(async () => {
+        const target = await editableTarget(user, kind, targetId);
         const textRu = input.textRu.trim();
         const textEn = input.textEn.trim();
         if (!textRu && !textEn)
@@ -121,19 +124,19 @@ export function processHintService(db: Database, wikiBase?: string) {
           throw new AppError(400, "validation_failed", "Use an HTTPS URL from the configured YourWiki installation", [
             { field: "regulationUrl", message: "URL must belong to the configured YourWiki" },
           ]);
-        db.prepare(
-          `INSERT INTO process_hints(kind,target_id,text_ru,text_en,regulation_url,is_test,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,target_id,is_test) DO UPDATE SET text_ru=excluded.text_ru,text_en=excluded.text_en,regulation_url=excluded.regulation_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
-        ).run(kind, targetId, textRu, textEn, regulationUrl, user.isTest ? 1 : 0, user.id, Date.now());
+        await db
+          .prepare(
+            `INSERT INTO process_hints(kind,target_id,text_ru,text_en,regulation_url,is_test,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,target_id,is_test) DO UPDATE SET text_ru=excluded.text_ru,text_en=excluded.text_en,regulation_url=excluded.regulation_url,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
+          )
+          .run(kind, targetId, textRu, textEn, regulationUrl, user.isTest ? 1 : 0, user.id, Date.now());
         return { ...target, textRu, textEn, regulationUrl };
       })();
     },
-    remove(user: UserRow, kind: Kind, targetId: string) {
-      editableTarget(user, kind, targetId);
-      db.prepare("DELETE FROM process_hints WHERE kind = ? AND target_id = ? AND is_test = ?").run(
-        kind,
-        targetId,
-        user.isTest ? 1 : 0,
-      );
+    async remove(user: UserRow, kind: Kind, targetId: string) {
+      await editableTarget(user, kind, targetId);
+      await db
+        .prepare("DELETE FROM process_hints WHERE kind = ? AND target_id = ? AND is_test = ?")
+        .run(kind, targetId, user.isTest ? 1 : 0);
     },
   };
 }
@@ -143,10 +146,10 @@ export const processHintRoutes: FastifyPluginAsync<{ db: Database; wikiBase: str
   { db, wikiBase },
 ) => {
   const service = processHintService(db, wikiBase);
-  function editor(request: Parameters<typeof requireAuth>[0], kind: Kind, targetId: string) {
+  async function editor(request: Parameters<typeof requireAuth>[0], kind: Kind, targetId: string) {
     const { user } = requireAuth(request);
-    const target = service.target(user, kind, targetId);
-    if (!target.spaceId || user.role === "superadmin") requireSuperadmin(request);
+    const target = await service.target(user, kind, targetId);
+    if (!target.spaceId || user.role === "superadmin") await requireAdministrator(request, db);
     else if (!target.canEdit)
       throw new AppError(403, "forbidden", "Configuring this process guidance requires the configure right");
     return user;
@@ -199,7 +202,7 @@ export const processHintRoutes: FastifyPluginAsync<{ db: Database; wikiBase: str
         },
       },
     },
-    async (request) => service.list(requireAuth(request).user),
+    async (request) => await service.list(requireAuth(request).user),
   );
   app.put(
     "/api/v1/process-hints/:kind/:targetId",
@@ -223,8 +226,8 @@ export const processHintRoutes: FastifyPluginAsync<{ db: Database; wikiBase: str
     },
     async (request) => {
       const { kind, targetId } = request.params as { kind: Kind; targetId: string };
-      const user = editor(request, kind, targetId);
-      return service.save(user, kind, targetId, request.body as Input);
+      const user = await editor(request, kind, targetId);
+      return await service.save(user, kind, targetId, request.body as Input);
     },
   );
   app.delete(
@@ -239,8 +242,8 @@ export const processHintRoutes: FastifyPluginAsync<{ db: Database; wikiBase: str
     },
     async (request, reply) => {
       const { kind, targetId } = request.params as { kind: Kind; targetId: string };
-      const user = editor(request, kind, targetId);
-      service.remove(user, kind, targetId);
+      const user = await editor(request, kind, targetId);
+      await service.remove(user, kind, targetId);
       return reply.code(204).send();
     },
   );

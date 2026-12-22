@@ -10,7 +10,7 @@ import {
 import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
 import { visibleSql } from "../directory/common.js";
-import { AppError } from "../errors.js";
+import { canBeParent } from "../ticket-types/types.js";
 import { json, placeholders } from "../ticket-types/common.js";
 import { isAbsenceType } from "./absence.js";
 import type { TicketRow, TicketService } from "./service.js";
@@ -23,17 +23,17 @@ const normalize = (value: string) => value.toLocaleLowerCase("ru").replace(/ё/g
 
 export function parentSuggestionService(db: Database, tickets: TicketService) {
   return {
-    suggest(
+    async suggest(
       viewer: UserRow,
       input: ParentSuggestionInput,
       matches?: { key: string; title: string }[],
-    ): ParentSuggestion[] {
+    ): Promise<ParentSuggestion[]> {
       const started = performance.now();
       const expired = () => performance.now() - started >= PARENT_SUGGESTIONS_DEADLINE_MS;
-      const ctx = tickets.access.context(viewer);
-      tickets.requireCreate(viewer, input.spaceId, ctx);
-      tickets.creationType(viewer, input.typeId, input.spaceId);
-      const template = input.templateId ? tickets.creationTemplate(viewer, input.templateId, input.typeId) : null;
+      const ctx = await tickets.access.context(viewer);
+      await tickets.requireCreate(viewer, input.spaceId, ctx);
+      await tickets.creationType(viewer, input.typeId, input.spaceId);
+      const template = input.templateId ? await tickets.creationTemplate(viewer, input.templateId, input.typeId) : null;
       if (isAbsenceType(input.typeId)) return [];
       const description = input.description ?? template?.description ?? "";
       const team = input.teamId ?? (typeof template?.values.team === "string" ? template.values.team : undefined);
@@ -51,13 +51,24 @@ export function parentSuggestionService(db: Database, tickets: TicketService) {
           input.spaceId,
           SOURCE_LIMIT,
         );
-        for (const row of db.prepare(query.sql).all(...query.params) as TicketRow[]) {
+        for (const row of (await db.prepare(query.sql).all(...query.params)) as TicketRow[]) {
           rows.set(row.id, row);
           direct.add(row.id);
         }
       }
       if (expired()) return [];
-      const sourceAccess = tickets.access.evaluateMany(viewer, [...rows.keys()], ctx);
+      // Field masks depend only on the effective profile set, not the card.
+      const masks = new Map<string, Promise<Set<string>>>();
+      const maskedFields = (profiles: Set<string>) => {
+        const key = JSON.stringify([...profiles].sort());
+        let pending = masks.get(key);
+        if (!pending) {
+          pending = tickets.access.maskedFields(profiles);
+          masks.set(key, pending);
+        }
+        return pending;
+      };
+      const sourceAccess = await tickets.access.evaluateMany(viewer, [...rows.keys()], ctx);
       // Restricted sources must never contribute evidence, even if their parent is public.
       for (const id of direct) {
         const acc = sourceAccess.get(id);
@@ -66,7 +77,7 @@ export function parentSuggestionService(db: Database, tickets: TicketService) {
           continue;
         }
         const row = rows.get(id)!;
-        const masked = tickets.access.maskedFields(acc.profiles);
+        const masked = await maskedFields(acc.profiles);
         const text = normalize(`${row.title} ${masked.has("description") ? "" : row.description}`);
         if (!terms.some((term) => text.includes(term))) direct.delete(id);
       }
@@ -90,38 +101,42 @@ export function parentSuggestionService(db: Database, tickets: TicketService) {
       const similar = [...direct];
       const viaChildren = new Set<string>();
       if (similar.length && !expired()) {
-        for (const row of db
+        for (const row of (await db
           .prepare(
             `SELECT DISTINCT p.* FROM ticket_parents edge JOIN tickets p ON p.id = edge.parent_id
            WHERE edge.child_id IN (${placeholders(similar)}) AND p.deleted_at IS NULL AND p.archived_at IS NULL
              AND ${visibleSql(viewer, "p.is_test")} ORDER BY p.number LIMIT ?`,
           )
-          .all(...similar, CANDIDATE_LIMIT) as TicketRow[]) {
+          .all(...similar, CANDIDATE_LIMIT)) as TicketRow[]) {
           if (rows.size >= CANDIDATE_LIMIT && !rows.has(row.id)) continue;
           rows.set(row.id, row);
           viaChildren.add(row.id);
         }
       }
       if (expired()) return [];
-      const accesses = tickets.access.evaluateMany(viewer, [...rows.keys()], ctx);
+      const accesses = new Map(sourceAccess);
+      const parentIds = [...rows.keys()].filter((id) => !accesses.has(id));
+      if (parentIds.length) {
+        for (const [id, access] of await tickets.access.evaluateMany(viewer, parentIds, ctx)) accesses.set(id, access);
+      }
+      // An unsaved draft cannot already be an ancestor of a candidate. Share
+      // checkLink's subordination predicate, loading the draft's rules once.
+      const space = (await db
+        .prepare("SELECT enforce_subordination AS e FROM spaces WHERE id = ?")
+        .get(input.spaceId)) as { e: number };
+      const allowed = (
+        (await db
+          .prepare("SELECT parent_type_id AS id FROM ticket_type_parents WHERE type_id = ?")
+          .all(input.typeId)) as { id: string }[]
+      ).map((row) => row.id);
       const results: { item: ParentSuggestion; score: number; number: number }[] = [];
       for (const row of rows.values()) {
         if (expired()) return [];
         if (!direct.has(row.id) && !viaChildren.has(row.id)) continue;
         const acc = accesses.get(row.id);
         if (acc?.level !== "full") continue;
-        try {
-          tickets.checkLink(row, {
-            id: "parent-suggestion-draft",
-            key: "",
-            type_id: input.typeId,
-            space_id: input.spaceId,
-          });
-        } catch (error) {
-          if (error instanceof AppError && error.status === 422) continue;
-          throw error;
-        }
-        const masked = tickets.access.maskedFields(acc.profiles);
+        if (isAbsenceType(row.type_id) || !canBeParent(space.e === 1, allowed, row.type_id)) continue;
+        const masked = await maskedFields(acc.profiles);
         const values = json<Record<string, unknown>>(row.field_values, {});
         const reasons: ParentSuggestionReason[] = [];
         let score = 0;

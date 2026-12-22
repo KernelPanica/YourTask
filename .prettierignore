@@ -25,7 +25,7 @@ DESIGN.md
 /apps/api/src/auth/sdk-signing-keys.ts
 /apps/api/src/backup/sdk-backup-stage.ts
 /apps/api/src/db/sdk-postgres-migration-ledger.ts
-/apps/api/src/db/sdk-postgres-transport.ts
+/apps/api/src/db/sdk-postgres-async-transport.ts
 /apps/api/src/directory/sdk-directory-search.ts
 /apps/api/src/notifications/sdk-queue-timing.ts
 /apps/api/src/sdk-api-key-management.ts

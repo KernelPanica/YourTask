@@ -1,3 +1,5 @@
+import { flatMapSeries, mapSeries } from "../db/series.js";
+import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -13,14 +15,14 @@ import {
   type TqlValue,
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
-import { requireSuperadmin, type UserRow } from "../auth/sessions.js";
+import { type UserRow } from "../auth/sessions.js";
 import { accessService } from "../access/service.js";
 import { AppError, problemResponses } from "../errors.js";
 import { createdAsTest, idParams, isUniqueViolation, nameSchema, slugify, visibleSql } from "../directory/common.js";
 import { typeService } from "../ticket-types/types.js";
 import { fieldService } from "../ticket-types/fields.js";
 import { schemeService } from "../ticket-types/schemes.js";
-import { requireVisibleSpace } from "./routes.js";
+import { requireVisibleSpace } from "./service.js";
 
 interface TemplateRow {
   id: string;
@@ -116,35 +118,37 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
   const access = accessService(db);
   const tags = ["space-templates"];
 
-  function load(viewer: UserRow, id: string) {
-    const row = db.prepare(`SELECT * FROM space_templates WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as
+  async function load(viewer: UserRow, id: string) {
+    const row = (await db.prepare(`SELECT * FROM space_templates WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
       | TemplateRow
       | undefined;
     if (!row) throw notFound();
     return row;
   }
-  function capture(viewer: UserRow, spaceId: string): Snapshot {
-    requireVisibleSpace(db, viewer, spaceId);
-    const source = db.prepare("SELECT * FROM spaces WHERE id = ?").get(spaceId) as SourceSpace;
-    const catalogTypes = types.list(viewer);
+  async function capture(viewer: UserRow, spaceId: string): Promise<Snapshot> {
+    await requireVisibleSpace(db, viewer, spaceId);
+    const source = (await db.prepare("SELECT * FROM spaces WHERE id = ?").get(spaceId)) as SourceSpace;
+    const catalogTypes = await types.list(viewer);
     return {
       schemaVersion: 1,
       source: { id: source.id, name: source.name, slug: source.slug, isTest: source.is_test === 1 },
       enforceSubordination: source.enforce_subordination === 1,
       catalog: {
         types: catalogTypes,
-        fields: fields.list(viewer),
-        ticketTemplates: catalogTypes.flatMap((type) =>
-          type.templates.map((template) => types.template(viewer, template.id)),
+        fields: await fields.list(viewer),
+        ticketTemplates: await flatMapSeries(
+          catalogTypes,
+          async (type) =>
+            await mapSeries(type.templates, async (template) => await types.template(viewer, template.id)),
         ),
       },
-      schemes: catalogTypes.map((type) => schemes.get(viewer, type.id, source.id)),
-      boards: db
+      schemes: await mapSeries(catalogTypes, async (type) => await schemes.get(viewer, type.id, source.id)),
+      boards: (await db
         .prepare(
           `SELECT name, query, lanes, sort, done_days, chips, tql_lanes, tql_chips, zones FROM boards
            WHERE space_id = ? AND ${visibleSql(viewer)} ORDER BY created_at, id`,
         )
-        .all(source.id) as BoardRow[],
+        .all(source.id)) as BoardRow[],
     };
   }
   function readSnapshot(row: TemplateRow): Snapshot {
@@ -166,9 +170,9 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
     }
     return snapshot;
   }
-  function result(viewer: UserRow, id: string): Space {
-    requireVisibleSpace(db, viewer, id);
-    const row = db.prepare("SELECT * FROM spaces WHERE id = ?").get(id) as SourceSpace & {
+  async function result(viewer: UserRow, id: string): Promise<Space> {
+    await requireVisibleSpace(db, viewer, id);
+    const row = (await db.prepare("SELECT * FROM spaces WHERE id = ?").get(id)) as SourceSpace & {
       created_at: number;
       aging_days: number | null;
       waiting_aging_days: number | null;
@@ -178,7 +182,7 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
       name: row.name,
       slug: row.slug,
       role: null,
-      rights: [...access.spaceRights(viewer, row.id)],
+      rights: [...(await access.spaceRights(viewer, row.id))],
       enforceSubordination: row.enforce_subordination === 1,
       agingDays: row.aging_days,
       waitingAgingDays: row.waiting_aging_days,
@@ -204,10 +208,10 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      const rows = db
+      const { user } = await requireAdministrator(request, db);
+      const rows = (await db
         .prepare(`SELECT * FROM space_templates WHERE ${visibleSql(user)} ORDER BY lower(name), id`)
-        .all() as TemplateRow[];
+        .all()) as TemplateRow[];
       return { items: rows.map(summary) };
     },
   );
@@ -217,29 +221,31 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
     {
       schema: {
         tags,
-        summary: "Save a space configuration as an independent template (superadmin)",
+        summary: "Save a space configuration as an independent template (application administrator)",
         params: idParams,
         body: { type: "object", additionalProperties: false, required: ["name"], properties: { name: nameSchema } },
         response: { 201: summarySchema, ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
+      const { user } = await requireAdministrator(request, db);
       const { id: sourceId } = request.params as { id: string };
       const { name } = request.body as { name: string };
       const id = randomUUID();
       try {
-        db.transaction(() => {
-          const config = capture(user, sourceId);
+        await db.transaction(async () => {
+          const config = await capture(user, sourceId);
           const now = Date.now();
-          db.prepare(
-            "INSERT INTO space_templates (id, name, config, version, created_by, is_test, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)",
-          ).run(id, name.trim(), JSON.stringify(config), user.id, createdAsTest(user), now, now);
+          await db
+            .prepare(
+              "INSERT INTO space_templates (id, name, config, version, created_by, is_test, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)",
+            )
+            .run(id, name.trim(), JSON.stringify(config), user.id, createdAsTest(user), now, now);
         })();
       } catch (error) {
         handleUnique(error);
       }
-      return reply.code(201).send(summary(load(user, id)));
+      return reply.code(201).send(summary(await load(user, id)));
     },
   );
 
@@ -248,7 +254,7 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
     {
       schema: {
         tags,
-        summary: "Rename or recapture a space template without changing existing spaces (superadmin)",
+        summary: "Rename or recapture a space template without changing existing spaces (application administrator)",
         params: idParams,
         body: {
           type: "object",
@@ -264,12 +270,12 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
+      const { user } = await requireAdministrator(request, db);
       const { id } = request.params as { id: string };
       const input = request.body as { version: number; name?: string; sourceSpaceId?: string };
       try {
-        return db.transaction(() => {
-          const row = load(user, id);
+        return await db.transaction(async () => {
+          const row = await load(user, id);
           if (row.is_test !== createdAsTest(user))
             throw new AppError(403, "forbidden", "Test accounts cannot change real space templates");
           if (row.version !== input.version)
@@ -278,20 +284,20 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
             });
           if (input.name === undefined && input.sourceSpaceId === undefined)
             validation("name", "Choose a name or a source space to update");
-          const fresh = input.sourceSpaceId ? capture(user, input.sourceSpaceId) : null;
+          const fresh = input.sourceSpaceId ? await capture(user, input.sourceSpaceId) : null;
           if (fresh?.source.isTest && !row.is_test)
             validation("sourceSpaceId", "A real template cannot capture a test space");
           const config = fresh ? JSON.stringify(fresh) : row.config;
-          const updated = db
+          const updated = await db
             .prepare(
               "UPDATE space_templates SET name = ?, config = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?",
             )
             .run(input.name?.trim() ?? row.name, config, Date.now(), id, input.version);
           if (!updated.changes)
             throw new AppError(409, "version_conflict", "The template changed; reload it before saving", undefined, {
-              current: summary(load(user, id)),
+              current: summary(await load(user, id)),
             });
-          return summary(load(user, id));
+          return summary(await load(user, id));
         })();
       } catch (error) {
         return handleUnique(error);
@@ -304,19 +310,19 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
     {
       schema: {
         tags,
-        summary: "Delete a template; its created spaces remain (superadmin)",
+        summary: "Delete a template; its created spaces remain (application administrator)",
         params: idParams,
         response: { ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
+      const { user } = await requireAdministrator(request, db);
       const { id } = request.params as { id: string };
-      db.transaction(() => {
-        const row = load(user, id);
+      await db.transaction(async () => {
+        const row = await load(user, id);
         if (row.is_test !== createdAsTest(user))
           throw new AppError(403, "forbidden", "Test accounts cannot delete real space templates");
-        db.prepare("DELETE FROM space_templates WHERE id = ?").run(id);
+        await db.prepare("DELETE FROM space_templates WHERE id = ?").run(id);
       })();
       return reply.code(204).send();
     },
@@ -344,38 +350,40 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
+      const { user } = await requireAdministrator(request, db);
       const { id } = request.params as { id: string };
       const input = request.body as InstantiateInput;
       const name = input.name.trim();
       const fingerprint = JSON.stringify({ id, name, slug: input.slug ?? null });
       try {
-        const space = db.transaction(() => {
-          const replay = db
+        const space = await db.transaction(async () => {
+          const replay = (await db
             .prepare("SELECT fingerprint, space_id FROM space_template_instances WHERE actor_id = ? AND request_id = ?")
-            .get(user.id, input.requestId) as { fingerprint: string; space_id: string } | undefined;
+            .get(user.id, input.requestId)) as { fingerprint: string; space_id: string } | undefined;
           if (replay) {
             if (replay.fingerprint !== fingerprint)
               throw new AppError(409, "conflict", "This request id was already used for different space options");
-            return result(user, replay.space_id);
+            return await result(user, replay.space_id);
           }
-          const row = load(user, id);
+          const row = await load(user, id);
           const snapshot = readSnapshot(row);
           // Definitions remain global: only resolve existing visible IDs, never create global duplicates.
-          for (const type of snapshot.catalog.types) types.get(user, type.id);
-          for (const field of snapshot.catalog.fields) fields.get(user, field.id);
-          for (const template of snapshot.catalog.ticketTemplates) types.template(user, template.id);
+          for (const type of snapshot.catalog.types) await types.get(user, type.id);
+          for (const field of snapshot.catalog.fields) await fields.get(user, field.id);
+          for (const template of snapshot.catalog.ticketTemplates) await types.template(user, template.id);
           const typeIds = new Set(snapshot.catalog.types.map((type) => type.id));
           if (snapshot.schemes.some((scheme) => !typeIds.has(scheme.typeId)))
             validation("template", "The snapshot refers to a type outside its catalog");
           const spaceId = randomUUID();
           const slug = input.slug ?? slugify(name, "space");
           const now = Date.now();
-          db.prepare(
-            "INSERT INTO spaces (id, slug, name, enforce_subordination, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          ).run(spaceId, slug, name, Number(snapshot.enforceSubordination), createdAsTest(user), now, now);
+          await db
+            .prepare(
+              "INSERT INTO spaces (id, slug, name, enforce_subordination, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .run(spaceId, slug, name, Number(snapshot.enforceSubordination), createdAsTest(user), now, now);
           for (const scheme of snapshot.schemes) {
-            schemes.put(user, scheme.typeId, {
+            await schemes.put(user, scheme.typeId, {
               spaceId,
               strictOrder: scheme.strictOrder,
               statuses: scheme.statuses,
@@ -392,7 +400,7 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
               })),
             );
           for (const board of snapshot.boards) {
-            insertBoard.run(
+            await insertBoard.run(
               randomUUID(),
               board.name,
               spaceId,
@@ -410,13 +418,17 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
               now,
             );
           }
-          db.prepare(
-            "INSERT INTO space_template_installs (space_id, template_id, template_version, snapshot, created_at) VALUES (?, ?, ?, ?, ?)",
-          ).run(spaceId, id, row.version, row.config, now);
-          db.prepare(
-            "INSERT INTO space_template_instances (actor_id, request_id, template_id, fingerprint, space_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          ).run(user.id, input.requestId, id, fingerprint, spaceId, now);
-          return result(user, spaceId);
+          await db
+            .prepare(
+              "INSERT INTO space_template_installs (space_id, template_id, template_version, snapshot, created_at) VALUES (?, ?, ?, ?, ?)",
+            )
+            .run(spaceId, id, row.version, row.config, now);
+          await db
+            .prepare(
+              "INSERT INTO space_template_instances (actor_id, request_id, template_id, fingerprint, space_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .run(user.id, input.requestId, id, fingerprint, spaceId, now);
+          return await result(user, spaceId);
         })();
         return reply.code(201).send(space);
       } catch (error) {

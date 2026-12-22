@@ -1,3 +1,5 @@
+import { forEachSeries } from "../db/series.js";
+import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -9,12 +11,13 @@ import {
   type StatusScheme,
   type StatusSchemeInput,
   type WorkflowStatus,
+  type TicketType,
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireAuth, requireSuperadmin, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import { idParams } from "../directory/common.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import { json } from "./common.js";
 import { typeService } from "./types.js";
 import { historyService } from "../tickets/history.js";
@@ -105,19 +108,21 @@ export function schemeService(db: Database) {
   const types = typeService(db);
   const history = historyService(db);
 
-  function schemeRow(typeId: string, spaceId: string | null) {
-    return db
+  async function schemeRow(typeId: string, spaceId: string | null) {
+    return (await db
       .prepare(
         `SELECT id, strict_order, wip_limit FROM status_schemes WHERE type_id = ? AND ${spaceId === null ? "space_id IS NULL" : "space_id = ?"}`,
       )
-      .get(...(spaceId === null ? [typeId] : [typeId, spaceId])) as
+      .get(...(spaceId === null ? [typeId] : [typeId, spaceId]))) as
       | { id: string; strict_order: number; wip_limit: number | null }
       | undefined;
   }
 
-  function statuses(schemeId: string): WorkflowStatus[] {
+  async function statuses(schemeId: string): Promise<WorkflowStatus[]> {
     return (
-      db.prepare("SELECT * FROM scheme_statuses WHERE scheme_id = ? ORDER BY position").all(schemeId) as StatusRow[]
+      (await db
+        .prepare("SELECT * FROM scheme_statuses WHERE scheme_id = ? ORDER BY position")
+        .all(schemeId)) as StatusRow[]
     ).map((row) => ({
       id: row.id,
       name: row.name,
@@ -140,7 +145,7 @@ export function schemeService(db: Database) {
   }
 
   /** Переносит тикеты со старых статусов на новые по правилу смены типа: имя, категория, первый подходящий. */
-  function remapTickets(typeId: string, spaceId: string | null, from: WorkflowStatus[], to: WorkflowStatus[]) {
+  async function remapTickets(typeId: string, spaceId: string | null, from: WorkflowStatus[], to: WorkflowStatus[]) {
     const scope = ticketScope(typeId, spaceId);
     for (const status of from) {
       if (to.some((item) => item.id === status.id)) continue;
@@ -153,13 +158,15 @@ export function schemeService(db: Database) {
         status.name !== targetStatus.name ||
         status.category !== targetStatus.category ||
         status.waiting !== targetStatus.waiting;
-      const moved = db
+      const moved = (await db
         .prepare(`SELECT id FROM tickets WHERE status_id = ? AND ${scope.sql}`)
-        .all(status.id, ...scope.params) as { id: string }[];
-      db.prepare(
-        `UPDATE tickets SET status_id = ?, outcome = CASE WHEN ? THEN outcome ELSE NULL END, status_changed_at = CASE WHEN ? THEN ? ELSE status_changed_at END, version = version + 1
+        .all(status.id, ...scope.params)) as { id: string }[];
+      await db
+        .prepare(
+          `UPDATE tickets SET status_id = ?, outcome = CASE WHEN ? THEN outcome ELSE NULL END, status_changed_at = CASE WHEN ? THEN ? ELSE status_changed_at END, version = version + 1
          WHERE status_id = ? AND ${scope.sql}`,
-      ).run(target, done ? 1 : 0, Number(semanticChange), Date.now(), status.id, ...scope.params);
+        )
+        .run(target, done ? 1 : 0, Number(semanticChange), Date.now(), status.id, ...scope.params);
       // Перенос — изменение тикета: пишем в журнал от имени системы (R-2.25). «Было» — из старой схемы:
       // имена в базе на этот момент уже временно подменены.
       const from = {
@@ -167,8 +174,8 @@ export function schemeService(db: Database) {
         text: status.name,
       };
       for (const ticket of moved) {
-        history.record(ticket.id, { id: null, name: null, source: "system", detail: "status scheme changed" }, [
-          { field: "status", from, to: history.statusValue(target) },
+        await history.record(ticket.id, { id: null, name: null, source: "system", detail: "status scheme changed" }, [
+          { field: "status", from, to: await history.statusValue(target) },
         ]);
       }
     }
@@ -176,10 +183,12 @@ export function schemeService(db: Database) {
 
   const service = {
     /** Действующая схема: своя у пространства или по умолчанию. */
-    get(viewer: UserRow, typeId: string, spaceId: string | null): StatusScheme {
-      types.get(viewer, typeId);
-      const own = spaceId === null ? undefined : schemeRow(typeId, spaceId);
-      const row = own ?? schemeRow(typeId, null);
+    async get(viewer: UserRow, typeId: string, spaceId: string | null): Promise<StatusScheme> {
+      return service.forType(await types.visibleType(viewer, typeId), spaceId);
+    },
+    async forType({ id: typeId }: Pick<TicketType, "id">, spaceId: string | null): Promise<StatusScheme> {
+      const own = spaceId === null ? undefined : await schemeRow(typeId, spaceId);
+      const row = own ?? (await schemeRow(typeId, null));
       if (!row) throw new AppError(404, "not_found", "The type has no status scheme");
       return {
         typeId,
@@ -187,12 +196,12 @@ export function schemeService(db: Database) {
         inherited: spaceId !== null && !own,
         strictOrder: row.strict_order === 1,
         wipLimit: row.wip_limit,
-        statuses: statuses(row.id),
+        statuses: await statuses(row.id),
       };
     },
 
-    put(viewer: UserRow, typeId: string, input: StatusSchemeInput) {
-      const type = types.get(viewer, typeId);
+    async put(viewer: UserRow, typeId: string, input: StatusSchemeInput) {
+      const type = await types.get(viewer, typeId);
       const spaceId = input.spaceId ?? null;
       const problems = validateScheme(input, type.outcomes);
       if (
@@ -203,11 +212,11 @@ export function schemeService(db: Database) {
         problems.push({ field: "wipLimit", message: "choose a whole number from 1 to 1000, or leave unlimited" });
       const fieldKeys = new Set(
         (
-          db
+          (await db
             .prepare(
               "SELECT f.key FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id WHERE tf.type_id = ?",
             )
-            .all(typeId) as { key: string }[]
+            .all(typeId)) as { key: string }[]
         ).map((row) => row.key),
       );
       input.statuses.forEach((status, index) => {
@@ -229,19 +238,21 @@ export function schemeService(db: Database) {
       });
       if (problems.length) throw new AppError(400, "validation_failed", "The status scheme is invalid", problems);
 
-      const before = service.get(viewer, typeId, spaceId);
+      const before = await service.get(viewer, typeId, spaceId);
       const now = Date.now();
-      db.transaction(() => {
-        let row = schemeRow(typeId, spaceId);
+      await db.transaction(async () => {
+        let row = await schemeRow(typeId, spaceId);
         if (!row) {
           const id = randomUUID();
-          db.prepare(
-            "INSERT INTO status_schemes (id, type_id, space_id, strict_order, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)",
-          ).run(id, typeId, spaceId, now, now);
+          await db
+            .prepare(
+              "INSERT INTO status_schemes (id, type_id, space_id, strict_order, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)",
+            )
+            .run(id, typeId, spaceId, now, now);
           row = { id, strict_order: 0, wip_limit: before.wipLimit ?? null };
         }
         const schemeId = row.id;
-        const existing = new Set(statuses(schemeId).map((status) => status.id));
+        const existing = new Set((await statuses(schemeId)).map((status) => status.id));
         const kept = new Set<string>();
         const saved: WorkflowStatus[] = input.statuses.map((status) => {
           // Свой id статус сохраняет только в своей схеме; новая схема пространства получает новые id.
@@ -274,9 +285,9 @@ export function schemeService(db: Database) {
           };
         });
         // Сначала уводим старые имена, чтобы не упереться в уникальность при перестановке.
-        db.prepare("UPDATE scheme_statuses SET name = id, position = position + 10000 WHERE scheme_id = ?").run(
-          schemeId,
-        );
+        await db
+          .prepare("UPDATE scheme_statuses SET name = id, position = position + 10000 WHERE scheme_id = ?")
+          .run(schemeId);
         const upsert = db.prepare(
           `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, outcomes, requirements, responsible_roles, freeze_requirements, position)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -284,43 +295,48 @@ export function schemeService(db: Database) {
              outcomes = excluded.outcomes, requirements = excluded.requirements, responsible_roles = excluded.responsible_roles,
              freeze_requirements = excluded.freeze_requirements, position = excluded.position`,
         );
-        saved.forEach((status, position) =>
-          upsert.run(
-            status.id,
+        await forEachSeries(
+          saved,
+          async (status, position) =>
+            await upsert.run(
+              status.id,
+              schemeId,
+              status.name,
+              status.category,
+              Number(status.waiting),
+              JSON.stringify(status.outcomes),
+              JSON.stringify(status.requirements),
+              JSON.stringify(status.responsibleRoles),
+              Number(status.freezeRequirements),
+              position,
+            ),
+        );
+        await remapTickets(typeId, spaceId, before.statuses, saved);
+        for (const id of existing)
+          if (!kept.has(id)) await db.prepare("DELETE FROM scheme_statuses WHERE id = ?").run(id);
+        await db
+          .prepare("UPDATE status_schemes SET strict_order = ?, wip_limit = ?, updated_at = ? WHERE id = ?")
+          .run(
+            Number(input.strictOrder),
+            input.wipLimit === undefined ? (before.wipLimit ?? null) : input.wipLimit,
+            now,
             schemeId,
-            status.name,
-            status.category,
-            Number(status.waiting),
-            JSON.stringify(status.outcomes),
-            JSON.stringify(status.requirements),
-            JSON.stringify(status.responsibleRoles),
-            Number(status.freezeRequirements),
-            position,
-          ),
-        );
-        remapTickets(typeId, spaceId, before.statuses, saved);
-        for (const id of existing) if (!kept.has(id)) db.prepare("DELETE FROM scheme_statuses WHERE id = ?").run(id);
-        db.prepare("UPDATE status_schemes SET strict_order = ?, wip_limit = ?, updated_at = ? WHERE id = ?").run(
-          Number(input.strictOrder),
-          input.wipLimit === undefined ? (before.wipLimit ?? null) : input.wipLimit,
-          now,
-          schemeId,
-        );
+          );
       })();
-      return service.get(viewer, typeId, spaceId);
+      return await service.get(viewer, typeId, spaceId);
     },
 
     /** Убирает схему пространства: снова действует схема по умолчанию, тикеты переносятся по имени. */
-    reset(viewer: UserRow, typeId: string, spaceId: string) {
-      const own = schemeRow(typeId, spaceId);
-      if (!own) return service.get(viewer, typeId, spaceId);
-      const before = statuses(own.id);
-      const fallback = service.get(viewer, typeId, null).statuses;
-      db.transaction(() => {
-        remapTickets(typeId, spaceId, before, fallback);
-        db.prepare("DELETE FROM status_schemes WHERE id = ?").run(own.id);
+    async reset(viewer: UserRow, typeId: string, spaceId: string) {
+      const own = await schemeRow(typeId, spaceId);
+      if (!own) return await service.get(viewer, typeId, spaceId);
+      const before = await statuses(own.id);
+      const fallback = (await service.get(viewer, typeId, null)).statuses;
+      await db.transaction(async () => {
+        await remapTickets(typeId, spaceId, before, fallback);
+        await db.prepare("DELETE FROM status_schemes WHERE id = ?").run(own.id);
       })();
-      return service.get(viewer, typeId, spaceId);
+      return await service.get(viewer, typeId, spaceId);
     },
   };
   return service;
@@ -335,14 +351,14 @@ export const schemeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
     additionalProperties: false,
     properties: { spaceId: { type: "string", maxLength: 64 } },
   } as const;
-  const spaceOf = (user: UserRow, spaceId: string | undefined) =>
-    spaceId ? requireVisibleSpace(db, user, spaceId).id : null;
-  function editor(request: Parameters<typeof requireAuth>[0], requestedSpace: string | undefined) {
+  const spaceOf = async (user: UserRow, spaceId: string | undefined) =>
+    spaceId ? (await requireVisibleSpace(db, user, spaceId)).id : null;
+  async function editor(request: Parameters<typeof requireAuth>[0], requestedSpace: string | undefined) {
     const auth = requireAuth(request);
-    const spaceId = spaceOf(auth.user, requestedSpace);
+    const spaceId = await spaceOf(auth.user, requestedSpace);
     if (spaceId === null || auth.user.role === "superadmin") {
-      requireSuperadmin(request);
-    } else if (!access.spaceRights(auth.user, spaceId).has("configure")) {
+      await requireAdministrator(request, db);
+    } else if (!(await access.spaceRights(auth.user, spaceId)).has("configure")) {
       throw forbidden("configure");
     }
     return { user: auth.user, spaceId };
@@ -362,7 +378,7 @@ export const schemeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
     async (request) => {
       const { user } = requireAuth(request);
       const { spaceId } = request.query as { spaceId?: string };
-      return schemes.get(user, (request.params as { id: string }).id, spaceOf(user, spaceId));
+      return await schemes.get(user, (request.params as { id: string }).id, await spaceOf(user, spaceId));
     },
   );
 
@@ -401,8 +417,8 @@ export const schemeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
     },
     async (request) => {
       const input = request.body as StatusSchemeInput;
-      const { user, spaceId } = editor(request, input.spaceId ?? undefined);
-      const scheme = schemes.put(user, (request.params as { id: string }).id, { ...input, spaceId });
+      const { user, spaceId } = await editor(request, input.spaceId ?? undefined);
+      const scheme = await schemes.put(user, (request.params as { id: string }).id, { ...input, spaceId });
       request.log.info({ adminId: user.id, typeId: scheme.typeId, spaceId }, "Status scheme saved");
       return scheme;
     },
@@ -421,8 +437,8 @@ export const schemeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
     },
     async (request) => {
       const { spaceId } = request.query as { spaceId: string };
-      const { user, spaceId: visibleSpaceId } = editor(request, spaceId);
-      return schemes.reset(user, (request.params as { id: string }).id, visibleSpaceId!);
+      const { user, spaceId: visibleSpaceId } = await editor(request, spaceId);
+      return await schemes.reset(user, (request.params as { id: string }).id, visibleSpaceId!);
     },
   );
 };

@@ -12,8 +12,8 @@ x-yourworkspace:
     url_file: &database-url-file ${YOURTASK_DATABASE_URL_FILE:-}
   sessions:
     type: &session-type ${YOURTASK_SESSION_TYPE:-integrated}
-    lifetime_hours: &session-hours ${YOURTASK_SESSION_TTL_HOURS:-168}
-    idle_minutes: &idle-minutes ${YOURTASK_SESSION_IDLE_MINUTES:-30}
+    lifetime_hours: &session-hours ${YOURTASK_SESSION_TTL_HOURS:-336}
+    idle_minutes: &idle-minutes ${YOURTASK_SESSION_IDLE_MINUTES:-20160}
 services:
   yourtask:
     build:

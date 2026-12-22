@@ -73,7 +73,7 @@ test("PM pins a completed ticket and the original opens from Milestones in a new
   }
   await page.getByLabel("Перевести в").selectOption({ label: "Done" });
   await page.getByRole("button", { name: "Перевести", exact: true }).click();
-  await expect(page.locator(".ticket-header__meta").getByText("Done", { exact: true })).toBeVisible();
+  await expect(page.locator(".ticket-status-control > summary").getByText("Done", { exact: true })).toBeVisible();
   await page.getByLabel("Действия с тикетом").click();
   await page.getByRole("button", { name: "Закрепить в вехах" }).click();
   await expect(page.getByRole("button", { name: "Снять с вех" })).toBeVisible();

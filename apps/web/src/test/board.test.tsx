@@ -135,6 +135,14 @@ async function drag(key: string, columnLabel: string) {
   fireEvent.drop(target, { dataTransfer, clientX: 100, clientY: 100 });
 }
 
+async function openBoardPanel(panel: "filters" | "view") {
+  fireEvent.click(await screen.findByRole("button", { name: panel === "filters" ? "Фильтры" : "Вид доски" }));
+  return screen.findByRole("dialog", { name: panel === "filters" ? "Фильтры" : "Вид доски" });
+}
+function closeBoardPanel() {
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Закрыть" }));
+}
+
 describe("board", () => {
   afterEach(() => {
     cleanup();
@@ -142,21 +150,66 @@ describe("board", () => {
     delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
     delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
   });
+  test("links disclose their direction in the board without fetching a ticket or exposing hidden hierarchy", async () => {
+    const data = card("AOS-701", "Сборка", {
+      parents: [
+        { id: "p", key: null, title: null },
+        { id: "t", key: "AOS-22", title: "Только заголовок", titleOnly: true },
+      ],
+      children: [{ key: "AOS-4", title: "Клиент" }],
+      links: [
+        { key: "AOS-6", title: "Вход", typeKey: "blocks", direction: "in", label: "in" },
+        { key: "AOS-7", title: "План теста", typeKey: "relates", direction: "in", label: "relates" },
+        { key: "AOS-8", title: "Дата релиза", typeKey: "custom", direction: "out", label: "Нужен для" },
+      ],
+    });
+    const view = boardView([data, card("AOS-702", "Без связей", { parents: [] })]);
+    view.board.lanes = "none";
+    const calls = api(view);
+    renderApp("/boards/b-frogs");
+    const item = within(await screen.findByRole("article", { name: "AOS-701 Сборка" }));
+    expect(item.queryByText("AOS-22")).not.toBeInTheDocument();
+    expect(item.getByRole("link", { name: "Дочерняя задача: AOS-4" })).toHaveAttribute("href", "/tickets/AOS-4");
+    const button = item.getByRole("button", { name: "Связи: 3" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    const before = calls.length;
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const list = within(item.getByRole("list", { name: "Связи" }));
+    const first = list.getByRole("link", { name: "Заблокирован AOS-6 Вход" });
+    expect(first).toHaveAttribute("href", "/tickets/AOS-6");
+    expect(list.getByText("Связан с")).toBeInTheDocument();
+    expect(list.getByText("Нужен для")).toBeInTheDocument();
+    expect(calls.length).toBe(before);
+    fireEvent.keyDown(first, { key: "Escape" });
+    expect(button).toHaveFocus();
+    expect(item.queryByRole("list", { name: "Связи" })).not.toBeInTheDocument();
+    const empty = within(screen.getByRole("article", { name: "AOS-702 Без связей" }));
+    expect(empty.queryByRole("button", { name: /^Связи/ })).not.toBeInTheDocument();
+  });
+
   test("restores selected card fields and configured type color", async () => {
     localStorage.setItem(
       personalKey(meFixture("ru").user.id, "b-frogs"),
       JSON.stringify({ cardFields: ["status"], cardColor: "type" }),
     );
-    api(boardView([card("AOS-701", "Личный вид")]));
+    api(
+      boardView([
+        card("AOS-701", "Личный вид", {
+          links: [{ key: "AOS-8", title: "Релиз", typeKey: "blocks", direction: "out", label: "Блокирует" }],
+        }),
+      ]),
+    );
     renderApp("/boards/b-frogs");
     const item = await screen.findByRole("article", { name: "AOS-701 Личный вид" }, { timeout: 3000 });
     expect(within(item).getByText("Backlog")).toBeInTheDocument();
     expect(within(item).queryByText("Анна Тестова")).not.toBeInTheDocument();
     expect(within(item).queryByText("1.2")).not.toBeInTheDocument();
+    expect(within(item).queryByRole("button", { name: /^Связи/ })).not.toBeInTheDocument();
     expect(item.style.borderInlineStart).toContain("4px solid");
     await waitFor(() => expect(item.style.borderInlineStart).toMatch(/22.*163.*74|#16a34a/));
   });
-  test.each([true, false])("absence date period is sent with explicit placement (mapped=%s)", async (mapped) => {
+  function mockDialog() {
     Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
       configurable: true,
       value() {
@@ -169,6 +222,48 @@ describe("board", () => {
         this.removeAttribute("open");
       },
     });
+  }
+  test("creates in the second team lane with its team and column", async () => {
+    mockDialog();
+    const view = boardView(
+      [
+        card("AOS-1", "First", { team: { id: "t1", name: "Hell Pigs" } }),
+        card("AOS-2", "Second", { team: { id: "t3", name: "Blizzard Lizzards" } }),
+      ],
+      { ...DEFAULT_BOARD_PREFS, lanes: "team" },
+    );
+    view.board.query = "";
+    const calls = api(view, {
+      "GET /api/v1/spaces": () => ({
+        status: 200,
+        body: { items: [{ id: "space-production", name: "Производство", rights: ["view", "create"] }] },
+      }),
+      "GET /api/v1/ticket-types/type-story/scheme?spaceId=space-production": () => ({
+        status: 200,
+        body: { statuses: story },
+      }),
+      "POST /api/v1/boards/b-frogs/tickets": () => ({ status: 201, body: { ticket: { key: "AOS-3" }, onBoard: true } }),
+    });
+    renderApp("/boards/b-frogs");
+    expect(await screen.findByRole("button", { name: /^Создать в .*Бэклог.*Hell Pigs/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /^Создать в .*Бэклог.*Blizzard Lizzards/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Blizzard Lizzards/ });
+    fireEvent.change(within(dialog).getByLabelText(/Название/), { target: { value: "Работа для второй ФТ" } });
+    const submit = within(dialog).getByRole("button", { name: "Создать" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "POST" && c.path === "/api/v1/boards/b-frogs/tickets")).toBe(true),
+    );
+    const post = calls.find((c) => c.method === "POST" && c.path === "/api/v1/boards/b-frogs/tickets")!;
+    expect(JSON.parse(String(post.init?.body))).toMatchObject({
+      teamId: "t3",
+      statusId: "s-backlog",
+      zoneId: "Backlog",
+    });
+  });
+  test.each([true, false])("absence date period is sent with explicit placement (mapped=%s)", async (mapped) => {
+    mockDialog();
     const view = boardView([]);
     if (mapped) view.board.zones[0]!.statuses.push("Запланировано");
     const calls = api(view, {
@@ -234,25 +329,6 @@ describe("board", () => {
     }
   });
 
-  test("person preview keeps navigation and disables board writes even for an editable board", async () => {
-    const calls = api(boardView([card("AOS-610", "Просмотр")]), {
-      "GET /api/v1/me": () => ({
-        status: 200,
-        body: { ...meFixture(), lens: { kind: "person", id: "p", name: "Анна", show: false } },
-      }),
-      "GET /api/v1/spaces": () => ({
-        status: 200,
-        body: { items: [{ id: "space-production", rights: ["create", "bulk", "boards_space"] }] },
-      }),
-    });
-    renderApp("/boards/b-frogs");
-    const article = await screen.findByRole("article", { name: "AOS-610 Просмотр" });
-    expect(article).toHaveAttribute("draggable", "false");
-    expect(within(article).queryByRole("checkbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Настроить" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Создать в/ })).toBeNull();
-    expect(calls.some((call) => call.method !== "GET")).toBe(false);
-  });
   test.each(["compact", "normal", "detailed"] as const)(
     "shows server aging text and icon at %s density",
     async (density) => {
@@ -273,7 +349,11 @@ describe("board", () => {
   );
 
   test("shows one authorised overload banner and the ranked workload", async () => {
-    const assigned = card("AOS-610", "Переключение героя");
+    const assigned = card("AOS-610", "Переключение героя", {
+      statusId: "s-implementation",
+      statusName: "Implementation",
+      category: "in_progress",
+    });
     const anna = assigned.assignees[0]!;
     const loads = [
       { person: anna, load: 5, norm: 2, level: "over" as const, audience: { pms: [], leads: [] }, teams: [] },
@@ -312,11 +392,47 @@ describe("board", () => {
         .map((row) => row.textContent),
     ).toEqual(["Анна Тестова: перегруз 5 / 2", "Бен Тестер: перегруз 4 / 3", "Вера Тестова: перегруз 3 / 2"]);
     expect(within(banner).getByText("Перегружена команда «Жабы»")).toBeVisible();
+    await openBoardPanel("view");
+    expect(screen.getByText("Загрузка участников")).toBeInTheDocument();
+    closeBoardPanel();
     expect(
       within(screen.getByRole("article", { name: "AOS-610 Переключение героя" })).getByText(
         "Анна Тестова: перегруз 5 / 2",
       ),
     ).toBeVisible();
+  });
+
+  test.each<Partial<BoardCard>>([
+    { category: "queue", statusName: "Backlog" },
+    { waiting: true },
+    { category: "done", statusName: "Completed" },
+    { statusName: "  tO rEsEaRcH  " },
+    { statusName: "  dOnE  " },
+    { outcome: "cancelled" },
+    { typeId: "type-absence" },
+  ])("hides card overload for excluded work %j while preserving the board banner", async (extra) => {
+    const assigned = card("AOS-610", "Исключённая работа", {
+      statusId: "s-implementation",
+      statusName: "Implementation",
+      category: "in_progress",
+      ...extra,
+    });
+    const view = boardView([assigned]);
+    const load = {
+      person: assigned.assignees[0]!,
+      load: 5,
+      norm: 2,
+      level: "over" as const,
+      audience: { pms: [], leads: [] },
+      teams: [],
+    };
+    view.wip = { panel: [load], banner: [load], selfOverloaded: true, teams: [], teamShare: 34, blocked: false };
+    api(view);
+    renderApp("/boards/b-frogs");
+    const ticket = await screen.findByRole("article", { name: "AOS-610 Исключённая работа" });
+    expect(within(ticket).queryByText("Анна Тестова: перегруз 5 / 2")).not.toBeInTheDocument();
+    const banner = screen.getByRole("region", { name: "Перегруз участников" });
+    expect(within(banner).getByText("Анна Тестова: перегруз 5 / 2")).toBeVisible();
   });
 
   test("hides member workload on personal boards and links to the ticket's space workflow", async () => {
@@ -338,6 +454,8 @@ describe("board", () => {
     expect(screen.queryByRole("region", { name: "Перегруз участников" })).not.toBeInTheDocument();
     expect(screen.queryByText("Загрузка участников")).not.toBeInTheDocument();
     expect(within(ticket).queryByText("Анна Тестова: перегруз 5 / 2")).not.toBeInTheDocument();
+    await openBoardPanel("view");
+    expect(screen.queryByText("Загрузка участников")).not.toBeInTheDocument();
     const workflows = screen.getByRole("navigation", { name: "Схемы статусов тикетов" });
     expect(await within(workflows).findByRole("link", { name: "Стори · AOS-610" })).toHaveAttribute(
       "href",
@@ -350,6 +468,7 @@ describe("board", () => {
     view.board.canEdit = false;
     api(view);
     renderApp("/boards/b-frogs");
+    await openBoardPanel("view");
     const workflows = await screen.findByRole("navigation", { name: "Схемы статусов тикетов" });
     expect(within(workflows).getByRole("link", { name: "Стори · Производство" })).toHaveAttribute(
       "href",
@@ -368,6 +487,7 @@ describe("board", () => {
     api(view);
     renderApp("/boards/b-frogs");
     await screen.findByRole("heading", { level: 1, name: "Жабы" });
+    await openBoardPanel("view");
     expect(screen.queryByRole("navigation", { name: "Схемы статусов тикетов" })).not.toBeInTheDocument();
   });
 
@@ -449,10 +569,14 @@ describe("board", () => {
     expect(screen.getAllByRole("article", { name: "AOS-500 Общий билд" })).toHaveLength(1);
     expect(screen.getByText("Координатор: Бен Тестер")).toBeVisible();
     expect(screen.getByRole("progressbar", { name: "Части готовы: 1 из 2" })).toHaveAttribute("value", "1");
+    await openBoardPanel("filters");
     expect(screen.getByRole("group", { name: "Координаторы:" })).toContainElement(
       screen.getByRole("button", { name: "Бен Тестер" }),
     );
+    closeBoardPanel();
+    await openBoardPanel("view");
     fireEvent.change(screen.getByLabelText("Дорожки:"), { target: { value: "coordinator" } });
+    closeBoardPanel();
     await waitFor(() => expect(screen.getByRole("heading", { name: /Бен Тестер/ })).toBeVisible());
     expect(screen.queryByRole("heading", { name: /^Общие/ })).toBeNull();
   });
@@ -519,7 +643,9 @@ describe("board", () => {
     await screen.findByRole("article", { name: "AOS-5 Стори в тесте" });
     expect(screen.queryByRole("article", { name: "AOS-6 Камера дёргается" })).toBeNull();
     expect(screen.getByText(/ждёт исправления.*круг 2/)).toBeVisible();
+    await openBoardPanel("view");
     fireEvent.click(screen.getByRole("button", { name: "Баги отдельно" }));
+    closeBoardPanel();
     await screen.findByRole("article", { name: "AOS-6 Камера дёргается" });
     await waitFor(() => {
       const saved = calls.filter((call) => call.method === "PUT" && call.path.endsWith("/prefs"));
@@ -535,15 +661,53 @@ describe("board", () => {
     expect(headers()).toEqual(
       expect.arrayContaining(["Discovery", "Delivery", "Done", "Бэклог", "Производство", "Тест"]),
     );
+    await openBoardPanel("view");
     fireEvent.click(screen.getByRole("button", { name: "1" }));
     await waitFor(() => expect(headers()).toEqual(["Discovery", "Delivery", "Done"]));
     fireEvent.click(screen.getByRole("button", { name: "3" }));
     await waitFor(() => expect(headers()).toContain("Creation Done"));
+    closeBoardPanel();
     // Свернуть «Delivery» обратно в одну колонку.
     fireEvent.click(screen.getByRole("button", { name: "Свернуть зону «Delivery»" }));
     await waitFor(() => expect(headers()).not.toContain("Производство"));
     const saved = calls.filter((call) => call.method === "PUT" && call.path === "/api/v1/boards/b-frogs/prefs");
     expect(JSON.parse(String(saved.at(-1)?.init?.body))).toMatchObject({ detail: 3, collapsed: ["Delivery"] });
+  });
+
+  test("centre drop swaps two cards without a status move, keyboard buttons allow single steps", async () => {
+    const view = boardView([card("AOS-5", "Первый"), card("AOS-6", "Второй"), card("AOS-7", "Третий")]);
+    view.board.sort = "manual";
+    const calls = api(view, { "POST /api/v1/boards/b-frogs/order": () => ({ status: 204 }) });
+    renderApp("/boards/b-frogs");
+    const source = await screen.findByRole("article", { name: "AOS-5 Первый" });
+    const target = screen.getByRole("article", { name: "AOS-7 Третий" });
+    const dataTransfer = transfer();
+    fireEvent.dragStart(source, { dataTransfer });
+    fireEvent.dragOver(target, { dataTransfer });
+    expect(target).toHaveClass("board-card--drop-swap");
+    fireEvent.drop(target, { dataTransfer });
+    const requests = () => calls.filter((c) => c.path.endsWith("/order")).map((c) => JSON.parse(String(c.init?.body)));
+    await waitFor(() => expect(requests()[0]?.order).toEqual(["AOS-7", "AOS-6", "AOS-5"]));
+    expect(requests()[0]?.expected.map((x: BoardCard) => x.key)).toEqual(["AOS-5", "AOS-6", "AOS-7"]);
+    await waitFor(() => expect(screen.getAllByRole("article")[0]).toHaveAccessibleName("AOS-5 Первый"));
+    fireEvent.click(screen.getByRole("button", { name: "Переместить AOS-5" }));
+    expect(screen.getByRole("button", { name: "Выше" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Ниже" }));
+    await waitFor(() => expect(requests()[1]?.order).toEqual(["AOS-6", "AOS-5", "AOS-7"]));
+    expect(calls.some((c) => c.path.endsWith("/move"))).toBe(false);
+  });
+
+  test("a strict workflow shades unavailable columns and refuses drops without writing", async () => {
+    const calls = api(boardView([card("AOS-5", "Стори", { unavailableStatusIds: ["s-test"] })]));
+    renderApp("/boards/b-frogs");
+    const source = await screen.findByRole("article", { name: "AOS-5 Стори" });
+    const target = within(source.closest(".board-row") as HTMLElement).getByRole("group", { name: "Тест" });
+    const dataTransfer = transfer();
+    fireEvent.dragStart(source, { dataTransfer });
+    expect(target).toHaveClass("board-cell--cannot");
+    fireEvent.drop(target, { dataTransfer });
+    expect(await screen.findByRole("alert")).toHaveTextContent("недоступен");
+    expect(calls.some((c) => c.path.endsWith("/move") || c.path.endsWith("/order"))).toBe(false);
   });
 
   test("a story dropped into «Production» asks Creation or Implementation, then moves with the chosen status", async () => {
@@ -665,10 +829,13 @@ describe("board", () => {
     );
     renderApp("/boards/b-frogs");
     await screen.findByRole("article", { name: /^AOS-6 / });
+    await openBoardPanel("filters");
     await screen.findByRole("button", { name: "Баг" });
     fireEvent.click(within(screen.getByRole("group", { name: "Типы:" })).getByRole("button", { name: "Баг" }));
     await waitFor(() => expect(screen.queryByRole("article", { name: /^AOS-6 / })).toBeNull());
     expect(screen.getByRole("article", { name: /^AOS-5 / })).toBeInTheDocument();
+    closeBoardPanel();
+    await openBoardPanel("view");
     fireEvent.change(screen.getByLabelText("Плотность:"), { target: { value: "compact" } });
     await waitFor(() => expect(screen.getByRole("article", { name: /^AOS-5 / })).toHaveClass("board-card--compact"));
   });
@@ -717,13 +884,16 @@ describe("lanes, chips and the board link", () => {
     };
   };
   const laneTitles = () =>
-    screen.queryAllByRole("heading", { level: 2 }).map((heading) => heading.querySelector("button")?.textContent);
+    Array.from(document.querySelectorAll(".board-lane h2")).map(
+      (heading) => heading.querySelector("button")?.textContent,
+    );
 
   test("the GD lead sees lanes for every team and «No feature team», and switches «Frogs» off without leaving", async () => {
     const calls = api(lead(leadCards()));
     renderApp("/boards/b-frogs");
     await screen.findByRole("article", { name: /^AOS-436 / });
     expect(laneTitles()).toEqual(["Жабы", "Хрюшки", "Без фичекоманды"]);
+    await openBoardPanel("filters");
     const teams = screen.getByRole("group", { name: "Команды:" });
     expect(within(teams).getByRole("button", { name: "Без значения" })).toBeInTheDocument();
     fireEvent.click(within(teams).getByRole("button", { name: "Жабы" }));
@@ -742,6 +912,7 @@ describe("lanes, chips and the board link", () => {
     renderApp("/boards/b-frogs");
     await screen.findByRole("article", { name: /^AOS-470 / });
     expect(screen.queryByRole("article", { name: /^AOS-436 / })).toBeNull();
+    await openBoardPanel("filters");
     expect(
       within(screen.getByRole("group", { name: "Команды:" })).getByRole("button", { name: "Жабы" }),
     ).toHaveAttribute("aria-pressed", "false");
@@ -795,11 +966,50 @@ describe("lanes, chips and the board link", () => {
       ),
     );
     renderApp("/boards/b-frogs");
+    await openBoardPanel("filters");
     const chip = await screen.findByRole("button", { name: "Только люди колодца ГД" });
     expect(chip).toHaveAttribute("aria-pressed", "false");
     expect(screen.getAllByRole("article")).toHaveLength(3);
     fireEvent.click(chip);
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
+  });
+
+  const invalidRefine = () => ({
+    status: 400,
+    body: { ...problem(400, "tql_invalid").body, tql: { code: "expected_value", start: 10, end: 10 } },
+  });
+
+  test("a bad filter keeps the board and editable input, a correction uses just one request", async () => {
+    const calls = api(lead(leadCards()), {
+      "GET /api/v1/boards/b-frogs?q=priority%20%3D": invalidRefine,
+      "GET /api/v1/boards/b-frogs?q=priority%20%3D%20Urgent": () => ({
+        status: 200,
+        body: { ...lead([leadCards()[1] as BoardCard]), refine: "priority = Urgent" },
+      }),
+    });
+    renderApp("/boards/b-frogs");
+    const card = await screen.findByRole("article", { name: /^AOS-436 / });
+    await openBoardPanel("filters");
+    const field = screen.getByLabelText("Уточнить:");
+    fireEvent.change(field, { target: { value: "priority =" } });
+    fireEvent.click(screen.getByRole("button", { name: "Применить" }));
+    await screen.findByText("Нужно значение.");
+    expect(field).toHaveValue("priority =");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(card).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "priority = Urgent" } });
+    expect(screen.queryByText("Нужно значение.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Применить" }));
+    await waitFor(() => expect(card).not.toBeInTheDocument());
+    await screen.findByRole("article", { name: /^AOS-470 / });
+    expect(calls.filter((call) => call.path.includes("?q="))).toHaveLength(2);
+  });
+
+  test("a malformed shared link can be reset directly on the board", async () => {
+    api(lead(leadCards()), { "GET /api/v1/boards/b-frogs?q=priority%20%3D": invalidRefine });
+    renderApp("/boards/b-frogs?q=priority%20%3D");
+    fireEvent.click(await screen.findByRole("button", { name: "Сбросить уточнение" }));
+    await screen.findByRole("article", { name: /^AOS-436 / });
   });
 
   test("a link opens the same filter, chips and lanes for a colleague, without touching their own settings", async () => {
@@ -811,8 +1021,13 @@ describe("lanes, chips and the board link", () => {
     });
     renderApp("/boards/b-frogs?q=priority%20%3D%20Urgent&lanes=stream&off=type:type-bug&detail=1");
     await screen.findByRole("article", { name: /^AOS-470 / });
+    await openBoardPanel("view");
     expect(screen.getByLabelText("Дорожки:")).toHaveValue("stream");
+    closeBoardPanel();
+    await openBoardPanel("filters");
     expect(screen.getByLabelText("Уточнить:")).toHaveValue("priority = Urgent");
+    closeBoardPanel();
+    await openBoardPanel("view");
     expect(screen.getByRole("button", { name: "1" })).toHaveAttribute("aria-pressed", "true");
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
@@ -822,6 +1037,7 @@ describe("lanes, chips and the board link", () => {
     Object.assign(navigator, { clipboard: { writeText: async (text: string) => void (copied = text) } });
     api(lead(leadCards(), {}, { prefs: { ...DEFAULT_BOARD_PREFS, chipsOff: ["team:t-pigs"], lanes: "team" } }));
     renderApp("/boards/b-frogs");
+    await openBoardPanel("view");
     fireEvent.click(await screen.findByRole("button", { name: "Ссылка на доску" }));
     await screen.findByText(/Ссылка скопирована/);
     const link = new URL(copied);
@@ -834,7 +1050,10 @@ describe("lanes, chips and the board link", () => {
     const calls = api(lead(leadCards()));
     renderApp("/boards/b-frogs");
     await screen.findByRole("article", { name: /^AOS-436 / });
+    await openBoardPanel("filters");
     fireEvent.click(within(screen.getByRole("group", { name: "Команды:" })).getByRole("button", { name: "Жабы" }));
+    closeBoardPanel();
+    await openBoardPanel("view");
     fireEvent.change(screen.getByLabelText("Дорожки:"), { target: { value: "stream" } });
     await waitFor(() => expect(screen.getByLabelText("Дорожки:")).toHaveValue("stream"));
     const saved = calls.filter((call) => call.method === "PUT" && call.path.endsWith("/prefs")).at(-1);
@@ -853,6 +1072,7 @@ describe("lanes, chips and the board link", () => {
       },
     });
     renderApp("/boards/b-frogs");
+    fireEvent.click(await screen.findByRole("button", { name: "Фильтры" }));
     const field = await screen.findByLabelText("Уточнить:");
     fireEvent.change(field, { target: { value: "priority = Urgent" } });
     const button = screen.getByRole("button", { name: "Сохранить фильтр" });

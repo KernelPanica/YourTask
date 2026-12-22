@@ -1,10 +1,13 @@
-import { oidcStatusUrl } from "./auth/sdk-identity-freshness.js";
+import { oidcStatusUrl } from "@yourworkspace/service/identity-freshness";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readDelegationPublicKey } from "./auth/delegation.js";
+
+const DEFAULT_SESSION_HOURS = 14 * 24;
+const DEFAULT_IDLE_MINUTES = DEFAULT_SESSION_HOURS * 60;
 
 /**
  * Профили конфигурации (docs/adr/0002):
@@ -402,8 +405,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     yourspace: yourspaceFrom(env, profile),
     superadminEmails: list(env.YOURTASK_SUPERADMIN_EMAILS),
     seedTestData: bool(env.YOURTASK_SEED_TEST_DATA, profile !== "production"),
-    sessionTtlHours: Number(env.YOURTASK_SESSION_TTL_HOURS ?? "168"),
-    sessionIdleMinutes: Number(env.YOURTASK_SESSION_IDLE_MINUTES ?? "30"),
+    sessionTtlHours: Number(env.YOURTASK_SESSION_TTL_HOURS ?? DEFAULT_SESSION_HOURS),
+    sessionIdleMinutes: Number(env.YOURTASK_SESSION_IDLE_MINUTES ?? DEFAULT_IDLE_MINUTES),
     trustProxy: bool(env.YOURTASK_TRUST_PROXY, false),
     catalogPollSeconds: Number(env.YOURTASK_CATALOG_POLL_SECONDS ?? (profile === "test" ? "0" : "10")),
     catalogExportToken: env.YOURTASK_CATALOG_EXPORT_TOKEN ?? "",
@@ -442,8 +445,8 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     yourspace: { mode: "dev" },
     superadminEmails: [],
     seedTestData: true,
-    sessionTtlHours: 168,
-    sessionIdleMinutes: 30,
+    sessionTtlHours: DEFAULT_SESSION_HOURS,
+    sessionIdleMinutes: DEFAULT_IDLE_MINUTES,
     trustProxy: false,
     catalogPollSeconds: 0,
     catalogExportToken: "",

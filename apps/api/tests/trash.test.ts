@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { grantManagement, revokeManagement } from "./role-fixtures.js";
+import { maintenanceService } from "../src/maintenance.js";
+import { grantScenarioRights } from "./scenario-rights.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type {
   AppNotification,
@@ -305,6 +308,9 @@ describe("rights to delete and restore (R-5.2)", () => {
     const person = (login: string) => people.find((item) => item.catalog?.username === login) as Person;
     const anna = (await signIn(app, { login: "anna" })).user;
     const ben = (await signIn(app, { login: "ben" })).user;
+    await revokeManagement(admin, person("ben").id, "profile-team-pm");
+    await grantManagement(admin, person("ben").id, "profile-guild-lead");
+    if (pm) await grantManagement(admin, person(pm).id, "profile-team-pm");
     const toads = (
       await send<FeatureTeam>(admin, "POST", "/api/v1/feature-teams", {
         name: "Жабы",
@@ -356,6 +362,11 @@ describe("rights to delete and restore (R-5.2)", () => {
     expect(notMine.status).toBe(403);
     expect(notMine.body.detail).toContain("Only the person who deleted it");
 
+    await grantScenarioRights(admin, anna, "space-production", {
+      create: ["all"],
+      trash: ["own_queued"],
+      restore: ["own_deleted"],
+    });
     const own = await create("Мой черновик", "story", anna);
     expect((await trash(anna, { keys: [own.key] })).status).toBe(200);
     expect((await restore(anna, { keys: [own.key] })).status).toBe(200);
@@ -384,4 +395,40 @@ describe("rights to delete and restore (R-5.2)", () => {
     expect((await restore(anna, { keys: [first.key] })).status).toBe(200);
     expect((await restore(ben, { keys: [second.key] })).status).toBe(200);
   });
+});
+
+test("trash scheduler skips stalled purges and shutdown drains the active purge", async () => {
+  await app.close();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let release!: () => void;
+  try {
+    app = await createTestApp({ trashSweepMinutes: 1 / 60 });
+    await app.ready();
+    // Let the startup sweep complete before stalling a periodic sweep.
+    await vi.waitFor(async () => expect((await app.trash.settings()).lastPurgeAt).not.toBeNull());
+    await (await maintenanceService(app.db)).drain();
+    const purge = vi.spyOn(app.trash, "purgeExpired").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(undefined as never);
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(purge).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(purge).toHaveBeenCalledTimes(1);
+    let closed = false;
+    const closing = app.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closed).toBe(false);
+    release();
+    await closing;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(purge).toHaveBeenCalledTimes(1);
+    purge.mockRestore();
+  } finally {
+    vi.useRealTimers();
+  }
 });

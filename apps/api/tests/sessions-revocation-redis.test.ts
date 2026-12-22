@@ -84,7 +84,7 @@ test.skipIf(!url)(
       expect((await me(first)).statusCode).toBe(401);
       expect((await me(third)).statusCode).toBe(401);
       expect((await me(outsider)).statusCode).toBe(200);
-      expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+      expect(await app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
     } finally {
       await app.close();
       const keys = await redis.keys(`${base}*`);

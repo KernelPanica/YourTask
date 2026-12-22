@@ -1,17 +1,33 @@
 import { ArrowLeft } from "@phosphor-icons/react";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router-dom";
-import type { Me } from "@yourtask/contracts";
+import { Link, useNavigate } from "react-router-dom";
+import type { Me, Person, Space } from "@yourtask/contracts";
 import { ApiError } from "../../api/client";
 import { useMe } from "../../api/hooks";
 import { Button, Input, Toast } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 
 export function canAdministerTask(me: Me | null | undefined) {
-  return me?.user.role === "superadmin" && me.session.mfa && !me.lens;
+  return (me?.user.role === "superadmin" && me.session.mfa) || me?.canAdminister === true;
+}
+
+export function canAdministerSpace(me: Me | null | undefined, space: Pick<Space, "accessPolicy"> | undefined) {
+  return (
+    (me?.user.role === "superadmin" && me.session.mfa) ||
+    (canAdministerTask(me) && !!space && (space.accessPolicy ?? "open") === "open")
+  );
+}
+
+export function useCanAdministerSpace(space: Pick<Space, "accessPolicy"> | undefined) {
+  return canAdministerSpace(useMe().data, space);
 }
 
 export function useIsSuperadmin() {
+  const me = useMe().data;
+  return me?.user.role === "superadmin" && me.session.mfa;
+}
+
+export function useCanAdministerTask() {
   return canAdministerTask(useMe().data);
 }
 
@@ -27,10 +43,27 @@ export function useErrorText() {
 
 export function PageHeader({ title, description, back }: { title: string; description?: string; back?: string }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   return (
     <>
       {back ? (
-        <Link className="back-link" to={back}>
+        <Link
+          className="back-link"
+          to={back}
+          onClick={(event) => {
+            if (
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey ||
+              !(window.history.state?.idx > 0)
+            )
+              return;
+            event.preventDefault();
+            void navigate(-1);
+          }}
+        >
           <ArrowLeft aria-hidden="true" size={16} />
           {t("common.back")}
         </Link>
@@ -47,7 +80,7 @@ export function PageHeader({ title, description, back }: { title: string; descri
 
 export function ReadOnlyNote() {
   const { t } = useI18n();
-  return useIsSuperadmin() ? null : <p className="ui-field__hint">{t("common.readOnly")}</p>;
+  return useCanAdministerTask() ? null : <p className="ui-field__hint">{t("common.readOnly")}</p>;
 }
 
 /** Компактная форма «название + Создать» над списком справочника. */
@@ -65,7 +98,7 @@ export function QuickCreate({
   extra?: ReactNode;
 }) {
   const [name, setName] = useState("");
-  if (!useIsSuperadmin()) return null;
+  if (!useCanAdministerTask()) return null;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (name.trim()) onCreate(name.trim(), () => setName(""));
@@ -95,4 +128,10 @@ export function Notice({
   if (message)
     return <Toast dismissLabel={t("common.dismiss")} onDismiss={onDismiss} title={message} variant="success" />;
   return null;
+}
+
+export function personTeams(person: Person, pmLabel: string) {
+  const names = new Map(person.teams.map((team) => [team.id, team.name]));
+  for (const team of person.managedTeams ?? []) names.set(team.id, team.name + " (" + pmLabel + ")");
+  return [...names.values()].join(", ");
 }

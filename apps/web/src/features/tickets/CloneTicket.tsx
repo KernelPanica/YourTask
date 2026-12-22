@@ -8,7 +8,7 @@ import { Button } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 
-export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space | undefined }) {
+export function CloneTicket({ ticket }: { ticket: Ticket; space?: Space | undefined }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const client = useQueryClient();
@@ -21,7 +21,7 @@ export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space |
     mutationFn: (recover: boolean) =>
       retry.send<Ticket>(
         `/api/v1/tickets/${encodeURIComponent(ticket.key)}/clone`,
-        { version: ticket.version, children, links },
+        { version: ticket.version, children: children && Boolean(ticket.permissions.bulk), links },
         recover,
       ),
     onSuccess: async (copy) => {
@@ -59,7 +59,7 @@ export function CloneTicket({ ticket, space }: { ticket: Ticket; space?: Space |
             if (event.key === "Escape") setOpen(false);
           }}
         >
-          {space?.rights.includes("bulk") ? (
+          {ticket.permissions.bulk ? (
             <label className="bulk-bar__all">
               <input
                 type="checkbox"

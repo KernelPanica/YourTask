@@ -14,8 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -28,6 +28,8 @@ jobs:
         run: npm run typecheck
       - name: Unit and API tests
         run: npm test
+      - name: Standalone installation kit contract
+        run: sh scripts/tests/build-install-kit-test.sh
       - name: Build
         run: npm run build
       - name: Migrations apply to a clean database twice
@@ -40,8 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -50,7 +52,14 @@ jobs:
       - run: npm run test:e2e
         env:
           CI: "true"
-      - uses: actions/upload-artifact@v4
+      - name: First visit and manual tour replay on a fresh fixture
+        run: npm run test:e2e -- --grep "first tracker visit is shared" --output test-results/first-visit
+        env:
+          CI: "true"
+          YOURTASK_E2E_ONBOARDING: "1"
+          YOURTASK_E2E_DATA_DIR: ${{ runner.temp }}/first-visit
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/first-visit
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: playwright-report
@@ -63,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Image builds and starts healthy
         run: |
           docker compose up --build -d

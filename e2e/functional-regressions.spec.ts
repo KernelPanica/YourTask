@@ -12,7 +12,8 @@ async function login(p: Page, user = "admin") {
     await p.getByLabel("Код / Code").fill("123456");
     await button(p, "Подтвердить / Verify").click();
   }
-  await expect(p.locator(".app-shell")).toBeVisible();
+  if (user === "vera") await expect(p.getByRole("heading", { name: /Нет доступных пространств/ })).toBeVisible();
+  else await expect(p.locator(".app-shell")).toBeVisible();
 }
 async function post(p: Page, path: string, data: object) {
   const { csrfToken } = await (await p.request.get("/api/v1/me")).json();
@@ -45,7 +46,7 @@ test("a space admin delegates and revokes an ordinary profile without becoming g
       expect((await response).status()).toBe(201);
     };
     await page.goto("/access");
-    await page.getByText("Выдачи", { exact: true }).click();
+    await page.getByRole("tab", { name: "Дополнительные назначения" }).click();
     await button(page, "Выдать права").click();
     await page.getByLabel("Область действия", { exact: true }).selectOption(space.id);
     await grant(page, anna.id, "profile-space-admin");
@@ -76,24 +77,30 @@ test("a space admin delegates and revokes an ordinary profile without becoming g
     await local.close();
   }
 });
-test("role and person preview suppress write actions", async ({ page }) => {
+test("a real unassigned user has an empty workspace while an administrator keeps their own access", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
   await login(page);
-  await page.goto("/access/profiles/profile-member");
-  await button(page, "Смотреть как эта роль").click();
-  await expect(button(page, "Сохранить")).toBeDisabled();
-  await expect(button(page, "Копировать")).toBeDisabled();
-  await button(page, "Выключить").first().click();
-  await expect(button(page, "Сохранить")).toBeEnabled();
-  const people = (await (await page.request.get("/api/v1/people")).json()).items;
-  const anna = people.find((u: { catalog?: { username: string } }) => u.catalog?.username === "anna");
-  await page.goto("/people/" + anna.id);
-  await button(page, "Смотреть глазами").click();
-  await expect(page.getByText(/Смотрите глазами:/)).toBeVisible();
-  await page.goto("/boards");
-  await expect(page.getByRole("heading", { name: "Личные доски" })).toBeVisible();
-  await expect(page.locator("main form")).toHaveCount(0);
-  await button(page, "Выключить").first().click();
-  await expect(page.locator("main form")).toHaveCount(2);
+  const member = await browser.newPage({ baseURL, locale: "ru-RU" });
+  try {
+    await login(member, "vera");
+    await expect(member.getByRole("heading", { name: /Нет доступных пространств/ })).toBeVisible();
+    await expect(member.getByRole("link", { name: "Права", exact: true })).toHaveCount(0);
+    await expect(button(member, "Создать пространство")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Права", exact: true })).toBeVisible();
+    await page.goto("/access/profiles/profile-member");
+    await expect(page.getByRole("heading", { name: "Участник", exact: true })).toBeVisible();
+    await expect(button(page, "Смотреть как эта роль")).toHaveCount(0);
+    await expect(button(page, "Сохранить")).toBeDisabled();
+    await expect(button(page, "Копировать")).toBeDisabled();
+    await page.goto("/access");
+    await expect(page.getByRole("tab", { name: "Роли и иерархия" })).toBeVisible();
+    await expect(member.getByRole("heading", { name: /Нет доступных пространств/ })).toBeVisible();
+  } finally {
+    await member.close();
+  }
 });
 
 async function openBoard(page: Page) {

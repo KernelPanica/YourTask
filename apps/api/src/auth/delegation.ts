@@ -1,3 +1,4 @@
+import { activityReport } from "@yourworkspace/client/activity-report";
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 
 export const YOURDASH_PEOPLE_ASSERTION = {
@@ -46,6 +47,15 @@ export function yourDashViewerSubject(authorization: unknown, key: KeyObject): s
 
 export function yourDashWorkViewerSubject(authorization: unknown, key: KeyObject): string | null {
   return delegationViewerSubject(authorization, key, YOURDASH_WORK_ASSERTION);
+}
+
+/** Reports require the roster and work scope together, issued for one viewer. */
+export function yourDashReportViewerSubject(authorization: unknown, key: KeyObject): string | null {
+  return delegationViewerSubject(authorization, key, {
+    issuer: "yourdash",
+    audience: activityReport.audience,
+    scope: activityReport.scope,
+  });
 }
 
 /** The signed target must match the requested profile, independently of the real viewer. */

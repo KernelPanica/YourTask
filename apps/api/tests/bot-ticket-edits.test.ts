@@ -1,3 +1,5 @@
+import { makeReader } from "./scenario-rights.js";
+import { revokeManagement } from "./role-fixtures.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Ticket } from "@yourtask/contracts";
@@ -46,11 +48,24 @@ beforeEach(async () => {
   ben = (await signIn(app, { login: "ben" })).user;
   annaId = (await anna.request("GET", "/api/v1/me")).json().user.id as string;
   annaSubject = (
-    app.db.prepare("SELECT yourspace_subject FROM users WHERE id = ?").get(annaId) as { yourspace_subject: string }
+    (await app.db.prepare("SELECT yourspace_subject FROM users WHERE id = ?").get(annaId)) as {
+      yourspace_subject: string;
+    }
   ).yourspace_subject;
   const team = await mutate(admin, "POST", "/api/v1/feature-teams", { name: "Team Anna", memberIds: [annaId] });
   expect(team.statusCode).toBe(201);
   annaTeamId = (team.json() as { id: string }).id;
+  const profile = await mutate(admin, "POST", "/api/v1/access/profiles", {
+    name: "Bot ticket editing",
+    rights: { view: ["all"], edit: ["all"] },
+  });
+  expect(profile.statusCode).toBe(201);
+  const grant = await mutate(admin, "POST", "/api/v1/access/grants", {
+    subject: { kind: "person", id: annaId },
+    place: { spaceId: "space-production", branchKey: null, fieldKey: "team", fieldValue: annaTeamId },
+    profileId: profile.json().id,
+  });
+  expect(grant.statusCode).toBe(201);
 });
 afterEach(async () => app?.close());
 
@@ -148,6 +163,9 @@ test("the bot resolves an editable ticket version without receiving the card's p
 });
 
 test("a viewer without edit rights cannot prepare a plan or resolve an editable version", async () => {
+  const benId = (await ben.request("GET", "/api/v1/me")).json().user.id;
+  await revokeManagement(admin, benId, "profile-team-pm");
+  await makeReader(app, benId);
   const ticket = await makeTicket();
   const viewer = await ben.request("GET", `/api/v1/tickets/${ticket.key}`);
   expect(viewer.statusCode).toBe(200);
@@ -270,7 +288,9 @@ test("credentials require CSRF and active linked identity, and rotation or revoc
   expect((await app.inject({ method: "POST", url: credentials })).statusCode).toBe(401);
   expect((await anna.request("POST", credentials)).statusCode).toBe(403);
   const token = await issue(anna);
-  const stored = app.db.prepare("SELECT token_hash FROM bot_ticket_credentials WHERE user_id = ?").get(annaId) as {
+  const stored = (await app.db
+    .prepare("SELECT token_hash FROM bot_ticket_credentials WHERE user_id = ?")
+    .get(annaId)) as {
     token_hash: string;
   };
   expect(stored.token_hash).not.toContain(token);
@@ -284,7 +304,7 @@ test("credentials require CSRF and active linked identity, and rotation or revoc
   expect((await mutate(anna, "DELETE", credentials)).statusCode).toBe(204);
   expect((await bearer("GET", `${plans}/${next.plan.id}`, rotated)).statusCode).toBe(401);
   expect((await apply(next, "revoked-key")).statusCode).toBe(401);
-  app.db.prepare("UPDATE users SET yourspace_subject = NULL WHERE id = ?").run(annaId);
+  await app.db.prepare("UPDATE users SET yourspace_subject = NULL WHERE id = ?").run(annaId);
   expect((await mutate(anna, "POST", credentials)).statusCode).toBe(403);
 });
 
@@ -319,10 +339,12 @@ test("expired credentials and plans reject every step", async () => {
   const ticket = await makeTicket();
   const token = await issue(anna);
   const proposal = await preview(token, ticket);
-  app.db.prepare("UPDATE bot_ticket_plans SET expires_at = ? WHERE id = ?").run(Date.now() - 1, proposal.plan.id);
+  await app.db.prepare("UPDATE bot_ticket_plans SET expires_at = ? WHERE id = ?").run(Date.now() - 1, proposal.plan.id);
   expect((await confirm(anna, proposal.plan)).statusCode).toBe(409);
   expect([401, 409]).toContain((await apply(proposal, "expired-plan")).statusCode);
-  app.db.prepare("UPDATE bot_ticket_credentials SET expires_at = ? WHERE user_id = ?").run(Date.now() - 1, annaId);
+  await app.db
+    .prepare("UPDATE bot_ticket_credentials SET expires_at = ? WHERE user_id = ?")
+    .run(Date.now() - 1, annaId);
   expect((await bearer("GET", `${plans}/${proposal.plan.id}`, token)).statusCode).toBe(401);
 });
 

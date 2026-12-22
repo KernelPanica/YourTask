@@ -1,3 +1,5 @@
+import { findSeries, mapSeries } from "../src/db/series.js";
+import { ticketService } from "../src/tickets/service.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Space, Ticket, TicketType, StatusScheme } from "@yourtask/contracts";
@@ -11,12 +13,12 @@ afterEach(async () => app?.close());
 beforeEach(async () => {
   app = await createTestApp();
   admin = (await signIn(app, { login: "admin" })).user;
-  space = (await (await admin.request("GET", "/api/v1/spaces")).json<{ items: Space[] }>()).items.find(
-    (item) => item.slug === "test",
-  )!;
-  type = (await (await admin.request("GET", "/api/v1/ticket-types")).json<{ items: TicketType[] }>()).items.find(
-    (item) => item.key === "task",
-  )!;
+  space = (await admin.request("GET", "/api/v1/spaces"))
+    .json<{ items: Space[] }>()
+    .items.find((item) => item.slug === "test")!;
+  type = (await admin.request("GET", "/api/v1/ticket-types"))
+    .json<{ items: TicketType[] }>()
+    .items.find((item) => item.key === "task")!;
 });
 async function send(method: string, url: string, body: unknown) {
   return admin.request(method, url, body, await csrf(admin));
@@ -34,16 +36,18 @@ async function rule(extra = {}) {
   expect(response.statusCode, response.body).toBe(201);
   return response.json<{ id: string; authorId: string }>();
 }
-function updateSpaceAdminRights(update: (rights: Record<string, string[]>) => void) {
-  const profile = app.db.prepare("SELECT rights FROM access_profiles WHERE id='profile-space-admin'").get() as {
+async function updateSpaceAdminRights(update: (rights: Record<string, string[]>) => void) {
+  const profile = (await app.db.prepare("SELECT rights FROM access_profiles WHERE id='profile-space-admin'").get()) as {
     rights: string;
   };
   const rights = JSON.parse(profile.rights) as Record<string, string[]>;
   update(rights);
-  app.db.prepare("UPDATE access_profiles SET rights=? WHERE id='profile-space-admin'").run(JSON.stringify(rights));
+  await app.db
+    .prepare("UPDATE access_profiles SET rights=? WHERE id='profile-space-admin'")
+    .run(JSON.stringify(rights));
 }
-function revokeAutomation() {
-  updateSpaceAdminRights((rights) => {
+async function revokeAutomation() {
+  await updateSpaceAdminRights((rights) => {
     delete rights.automation;
   });
 }
@@ -59,7 +63,9 @@ async function ticket() {
 test("created rule adds one comment, retains author/source and deduplicates replay", async () => {
   const item = await rule();
   const created = await ticket();
-  runAutomations(app.db, "YT", created.id, "ticket_created", `${created.id}:created`);
+  await runAutomations(app.db, "YT", created.id, "ticket_created", `${created.id}:created`, (source) =>
+    ticketService(app.db, "YT", source),
+  );
   const comments = (await admin.request("GET", `/api/v1/tickets/${created.key}/comments`)).json<{
     items: { body: string; author: { id: string } }[];
   }>();
@@ -100,21 +106,21 @@ test("disabled and unmatched rules do nothing; current author permissions are re
   const disabled = await rule({ enabled: false });
   const unmatched = await rule({ conditions: { tag: "missing-tag" } });
   const item = await rule({ additionalActions: [{ kind: "priority", priority: "high" }] });
-  app.db.prepare("UPDATE users SET role='member' WHERE id=?").run(item.authorId);
-  revokeAutomation();
+  await app.db.prepare("UPDATE users SET role='member' WHERE id=?").run(item.authorId);
+  await revokeAutomation();
   const created = await ticket();
-  expect(app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(0);
-  expect(app.db.prepare("SELECT result, detail FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
+  expect(await app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(0);
+  expect(await app.db.prepare("SELECT result, detail FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
     result: "failed",
     detail: "forbidden",
   });
   expect(
-    app.db.prepare("SELECT id FROM automation_runs WHERE rule_id IN (?, ?)").all(disabled.id, unmatched.id),
+    await app.db.prepare("SELECT id FROM automation_runs WHERE rule_id IN (?, ?)").all(disabled.id, unmatched.id),
   ).toHaveLength(0);
 });
 test("rule management requires automation permission, validates actions and keeps space isolation", async () => {
   const item = await rule();
-  revokeAutomation();
+  await revokeAutomation();
   const member = (await signIn(app, { login: "anna" })).user;
   expect((await member.request("GET", base())).statusCode).toBe(403);
   expect(
@@ -153,7 +159,7 @@ test("configure-only users are denied while automation-only users can manage rul
     conditions: {},
     action: { kind: "comment", body: "Allowed by automation permission" },
   };
-  updateSpaceAdminRights((rights) => {
+  await updateSpaceAdminRights((rights) => {
     rights.configure = ["all"];
     delete rights.automation;
   });
@@ -162,7 +168,7 @@ test("configure-only users are denied while automation-only users can manage rul
   expect((await member.request("PUT", `${base()}/${item.id}`, input, await csrf(member))).statusCode).toBe(403);
   expect((await member.request("GET", `${base()}/${item.id}/runs`)).statusCode).toBe(403);
 
-  updateSpaceAdminRights((rights) => {
+  await updateSpaceAdminRights((rights) => {
     delete rights.configure;
     rights.automation = ["all"];
   });
@@ -174,35 +180,42 @@ test("configure-only users are denied while automation-only users can manage rul
 
 test("deactivated action target fails safely without blocking ticket creation", async () => {
   const people = (await admin.request("GET", "/api/v1/people")).json<{ items: { id: string }[] }>();
-  const target = people.items.find(
-    (person) =>
-      person.id !== (app.db.prepare("SELECT id FROM users WHERE role='superadmin'").get() as { id: string }).id,
-  )!;
+  const target = (await findSeries(
+    people.items,
+    async (person) =>
+      person.id !== ((await app.db.prepare("SELECT id FROM users WHERE role='superadmin'").get()) as { id: string }).id,
+  ))!;
   const item = await rule({ action: { kind: "assign", assigneeId: target.id } });
-  app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), target.id);
+  await app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), target.id);
   const created = await ticket();
   expect(created.people.assignees).toHaveLength(0);
-  const run = app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id);
+  const run = await app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id);
   expect(run).toEqual({ result: "failed" });
 });
 
-test("profile lens cannot persist a rule that would later run with the account's broader rights", async () => {
-  const switched = await send("PUT", "/api/v1/me/lens", { kind: "profile", id: "profile-space-admin" });
-  expect(switched.statusCode).toBe(204);
-  const response = await send("POST", base(), {
-    name: "Lens rule",
-    enabled: true,
-    event: "ticket_created",
-    conditions: {},
-    action: { kind: "comment", body: "x" },
-  });
+test("a member cannot create an automation rule", async () => {
+  const member = (await signIn(app, { login: "anna" })).user;
+  const response = await member.request(
+    "POST",
+    "/api/v1/spaces/space-production/automations",
+    {
+      name: "Denied rule",
+      enabled: true,
+      event: "ticket_created",
+      conditions: {},
+      action: { kind: "comment", body: "x" },
+    },
+    await csrf(member),
+  );
   expect(response.statusCode).toBe(403);
-  expect(app.db.prepare("SELECT id FROM automation_rules").all()).toHaveLength(0);
+  expect(await app.db.prepare("SELECT id FROM automation_rules").all()).toHaveLength(0);
 });
 
 test("legacy JSON and response retain the original single-action shape", async () => {
   const item = await rule();
-  const stored = app.db.prepare("SELECT action FROM automation_rules WHERE id=?").get(item.id) as { action: string };
+  const stored = (await app.db.prepare("SELECT action FROM automation_rules WHERE id=?").get(item.id)) as {
+    action: string;
+  };
   expect(JSON.parse(stored.action)).toEqual({ kind: "comment", body: "Created automatically" });
   const response = (await admin.request("GET", base())).json().items[0];
   expect(response).not.toHaveProperty("additionalActions");
@@ -227,9 +240,11 @@ test("ordered actions update priority, tags, assignees and watchers and deduplic
   expect(created.tags).toEqual(["automated"]);
   expect(created.people.assignees).toEqual([]);
   expect(created.people.watchers.map((person) => person.id)).toContain(target);
-  runAutomations(app.db, "YT", created.id, "ticket_created", `${created.id}:created`);
-  expect(app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(1);
-  expect(app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
+  await runAutomations(app.db, "YT", created.id, "ticket_created", `${created.id}:created`, (source) =>
+    ticketService(app.db, "YT", source),
+  );
+  expect(await app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(1);
+  expect(await app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
     result: "applied",
   });
 });
@@ -242,7 +257,9 @@ test("condition modes combine selected fields and unassigned with empty groups m
   const empty = await rule({ name: "empty", conditions: { match: "any" } });
   const created = await ticket();
   const ids = (
-    app.db.prepare("SELECT rule_id FROM automation_runs WHERE ticket_id=?").all(created.id) as { rule_id: string }[]
+    (await app.db.prepare("SELECT rule_id FROM automation_runs WHERE ticket_id=?").all(created.id)) as {
+      rule_id: string;
+    }[]
   ).map((row) => row.rule_id);
   expect(ids.sort()).toEqual([any.id, none.id, empty.id].sort());
   expect(ids).not.toContain(all.id);
@@ -274,7 +291,7 @@ test("failure in a later action rolls back comments, ticket edits, history and a
   const channel = new TestChannel();
   notifier(app.db).register(channel);
   const people = (await admin.request("GET", "/api/v1/people")).json<{ items: { id: string }[] }>();
-  const actor = (app.db.prepare("SELECT id FROM users WHERE role='superadmin'").get() as { id: string }).id;
+  const actor = ((await app.db.prepare("SELECT id FROM users WHERE role='superadmin'").get()) as { id: string }).id;
   const target = people.items.find((person) => person.id !== actor)!.id;
   const unavailable = people.items.find((person) => person.id !== actor && person.id !== target)!.id;
   const created = await ticket();
@@ -286,30 +303,39 @@ test("failure in a later action rolls back comments, ticket edits, history and a
       { kind: "watch", userId: unavailable },
     ],
   });
-  app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), unavailable);
+  await app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), unavailable);
   const tables = ["notifications", "event_queue", "ticket_history"];
-  const counts = tables.map((table) => app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get());
+  const counts = await mapSeries(
+    tables,
+    async (table) => await app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get(),
+  );
   const deliveries = channel.received.length;
-  runAutomations(app.db, "YT", created.id, "ticket_created", "rollback-direct");
+  await runAutomations(app.db, "YT", created.id, "ticket_created", "rollback-direct", (source) =>
+    ticketService(app.db, "YT", source),
+  );
   const current = (await admin.request("GET", `/api/v1/tickets/${created.key}`)).json<Ticket>();
   expect(current.priority).toBe(created.priority);
   expect(current.version).toBe(created.version);
   expect(current.people.assignees).toEqual(created.people.assignees);
-  expect(app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(0);
-  expect(tables.map((table) => app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get())).toEqual(counts);
+  expect(await app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=?").all(created.id)).toHaveLength(0);
+  expect(
+    await mapSeries(tables, async (table) => await app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()),
+  ).toEqual(counts);
   expect(channel.received).toHaveLength(deliveries);
-  expect(app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
+  expect(await app.db.prepare("SELECT result FROM automation_runs WHERE rule_id=?").get(item.id)).toEqual({
     result: "failed",
   });
   // Exercise the HTTP request notification buffer too: successful creation must not flush failed action events.
   const before = channel.received.length;
   await ticket();
   expect(channel.received).toHaveLength(before);
-  app.db.prepare("UPDATE users SET deactivated_at=NULL WHERE id=?").run(unavailable);
-  runAutomations(app.db, "YT", created.id, "ticket_created", "successful-control");
+  await app.db.prepare("UPDATE users SET deactivated_at=NULL WHERE id=?").run(unavailable);
+  await runAutomations(app.db, "YT", created.id, "ticket_created", "successful-control", (source) =>
+    ticketService(app.db, "YT", source),
+  );
   expect(channel.received.length).toBeGreaterThan(before);
   expect(
-    app.db
+    await app.db
       .prepare("SELECT result FROM automation_runs WHERE rule_id=? AND event_id=?")
       .get(item.id, "successful-control"),
   ).toEqual({ result: "applied" });

@@ -18,14 +18,12 @@ export const onboardingRoutes: FastifyPluginAsync<{ db: Database }> = async (app
       },
     },
     async (request) => {
-      const { realUser, session } = requireAuth(request);
-      // Viewing another person's workspace must not consume anyone's introduction.
-      if (session.lensKind) return { show: false };
-      const claimed = db
+      const { user } = requireAuth(request);
+      const claimed = await db
         .prepare(
           "INSERT INTO user_onboarding (user_id, visited_at) VALUES (?, ?) ON CONFLICT (user_id) DO NOTHING RETURNING user_id",
         )
-        .get(realUser.id, Date.now());
+        .get(user.id, Date.now());
       return { show: Boolean(claimed) };
     },
   );
@@ -45,13 +43,11 @@ export const onboardingRoutes: FastifyPluginAsync<{ db: Database }> = async (app
       },
     },
     async (request, reply) => {
-      const { realUser } = requireAuth(request);
+      const { user } = requireAuth(request);
       const { outcome } = request.body as { outcome: "completed" | "skipped" };
-      db.prepare("UPDATE user_onboarding SET outcome = ?, finished_at = ? WHERE user_id = ?").run(
-        outcome,
-        Date.now(),
-        realUser.id,
-      );
+      await db
+        .prepare("UPDATE user_onboarding SET outcome = ?, finished_at = ? WHERE user_id = ?")
+        .run(outcome, Date.now(), user.id);
       return reply.code(204).send();
     },
   );

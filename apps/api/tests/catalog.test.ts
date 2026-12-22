@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { CatalogReport, FeatureTeam, Guild, HistoryEntry, Person, Ticket } from "@yourtask/contracts";
 import type { DevCatalog } from "../src/catalog/dev-catalog.js";
@@ -37,7 +37,11 @@ const findPerson = async (user: Client, q: string, all = false) =>
 describe("people come from the YourSpace catalog", () => {
   test("a new catalog member is at once available for assignment in YourTask", async () => {
     const { catalog, admin } = await setup();
-    const account = catalog.create({ login: "zhenya", fullName: "Женя Новенькая", email: "zhenya@yourspace.test" });
+    const account = await catalog.create({
+      login: "zhenya",
+      fullName: "Женя Новенькая",
+      email: "zhenya@yourspace.test",
+    });
     await app.catalogSync.sync();
 
     const person = await findPerson(admin, "Женя");
@@ -55,7 +59,7 @@ describe("people come from the YourSpace catalog", () => {
     expect(assigned.body.teams.map((team) => team.name)).toEqual(["Совы"]);
 
     // И может войти сразу, без ожидания опроса: перед входом профиль перечитывается.
-    const fresh = catalog.create({ login: "lena", fullName: "Лена Сразу", email: "lena@yourspace.test" });
+    const fresh = await catalog.create({ login: "lena", fullName: "Лена Сразу", email: "lena@yourspace.test" });
     const { user } = await signIn(app, { login: "lena" });
     expect((await me(user)).json().user).toMatchObject({ name: "Лена Сразу", role: "member" });
     expect((await findPerson(admin, "Лена"))?.catalog?.username).toBe(fresh.login);
@@ -65,7 +69,7 @@ describe("people come from the YourSpace catalog", () => {
     const { catalog, admin } = await setup();
     const anna = await findPerson(admin, "anna");
     expect(anna?.catalog?.telegram).toBe("@anna_test");
-    catalog.update("ys-test-anna", { telegram: "@anna_new" });
+    await catalog.update("ys-test-anna", { telegram: "@anna_new" });
     await app.catalogSync.sync();
     expect((await get<Person>(admin, `/api/v1/people/${anna?.id}`)).catalog?.telegram).toBe("@anna_new");
   });
@@ -76,7 +80,7 @@ describe("people come from the YourSpace catalog", () => {
     expect((await me(anna)).statusCode).toBe(200);
     const annaId = (await findPerson(admin, "anna"))?.id;
 
-    catalog.setActive("ys-test-anna", false);
+    await catalog.setActive("ys-test-anna", false);
     await app.catalogSync.sync();
 
     expect((await me(anna)).statusCode).toBe(401);
@@ -97,7 +101,7 @@ describe("people come from the YourSpace catalog", () => {
       deactivated: true,
     });
 
-    catalog.setActive("ys-test-anna", true);
+    await catalog.setActive("ys-test-anna", true);
     await app.catalogSync.sync();
     expect((await findPerson(admin, "anna"))?.deactivated).toBe(false);
   });
@@ -148,7 +152,7 @@ describe("people come from the YourSpace catalog", () => {
           encodeURIComponent('team = "Audit ownership" and assignee is empty and statusCategory != done'),
       );
     expect((await queue()).items).toHaveLength(0);
-    catalog.setActive("ys-test-anna", false);
+    await catalog.setActive("ys-test-anna", false);
     await app.catalogSync.sync();
     expect((await queue()).items.map((item) => item.key)).toEqual([sole.key]);
     expect((await get<Ticket>(admin, `/api/v1/tickets/${shared.key}`)).people.assignees.map(({ id }) => id)).toEqual([
@@ -165,7 +169,7 @@ describe("people come from the YourSpace catalog", () => {
     // Replayed catalog events cannot add duplicate journal entries or reassign a reactivated user.
     await app.catalogSync.refresh("ys-test-anna");
     expect(await removals()).toHaveLength(1);
-    catalog.setActive("ys-test-anna", true);
+    await catalog.setActive("ys-test-anna", true);
     await app.catalogSync.sync();
     expect((await queue()).items.map((item) => item.key)).toEqual([sole.key]);
   });
@@ -181,7 +185,7 @@ describe("people come from the YourSpace catalog", () => {
     ) as Record<string, string>;
     response = await user.form("/dev/yourspace/authorize", { ...fields, login: "anna", password: "yourspace" });
     // …и её деактивировали до того, как браузер вернулся в YourTask.
-    catalog.setActive("ys-test-anna", false);
+    await catalog.setActive("ys-test-anna", false);
     response = await user.request("GET", location(response));
     expect(location(response)).toBe("/login?error=account_deactivated");
   });
@@ -199,7 +203,7 @@ describe("people come from the YourSpace catalog", () => {
     });
     const pm = (await signIn(app, { login: "ben" })).user; // ПМ команды «Лисы»
     // Existing installs can already contain the previous mask in cached profiles.
-    app.db
+    await app.db
       .prepare("UPDATE catalog_profiles SET masks = ? WHERE user_id = ?")
       .run(JSON.stringify({ ...anna!.catalog!.masked, phone: "+… 22" }), anna!.id);
     const asPm = await get<Person>(pm, `/api/v1/people/${anna?.id}`);
@@ -235,18 +239,18 @@ describe("people come from the YourSpace catalog", () => {
       comments: "…",
       unavailabilityRisk: "…",
     });
-    const bulkDisclosures = app.db
+    const bulkDisclosures = (await app.db
       .prepare("SELECT detail FROM security_events WHERE action = 'profile.disclose_many'")
-      .all() as { detail: string }[];
+      .all()) as { detail: string }[];
     expect(
       bulkDisclosures.some((event) =>
         JSON.parse(event.detail).people.some((entry: { targetId: string }) => entry.targetId === person!.id),
       ),
     ).toBe(true);
     await admin.request("GET", `/api/v1/people/${person!.id}`);
-    const disclosures = app.db
+    const disclosures = (await app.db
       .prepare("SELECT actor_id, detail FROM security_events WHERE action = 'profile.disclose'")
-      .all() as { actor_id: string; detail: string }[];
+      .all()) as { actor_id: string; detail: string }[];
     expect(disclosures).toContainEqual(expect.objectContaining({ detail: expect.stringContaining(person!.id) }));
     for (const event of disclosures) {
       expect(JSON.parse(event.detail).fields).toEqual(expect.arrayContaining(["phone", "birthDate"]));
@@ -360,8 +364,8 @@ describe("guilds, teams, lead and PM go to YourSpace for the profile", () => {
     ).toBe(401);
 
     // Тестовая структура в выгрузку не попадает: заводим настоящую.
-    const lead = catalog.create({ login: "real-lead", fullName: "Лид Настоящий" });
-    const member = catalog.create({ login: "real-member", fullName: "Участник Настоящий" });
+    const lead = await catalog.create({ login: "real-lead", fullName: "Лид Настоящий" });
+    const member = await catalog.create({ login: "real-member", fullName: "Участник Настоящий" });
     await app.catalogSync.sync();
     const leadId = (await findPerson(admin, "Лид"))?.id;
     const memberId = (await findPerson(admin, "Участник"))?.id;
@@ -398,9 +402,9 @@ describe("guilds, teams, lead and PM go to YourSpace for the profile", () => {
     const head = (await anonymous.request("GET", `/api/v1/catalog/org/${lead.id}`, undefined, auth)).json();
     expect(head.guilds).toEqual([expect.objectContaining({ name: "Код", isHead: true })]);
     expect(head.teams).toEqual([expect.objectContaining({ name: "Барсуки", isHead: true })]);
-    const exports = app.db
+    const exports = (await app.db
       .prepare("SELECT actor_id, actor_name, detail FROM security_events WHERE action = 'export.catalog_org'")
-      .all() as { actor_id: string | null; actor_name: string; detail: string }[];
+      .all()) as { actor_id: string | null; actor_name: string; detail: string }[];
     expect(exports).toHaveLength(3);
     expect(exports[0]).toMatchObject({ actor_id: null, actor_name: "YourSpace catalog export" });
     expect(JSON.parse(exports[0]!.detail)).toMatchObject({ scope: "all", count: all.items.length });
@@ -413,4 +417,36 @@ describe("guilds, teams, lead and PM go to YourSpace for the profile", () => {
     const response = await client(app).request("GET", "/api/v1/catalog/org", undefined, { authorization: "Bearer x" });
     expect(response.statusCode).toBe(401);
   });
+});
+
+test("catalog scheduler drops ticks while sync is stalled and stop drains it", async () => {
+  app = await createTestApp();
+  let release!: () => void;
+  const events = vi.spyOn(app.catalogSync.catalog, "events").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve({ items: [], next: 0 });
+      }),
+  );
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    app.catalogSync.start(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(events).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events).toHaveBeenCalledTimes(1);
+    let stopped = false;
+    const stopping = app.catalogSync.stop().then(() => {
+      stopped = true;
+    });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events).toHaveBeenCalledTimes(1);
+  } finally {
+    events.mockRestore();
+    vi.useRealTimers();
+  }
 });

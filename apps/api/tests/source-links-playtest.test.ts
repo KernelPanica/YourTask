@@ -34,9 +34,15 @@ test("source links preserve text, deduplicate retries, reject unsafe URLs and re
   expect((await admin.request("GET", `/api/v1/tickets/${ticket.key}`)).json().description).toBe("Existing text");
   const comments = (await admin.request("GET", `/api/v1/tickets/${ticket.key}/comments`)).json().items;
   expect(comments).toHaveLength(2);
-  app.db
-    .prepare("UPDATE access_profiles SET rights = json_set(rights, '$.comment', json('[]')) WHERE key != 'superadmin'")
-    .run();
+  const profiles = (await app.db.prepare("SELECT id,rights FROM access_profiles WHERE key != 'superadmin'").all()) as {
+    id: string;
+    rights: string;
+  }[];
+  for (const profile of profiles) {
+    await app.db
+      .prepare("UPDATE access_profiles SET rights = ? WHERE id = ?")
+      .run(JSON.stringify({ ...JSON.parse(profile.rights), comment: [] }), profile.id);
+  }
   const anna = (await signIn(app, { login: "anna" })).user;
   const denied = await anna.request(
     "POST",
@@ -57,9 +63,9 @@ test("source links preserve text, deduplicate retries, reject unsafe URLs and re
   ).toBe(404);
 });
 test("internal playtest type and template create an authenticated ticket in the selected space", async () => {
-  const template = app.db
+  const template = (await app.db
     .prepare("SELECT id, description FROM ticket_templates WHERE type_id = 'type-playtest-bug'")
-    .get() as { id: string; description: string };
+    .get()) as { id: string; description: string };
   expect(template.description).toContain("Шаги воспроизведения");
   const response = await post("/api/v1/tickets", {
     spaceId: "space-production",

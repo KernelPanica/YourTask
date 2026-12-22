@@ -72,17 +72,8 @@ interface UploadRow {
   received: number;
 }
 
-/** Безопасное имя для показа и скачивания: без путей, управляющих символов и с длиной в разумных пределах. */
-export function safeName(name: string) {
-  const base = name.split(/[\\/]/).pop() ?? "";
-  const clean = base
-    .normalize("NFC")
-    .replace(/[\u0000-\u001F\u007F"<>|?*:]/g, "")
-    .replace(/^\.+/, "")
-    .trim()
-    .slice(-200);
-  return clean || "file";
-}
+export { safeName } from "./names.js";
+import { safeName } from "./names.js";
 
 export function attachmentService(db: Database, root: string, keyPrefix: string) {
   const tickets = ticketService(db, keyPrefix);
@@ -91,8 +82,8 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
   const fileOf = (key: string) => join(filesDir, key.slice(0, 2), key);
   const partOf = (id: string) => join(partsDir, `${id}.part`);
 
-  function settings(): AttachmentSettings {
-    const row = db.prepare("SELECT * FROM attachment_settings WHERE id = 1").get() as SettingsRow;
+  async function settings(): Promise<AttachmentSettings> {
+    const row = (await db.prepare("SELECT * FROM attachment_settings WHERE id = 1").get()) as SettingsRow;
     return {
       maxFileBytes: row.max_file_bytes,
       maxTicketBytes: row.max_ticket_bytes,
@@ -104,10 +95,10 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
   }
 
   /** Сколько уже занято: файлы тикета и пространства плюс незавершённые загрузки (их место зарезервировано). */
-  function used(ticket: Pick<TicketRow, "id" | "space_id">, exceptUpload?: string) {
+  async function used(ticket: Pick<TicketRow, "id" | "space_id">, exceptUpload?: string) {
     // A single snapshot avoids missing a reservation as it becomes an attachment.
     // PostgreSQL returns SUM(bigint) as a decimal string.
-    const totals = db
+    const totals = (await db
       .prepare(
         `
       SELECT sum(CASE WHEN sizes.ticket_id = ? THEN sizes.size ELSE 0 END) AS ticket,
@@ -118,21 +109,21 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
         SELECT u.ticket_id,u.size FROM attachment_uploads u JOIN tickets t ON t.id=u.ticket_id WHERE t.space_id=? AND u.id<>?
       ) sizes`,
       )
-      .get(ticket.id, ticket.space_id, ticket.space_id, exceptUpload ?? "") as {
+      .get(ticket.id, ticket.space_id, ticket.space_id, exceptUpload ?? "")) as {
       ticket: string | number | null;
       space: string | number | null;
     };
     return { ticket: Number(totals.ticket ?? 0), space: Number(totals.space ?? 0) };
   }
 
-  function refuse(ticket: TicketRow, file: { name: string; size: number }, exceptUpload?: string) {
-    const refusal = checkUpload(settings(), file, used(ticket, exceptUpload));
+  async function refuse(ticket: TicketRow, file: { name: string; size: number }, exceptUpload?: string) {
+    const refusal = checkUpload(await settings(), file, await used(ticket, exceptUpload));
     if (refusal) {
       throw new AppError(422, "upload_refused", "The file cannot be attached: see `refusal`", undefined, { refusal });
     }
   }
 
-  function toAttachment(viewer: UserRow, row: AttachmentRow, canEdit: boolean): Attachment {
+  function toAttachment(viewer: UserRow, row: AttachmentRow, canModerate: boolean, canAttach: boolean): Attachment {
     return {
       id: row.id,
       name: row.name,
@@ -143,36 +134,57 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       url: `/api/v1/attachments/${row.id}`,
       uploadedBy: row.uploaded_by ? { id: row.uploaded_by, name: row.uploader_name ?? "" } : null,
       createdAt: new Date(row.created_at).toISOString(),
-      canDelete: canEdit || row.uploaded_by === viewer.id,
+      canDelete: canModerate || viewer.role === "superadmin" || (canAttach && row.uploaded_by === viewer.id),
     };
   }
 
   const selectAttachment = `SELECT a.*, u.name AS uploader_name FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by`;
 
-  function ownUpload(viewer: UserRow, id: string) {
-    const row = db.prepare("SELECT * FROM attachment_uploads WHERE id = ?").get(id) as UploadRow | undefined;
+  async function ownUpload(viewer: UserRow, id: string) {
+    const row = (await db.prepare("SELECT * FROM attachment_uploads WHERE id = ?").get(id)) as UploadRow | undefined;
     if (!row || row.user_id !== viewer.id) throw new AppError(404, "not_found", "Upload not found");
     return row;
   }
 
+  async function ownChunkUpload(viewer: UserRow, id: string) {
+    try {
+      return await ownUpload(viewer, id);
+    } catch (error) {
+      if (!(error instanceof AppError) || error.status !== 404) throw error;
+      // Publication consumes the upload row. Its UUID remains the attachment UUID,
+      // so retries can distinguish completed uploads from cancelled or unknown ones.
+      const completed = (await db.prepare("SELECT * FROM attachments WHERE id = ?").get(id)) as
+        | AttachmentRow
+        | undefined;
+      if (!completed || completed.uploaded_by !== viewer.id) throw error;
+      const { acc } = await tickets.load(viewer, completed.ticket_id);
+      tickets.requireRight(acc, "attach");
+      throw new AppError(409, "conflict", "Continue from the offset the server already has", undefined, {
+        offset: completed.size,
+      });
+    }
+  }
+
   async function dropUpload(id: string) {
-    db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
+    await db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
     await rm(partOf(id), { force: true });
   }
 
   /** Remove an invalid upload while its database row is locked by the caller. */
-  function discardUpload(id: string) {
+  async function discardUpload(id: string) {
     rmSync(partOf(id), { force: true });
-    db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
+    await db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
   }
 
   async function cleanStale() {
-    const stale = db
-      .prepare("SELECT id FROM attachment_uploads WHERE updated_at < ?")
-      .all(Date.now() - STALE_UPLOAD_MS) as {
+    // The chunk transaction locks the row while writing and advances updated_at.
+    // Only remove files for rows still expired when this statement acquires the lock.
+    const removed = (await db
+      .prepare("DELETE FROM attachment_uploads WHERE updated_at < ? RETURNING id")
+      .all(Date.now() - STALE_UPLOAD_MS)) as {
       id: string;
     }[];
-    for (const row of stale) await dropUpload(row.id);
+    for (const row of removed) await rm(partOf(row.id), { force: true });
   }
 
   const session = (row: UploadRow, attachment: Attachment | null = null): UploadSession => ({
@@ -190,15 +202,16 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
   }
 
   async function finish(viewer: UserRow, upload: UploadRow): Promise<UploadSession> {
-    const ticket = tickets.byId(upload.ticket_id);
+    const ticket = await tickets.byId(upload.ticket_id);
     // Пока файл грузился, лимиты могли поменять или место могли занять — проверяем ещё раз.
     try {
-      refuse(ticket, upload, upload.id);
+      await refuse(ticket, upload, upload.id);
     } catch (error) {
       await dropUpload(upload.id);
       throw error;
     }
-    const id = randomUUID();
+    // Preserve the server-generated upload UUID for durable completed-chunk detection.
+    const id = upload.id;
     const storageKey = randomUUID();
     const target = fileOf(storageKey);
     await mkdir(join(filesDir, storageKey.slice(0, 2)), { recursive: true });
@@ -209,22 +222,22 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       sha256 = await hashOf(partOf(upload.id));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      ownUpload(viewer, upload.id);
+      await ownUpload(viewer, upload.id);
       await dropUpload(upload.id);
       throw new AppError(409, "conflict", "The upload data is missing; start again");
     }
     let moved = false;
     try {
-      const result = db
-        .transaction((): { value: UploadSession } | { error: unknown } => {
+      const result = await db
+        .transaction(async (): Promise<{ value: UploadSession } | { error: unknown }> => {
           // Reacquire the row lock after every asynchronous operation. In particular,
           // cancellation must not be followed by publishing a now-unowned upload.
-          db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(upload.id);
-          const current = ownUpload(viewer, upload.id);
+          await db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(upload.id);
+          const current = await ownUpload(viewer, upload.id);
           try {
-            refuse(tickets.byId(current.ticket_id), current, current.id);
+            await refuse(await tickets.byId(current.ticket_id), current, current.id);
           } catch (error) {
-            discardUpload(current.id);
+            await discardUpload(current.id);
             return { error };
           }
           let physicalSize: number;
@@ -232,11 +245,11 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
             physicalSize = statSync(partOf(current.id)).size;
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-            discardUpload(current.id);
+            await discardUpload(current.id);
             return { error: new AppError(409, "conflict", "The upload data is missing; start again") };
           }
           if (current.received !== current.size || physicalSize !== current.size) {
-            discardUpload(current.id);
+            await discardUpload(current.id);
             return {
               error: new AppError(409, "conflict", "The uploaded bytes do not match the declared size; start again"),
             };
@@ -245,27 +258,29 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
           moved = true;
           try {
             const now = Date.now();
-            db.prepare(
-              `INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at)
+            await db
+              .prepare(
+                `INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).run(
-              id,
-              ticket.id,
-              current.name,
-              current.kind,
-              isBuiltInFileKind(current.kind) ? FILE_KINDS[current.kind].mime : "application/octet-stream",
-              physicalSize,
-              sha256,
-              storageKey,
-              viewer.id,
-              now,
-            );
-            db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(current.id);
-            tickets.history.record(ticket.id, tickets.actorOf(viewer), [
+              )
+              .run(
+                id,
+                ticket.id,
+                current.name,
+                current.kind,
+                isBuiltInFileKind(current.kind) ? FILE_KINDS[current.kind].mime : "application/octet-stream",
+                physicalSize,
+                sha256,
+                storageKey,
+                viewer.id,
+                now,
+              );
+            await db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(current.id);
+            await tickets.history.record(ticket.id, tickets.actorOf(viewer), [
               { field: "attachments", from: null, to: { raw: id, text: current.name } },
             ]);
-            const row = db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id) as AttachmentRow;
-            return { value: session(current, toAttachment(viewer, row, true)) };
+            const row = (await db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id)) as AttachmentRow;
+            return { value: session(current, toAttachment(viewer, row, false, true)) };
           } catch (error) {
             renameSync(target, partOf(upload.id));
             moved = false;
@@ -280,8 +295,8 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       // part available too, rather than leaving its row pointing at a missing file.
       if (
         moved &&
-        db.prepare("SELECT id FROM attachment_uploads WHERE id = ?").get(upload.id) &&
-        !db.prepare("SELECT id FROM attachments WHERE id = ?").get(id)
+        (await db.prepare("SELECT id FROM attachment_uploads WHERE id = ?").get(upload.id)) &&
+        !(await db.prepare("SELECT id FROM attachments WHERE id = ?").get(id))
       ) {
         renameSync(target, partOf(upload.id));
       }
@@ -292,9 +307,9 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
   return {
     settings,
 
-    updateSettings(viewer: UserRow, input: Omit<AttachmentSettings, "updatedAt">) {
+    async updateSettings(viewer: UserRow, input: Omit<AttachmentSettings, "updatedAt">) {
       const allowed = [...new Set(input.allowed)].filter((kind) => FILE_KIND_KEYS.includes(kind));
-      const customTypes = input.customTypes ?? settings().customTypes ?? [];
+      const customTypes = input.customTypes ?? (await settings()).customTypes ?? [];
       const seen = new Set<string>();
       const normalized: CustomAttachmentType[] = [];
       if (customTypes.length > MAX_CUSTOM_ATTACHMENT_TYPES) {
@@ -318,50 +333,56 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
           { field: "maxFileBytes", message: "file ≤ ticket ≤ space" },
         ]);
       }
-      db.prepare(
-        "UPDATE attachment_settings SET max_file_bytes = ?, max_ticket_bytes = ?, max_space_bytes = ?, allowed = ?, custom_types = ?, updated_by = ?, updated_at = ? WHERE id = 1",
-      ).run(
-        input.maxFileBytes,
-        input.maxTicketBytes,
-        input.maxSpaceBytes,
-        JSON.stringify(allowed),
-        JSON.stringify(normalized),
-        viewer.id,
-        Date.now(),
-      );
-      tickets.access.log(viewer, "attachments.settings", { ...input, allowed, customTypes: normalized });
-      return settings();
+      await db
+        .prepare(
+          "UPDATE attachment_settings SET max_file_bytes = ?, max_ticket_bytes = ?, max_space_bytes = ?, allowed = ?, custom_types = ?, updated_by = ?, updated_at = ? WHERE id = 1",
+        )
+        .run(
+          input.maxFileBytes,
+          input.maxTicketBytes,
+          input.maxSpaceBytes,
+          JSON.stringify(allowed),
+          JSON.stringify(normalized),
+          viewer.id,
+          Date.now(),
+        );
+      await tickets.access.log(viewer, "attachments.settings", { ...input, allowed, customTypes: normalized });
+      return await settings();
     },
 
-    list(viewer: UserRow, key: string): Attachment[] {
-      const { row, acc } = tickets.load(viewer, key);
+    async list(viewer: UserRow, key: string): Promise<Attachment[]> {
+      const { row, acc } = await tickets.load(viewer, key);
       return (
-        db.prepare(`${selectAttachment} WHERE a.ticket_id = ? ORDER BY a.created_at`).all(row.id) as AttachmentRow[]
-      ).map((item) => toAttachment(viewer, item, acc.rights.has("edit")));
+        (await db
+          .prepare(`${selectAttachment} WHERE a.ticket_id = ? ORDER BY a.created_at`)
+          .all(row.id)) as AttachmentRow[]
+      ).map((item) => toAttachment(viewer, item, acc.rights.has("trash"), acc.rights.has("attach")));
     },
 
     /** Открыть загрузку: проверка прав, типа и лимитов до первого байта. */
     async start(viewer: UserRow, key: string, input: UploadStart): Promise<UploadSession> {
-      const { row: ticket, acc } = tickets.load(viewer, key);
-      tickets.requireRight(acc, "comment");
+      const { row: ticket, acc } = await tickets.load(viewer, key);
+      tickets.requireRight(acc, "attach");
       await cleanStale();
       const name = safeName(input.name);
       const id = randomUUID();
       await mkdir(partsDir, { recursive: true });
       await (await open(partOf(id), "wx")).close();
       try {
-        return db
-          .transaction(() => {
+        return await db
+          .transaction(async () => {
             // Serialize reservations in one space, including across PostgreSQL workers.
             if (isPostgresDatabase(db))
-              db.prepare("SELECT id FROM spaces WHERE id = ? FOR UPDATE").get(ticket.space_id);
-            refuse(ticket, { name, size: input.size });
-            const kind = kindFromName(name, settings().customTypes) as AttachmentKind;
+              await db.prepare("SELECT id FROM spaces WHERE id = ? FOR UPDATE").get(ticket.space_id);
+            await refuse(ticket, { name, size: input.size });
+            const kind = kindFromName(name, (await settings()).customTypes) as AttachmentKind;
             const now = Date.now();
-            db.prepare(
-              "INSERT INTO attachment_uploads (id, ticket_id, user_id, name, kind, size, received, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
-            ).run(id, ticket.id, viewer.id, name, kind, input.size, now, now);
-            return session(ownUpload(viewer, id));
+            await db
+              .prepare(
+                "INSERT INTO attachment_uploads (id, ticket_id, user_id, name, kind, size, received, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+              )
+              .run(id, ticket.id, viewer.id, name, kind, input.size, now, now);
+            return session(await ownUpload(viewer, id));
           })
           .immediate();
       } catch (error) {
@@ -372,31 +393,31 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     },
 
     /** Сколько уже на сервере — с этого места продолжают после обрыва. */
-    status(viewer: UserRow, id: string): UploadSession {
-      const upload = ownUpload(viewer, id);
-      const { row: ticket, acc } = tickets.load(viewer, upload.ticket_id);
-      tickets.requireRight(acc, "comment");
-      refuse(ticket, upload, upload.id);
+    async status(viewer: UserRow, id: string): Promise<UploadSession> {
+      const upload = await ownUpload(viewer, id);
+      const { row: ticket, acc } = await tickets.load(viewer, upload.ticket_id);
+      tickets.requireRight(acc, "attach");
+      await refuse(ticket, upload, upload.id);
       return session(upload);
     },
 
     /** Часть файла с позиции offset. Позиция не та — 409 с актуальной: клиент продолжит с неё. */
     async chunk(viewer: UserRow, id: string, offset: number, data: Buffer): Promise<UploadSession> {
-      const existing = ownUpload(viewer, id);
-      const { row: ticket, acc } = tickets.load(viewer, existing.ticket_id);
-      tickets.requireRight(acc, "comment");
-      refuse(ticket, existing, existing.id);
+      const existing = await ownChunkUpload(viewer, id);
+      const { row: ticket, acc } = await tickets.load(viewer, existing.ticket_id);
+      tickets.requireRight(acc, "attach");
+      await refuse(ticket, existing, existing.id);
       // Тип проверяется по первым байтам сразу — подменённое расширение отклоняется до загрузки остального.
       const head = data.subarray(0, 4096);
       const invalidContent = isBuiltInFileKind(existing.kind)
         ? !sniff(head).includes(existing.kind)
         : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"));
       type ChunkMutation = { error: unknown } | { upload: UploadRow; received: number };
-      const mutation = db
-        .transaction((): ChunkMutation => {
+      const mutation = await db
+        .transaction(async (): Promise<ChunkMutation> => {
           // The no-op update takes this upload's write lock on both SQLite and PostgreSQL.
-          db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(id);
-          const upload = ownUpload(viewer, id);
+          await db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(id);
+          const upload = await ownChunkUpload(viewer, id);
           if (offset !== upload.received) {
             throw new AppError(409, "conflict", "Continue from the offset the server already has", undefined, {
               offset: upload.received,
@@ -408,7 +429,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
             ]);
           }
           if (offset === 0 && invalidContent) {
-            discardUpload(id);
+            await discardUpload(id);
             return {
               error: new AppError(
                 422,
@@ -423,7 +444,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
             descriptor = openSync(partOf(id), "r+");
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-            db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
+            await db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(id);
             return { error: new AppError(409, "conflict", "The upload data is missing; start again") };
           }
           let received = 0;
@@ -449,14 +470,12 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
             closeSync(descriptor);
           }
           if (writeError) {
-            discardUpload(id);
+            await discardUpload(id);
             return { error: writeError };
           }
-          db.prepare("UPDATE attachment_uploads SET received = ?, updated_at = ? WHERE id = ?").run(
-            received,
-            Date.now(),
-            id,
-          );
+          await db
+            .prepare("UPDATE attachment_uploads SET received = ?, updated_at = ? WHERE id = ?")
+            .run(received, Date.now(), id);
           return { upload, received };
         })
         .immediate();
@@ -466,29 +485,32 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     },
 
     async cancel(viewer: UserRow, id: string) {
-      db.transaction(() => {
-        db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(id);
-        ownUpload(viewer, id);
-        discardUpload(id);
-      }).immediate();
+      await db
+        .transaction(async () => {
+          await db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(id);
+          await ownUpload(viewer, id);
+          await discardUpload(id);
+        })
+        .immediate();
     },
 
     /** Файл для выдачи: только с доступом к содержимому тикета. */
-    file(viewer: UserRow, id: string) {
-      const row = db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id) as AttachmentRow | undefined;
+    async file(viewer: UserRow, id: string) {
+      const row = (await db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id)) as AttachmentRow | undefined;
       if (!row) throw new AppError(404, "not_found", "File not found");
-      tickets.load(viewer, row.ticket_id);
+      await tickets.load(viewer, row.ticket_id);
       return { row, path: fileOf(row.storage_key) };
     },
 
     async remove(viewer: UserRow, id: string) {
-      const row = db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id) as AttachmentRow | undefined;
+      const row = (await db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id)) as AttachmentRow | undefined;
       if (!row) throw new AppError(404, "not_found", "File not found");
-      const { acc } = tickets.load(viewer, row.ticket_id);
-      if (row.uploaded_by !== viewer.id && !acc.rights.has("edit")) throw forbidden("edit");
-      db.transaction(() => {
-        db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
-        tickets.history.record(row.ticket_id, tickets.actorOf(viewer), [
+      const { acc } = await tickets.load(viewer, row.ticket_id);
+      if (!toAttachment(viewer, row, acc.rights.has("trash"), acc.rights.has("attach")).canDelete)
+        throw forbidden("attach");
+      await db.transaction(async () => {
+        await db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
+        await tickets.history.record(row.ticket_id, tickets.actorOf(viewer), [
           { field: "attachments", from: { raw: id, text: row.name }, to: null },
         ]);
       })();
@@ -548,7 +570,7 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
     },
     async (request) => {
       requireAuth(request);
-      return service.settings();
+      return await service.settings();
     },
   );
 
@@ -574,8 +596,8 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
       },
     },
     async (request) => {
-      const { realUser } = requireSuperadmin(request);
-      return service.updateSettings(realUser, request.body as Omit<AttachmentSettings, "updatedAt">);
+      const { user } = requireSuperadmin(request);
+      return await service.updateSettings(user, request.body as Omit<AttachmentSettings, "updatedAt">);
     },
   );
 
@@ -592,7 +614,9 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
         },
       },
     },
-    async (request) => ({ items: service.list(requireAuth(request).user, (request.params as { key: string }).key) }),
+    async (request) => ({
+      items: await service.list(requireAuth(request).user, (request.params as { key: string }).key),
+    }),
   );
 
   app.post(
@@ -633,7 +657,7 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
         response: { 200: loose, ...problemResponses },
       },
     },
-    async (request) => service.status(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await service.status(requireAuth(request).user, (request.params as { id: string }).id),
   );
 
   app.put(
@@ -685,7 +709,7 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
       },
     },
     async (request, reply) => {
-      const { row, path } = service.file(requireAuth(request).user, (request.params as { id: string }).id);
+      const { row, path } = await service.file(requireAuth(request).user, (request.params as { id: string }).id);
       const builtin = isBuiltInFileKind(row.kind);
       const group = isBuiltInFileKind(row.kind) ? FILE_KINDS[row.kind].group : "document";
       const inline =

@@ -22,14 +22,14 @@ import {
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, ReadOnlyNote, useErrorText, useCanAdministerTask } from "../directory/shared";
 import { lines, Textarea } from "./shared";
 
 /** Шкалы оценки и конвертер (R-2.26, YT-04). `?space=<id>` открывает конвертер пространства. */
 export function EstimatesPage() {
   const { t } = useI18n();
   const scales = useScales();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   return (
     <section className="page">
       <PageHeader description={t("estimates.description")} title={t("estimates.title")} />
@@ -55,7 +55,7 @@ export function EstimatesPage() {
 
 function ScaleCard({ scale }: { scale: EstimateScale }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const update = useUpdateScale();
   const remove = useDeleteScale();
   const errorText = useErrorText();
@@ -259,7 +259,7 @@ function toRows(converter: Converter): Rows {
 /** Таблица соответствия шкал дням: по умолчанию или своя у пространства. */
 function ConverterEditor({ scales }: { scales: EstimateScale[] }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const spaces = useSpaces();
   const [params, setParams] = useSearchParams();
   const spaceId = params.get("space") || null;

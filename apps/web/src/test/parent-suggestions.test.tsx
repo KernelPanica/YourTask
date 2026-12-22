@@ -131,7 +131,7 @@ describe("optional parent suggestions", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch.mock.calls[1]![0]).toBe("/api/v1/tickets");
     expect(JSON.parse(String(fetch.mock.calls[1]![1]!.body))).toEqual(input);
-    expect(fetch.mock.calls[0]![1]!.headers).toMatchObject({ "x-yourtask-csrf": "csrf-test" });
+    expect(new Headers(fetch.mock.calls[0]![1]!.headers).get("x-yourtask-csrf")).toBe("csrf-test");
   });
 
   test("selection survives editing the title, submits parentKey and can be cleared", async () => {

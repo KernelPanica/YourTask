@@ -2,15 +2,15 @@
 import { writeFileSync } from "node:fs";
 import { openDatabase, migrate } from "../src/db/index.js";
 const db = openDatabase(":memory:");
-migrate(db);
+await migrate(db);
 const quote = (s: string) => '"' + s.replaceAll('"', '""') + '"';
 const literal = (v: unknown): string =>
   v === null ? "NULL" : typeof v === "number" ? String(v) : "'" + String(v).replaceAll("'", "''") + "'";
-const tables = db
+const tables = (await db
   .prepare(
     "SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle%' AND name NOT LIKE 'ticket_text%' AND name NOT LIKE 'comment_text%' ORDER BY name",
   )
-  .all() as { name: string; sql: string }[];
+  .all()) as { name: string; sql: string }[];
 const statements: string[] = [
   "-- PostgreSQL baseline generated from the current canonical migrations.\n-- Not a SQLite data conversion; existing installations need a separate explicit migration.",
 ];
@@ -30,7 +30,7 @@ for (const { name, sql } of tables) {
     "(space_id IS NOT NULL)::int + (board_id IS NOT NULL)::int",
   );
   statements.push(native + ";");
-  const refs = db.prepare("PRAGMA foreign_key_list(" + quote(name) + ")").all() as {
+  const refs = (await db.prepare("PRAGMA foreign_key_list(" + quote(name) + ")").all()) as {
     id: number;
     seq: number;
     table: string;
@@ -47,11 +47,11 @@ for (const { name, sql } of tables) {
     );
   }
 }
-const indexes = db
+const indexes = (await db
   .prepare(
     "SELECT sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL AND tbl_name NOT LIKE 'ticket_text%' AND tbl_name NOT LIKE 'comment_text%' ORDER BY name",
   )
-  .all() as { sql: string }[];
+  .all()) as { sql: string }[];
 for (const { sql } of indexes)
   statements.push(
     sql
@@ -62,7 +62,7 @@ for (const { sql } of indexes)
   );
 // Baseline rows precede foreign keys to permit mutually referencing defaults.
 for (const { name } of tables) {
-  const rows = db.prepare("SELECT * FROM " + quote(name)).all() as Record<string, unknown>[];
+  const rows = (await db.prepare("SELECT * FROM " + quote(name)).all()) as Record<string, unknown>[];
   for (const row of rows)
     statements.push(
       `INSERT INTO ${quote(name)} (${Object.keys(row).map(quote).join(",")}) VALUES (${Object.values(row).map(literal).join(",")});`,
@@ -70,4 +70,4 @@ for (const { name } of tables) {
 }
 statements.push(...foreignKeys);
 writeFileSync(new URL("../postgres/0000_baseline.sql", import.meta.url), statements.join("\n\n") + "\n");
-db.close();
+await db.close();

@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "concurrently --names api,web --prefix-colors blue,magenta \"npm run dev --workspace @yourtask/api\" \"npm run dev --workspace @yourtask/web\"",
     "security:deps": "npm audit --include=dev --audit-level=critical",
-    "prebuild": "npm run security:deps",
+    "prebuild": "node vendor/contracts/check-sdk-sources.mjs --allow-missing && npm run security:deps",
     "build": "npm run build --workspaces --if-present",
     "start": "npm run start --workspace @yourtask/api",
     "db:migrate": "npm run db:migrate --workspace @yourtask/api",
@@ -23,7 +23,8 @@
     "test": "npm test --workspaces --if-present",
     "test:e2e": "playwright test",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test",
-    "import:taiga": "npm run import:taiga --workspace @yourtask/api --"
+    "import:taiga": "npm run import:taiga --workspace @yourtask/api --",
+    "sdk:check": "node vendor/contracts/check-sdk-sources.mjs"
   },
   "engines": {
     "node": ">=22.12.0"

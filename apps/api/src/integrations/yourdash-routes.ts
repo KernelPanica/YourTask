@@ -1,12 +1,26 @@
+import { activityReport } from "@yourworkspace/client/activity-report";
+import { openActivityStream } from "./yourdash-report.js";
+import { readActivityPage } from "./yourdash-activity.js";
+import {
+  activityHeader,
+  activityPageSize,
+  activityVersion,
+  compactActivityPageSize,
+} from "@yourworkspace/client/activity";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { readDelegationPublicKey, yourDashViewerSubject, yourDashWorkViewerSubject } from "../auth/delegation.js";
+import {
+  readDelegationPublicKey,
+  yourDashReportViewerSubject,
+  yourDashViewerSubject,
+  yourDashWorkViewerSubject,
+} from "../auth/delegation.js";
 import { eq } from "drizzle-orm";
 import { orm, type Database } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { isAbsenceType } from "../tickets/absence.js";
 import { projectTicketHistory } from "../tickets/comments.js";
 import { ticketService } from "../tickets/service.js";
-import { tqlService } from "../tickets/tql.js";
+import { tqlService } from "../tickets/tql-service.js";
 import { AppError, problemResponses } from "../errors.js";
 import { listYourDashPeople } from "./yourdash-people.js";
 
@@ -55,7 +69,7 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         reply.header("WWW-Authenticate", 'Bearer realm="YourDash"');
         throw new AppError(401, "unauthenticated", "A valid YourDash delegation assertion is required");
       }
-      const result = listYourDashPeople(db, subject);
+      const result = await listYourDashPeople(db, subject);
       if (!result) throw new AppError(403, "forbidden", "Viewer is not available in YourTask");
       return result;
     },
@@ -64,19 +78,54 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
   const tql = tqlService(db, tickets);
   const directory = orm(db);
 
-  function workViewer(request: FastifyRequest, reply: FastifyReply) {
+  async function workViewer(request: FastifyRequest, reply: FastifyReply, report = false) {
     reply.header("Cache-Control", "no-store");
     if (!key) throw new AppError(503, "integration_unavailable", "YourDash delegation is not configured");
-    const subject = yourDashWorkViewerSubject(request.headers.authorization, key);
+    const subject = (report ? yourDashReportViewerSubject : yourDashWorkViewerSubject)(
+      request.headers.authorization,
+      key,
+    );
     if (!subject) {
       reply.header("WWW-Authenticate", 'Bearer realm="YourDash"');
       throw new AppError(401, "unauthenticated", "A valid YourDash work delegation assertion is required");
     }
-    const viewer = directory.select().from(users).where(eq(users.yourspaceSubject, subject)).get();
+    const viewer = await directory.select().from(users).where(eq(users.yourspaceSubject, subject)).get();
     if (!viewer || viewer.isTest || viewer.deactivatedAt !== null)
       throw new AppError(403, "forbidden", "Viewer is not available in YourTask");
     return viewer;
   }
+
+  app.get(
+    "/api/v1/integrations/yourdash/" + activityReport.path,
+    {
+      schema: {
+        tags: ["integrations"],
+        summary: "One consistent stream of the viewer's people and work activity",
+        security: [{ yourDashDelegation: [] }],
+        querystring: { type: "object", properties: {}, additionalProperties: false },
+      },
+    },
+    async (request, reply) => {
+      const stop = new AbortController();
+      const disconnect = () => stop.abort();
+      reply.raw.once("close", disconnect);
+      try {
+        const stream = await openActivityStream(
+          db,
+          tickets,
+          tql,
+          () => workViewer(request, reply, true),
+          stop.signal,
+          () => request.log.warn("Activity report ended before completion"),
+        );
+        return reply.type(activityReport.contentType).header("X-Accel-Buffering", "no").send(stream);
+      } catch (error) {
+        reply.raw.off("close", disconnect);
+        stop.abort();
+        throw error;
+      }
+    },
+  );
 
   const loose = { type: "object", additionalProperties: true } as const;
   const response = { 200: loose, ...problemResponses };
@@ -102,21 +151,21 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         response,
       },
     },
-    (request, reply) => {
-      const viewer = workViewer(request, reply);
-      const result = tql.search(viewer, request.query);
+    async (request, reply) => {
+      const viewer = await workViewer(request, reply);
+      const result = await tql.search(viewer, request.query);
       const fullItems = result.items.filter((item) => !item.titleOnly);
       if (!fullItems.length) return result;
 
       const ids = fullItems.map((item) => item.id);
       const marks = ids.map(() => "?").join(",");
-      const rows = db
+      const rows = (await db
         .prepare(
           `SELECT t.id, t.start_date, t.end_date, t.history_incomplete, s.name AS status_name
          FROM tickets t JOIN scheme_statuses s ON s.id = t.status_id
          WHERE t.id IN (${marks})`,
         )
-        .all(...ids) as {
+        .all(...ids)) as {
         id: string;
         start_date: string | null;
         end_date: string | null;
@@ -124,12 +173,12 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         status_name: string;
       }[];
       const byId = new Map(rows.map((row) => [row.id, row]));
-      const historyRows = db
+      const historyRows = (await db
         .prepare(
           `SELECT ticket_id, at, to_value FROM ticket_history
          WHERE field = 'status' AND ticket_id IN (${marks}) ORDER BY ticket_id, id`,
         )
-        .all(...ids) as { ticket_id: string; at: number; to_value: string | null }[];
+        .all(...ids)) as { ticket_id: string; at: number; to_value: string | null }[];
       const histories = new Map<string, { at: number; category: string }[]>();
       for (const row of historyRows) {
         if (!row.to_value) continue;
@@ -173,7 +222,7 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
     },
   );
 
-  app.get<{ Querystring: { q: string; limit: number; offset: number } }>(
+  app.get<{ Querystring: { q: string; spaceId?: string; view?: "status"; limit: number; offset: number } }>(
     "/api/v1/integrations/yourdash/activity-tickets",
     {
       schema: {
@@ -185,65 +234,24 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
           additionalProperties: false,
           properties: {
             q: { type: "string", maxLength: 4000, default: "" },
-            limit: { type: "integer", minimum: 1, maximum: 20, default: 20 },
+            spaceId: { type: "string", maxLength: 64 },
+            view: { type: "string", enum: ["status"] },
+            limit: { type: "integer", minimum: 1, maximum: 500, default: activityPageSize },
             offset: { type: "integer", minimum: 0, default: 0 },
           },
         },
         response,
       },
     },
-    (request, reply) => {
-      const viewer = workViewer(request, reply);
-      const result = tql.search(viewer, request.query);
-      return {
-        total: result.total,
-        items: result.items.map((summary) => {
-          if (summary.titleOnly) return { key: summary.key, titleOnly: true };
-          try {
-            // These are the same projections as the existing detail/history routes.
-            const ticket = tickets.get(viewer, summary.key);
-            const journal = projectTicketHistory(db, tickets, viewer, summary.key);
-            const { row } = tickets.load(viewer, summary.key);
-            const historyIncomplete = row.history_incomplete === 1;
-            return {
-              key: summary.key,
-              titleOnly: false,
-              detail: {
-                key: ticket.key,
-                title: ticket.title,
-                typeId: ticket.typeId,
-                statusId: ticket.statusId,
-                startDate: ticket.startDate,
-                endDate: ticket.endDate,
-                outcome: ticket.outcome,
-                cancelReason: Boolean(ticket.cancelReason),
-                updatedAt: ticket.updatedAt,
-                historyIncomplete,
-                people: { assignees: ticket.people.assignees.map(({ id }) => ({ id })) },
-              },
-              history: {
-                // Retain every timestamp so the consumer can detect changes after detail.updatedAt.
-                items: journal.items.map((entry) => ({
-                  id: entry.id,
-                  at: entry.at,
-                  field: entry.field,
-                  ...(entry.field === "people.assignees"
-                    ? { to: entry.to === null ? null : { raw: entry.to.raw } }
-                    : {}),
-                })),
-              },
-              status: {
-                items: isAbsenceType(row.type_id) || historyIncomplete ? [] : tickets.history.statusPeriods(row.id),
-                ...(historyIncomplete ? { historyIncomplete } : {}),
-              },
-            };
-          } catch (error) {
-            if (!(error instanceof AppError) || ![403, 404].includes(error.status)) throw error;
-            // Access can be reduced after search, so omit all ticket content in that case.
-            return { key: summary.key, titleOnly: false };
-          }
-        }),
-      };
+    async (request, reply) => {
+      const compact = request.headers[activityHeader.toLowerCase()] === String(activityVersion);
+      // Only status periods may be requested for a whole analytics selection.
+      if (request.query.view === "status") {
+        if (compact || request.query.offset !== 0)
+          throw new AppError(400, "validation_failed", "Status selection must be one complete read");
+      } else if (request.query.limit > (compact ? compactActivityPageSize : activityPageSize))
+        throw new AppError(400, "validation_failed", "Activity page exceeds the limit for this format");
+      return readActivityPage(db, tickets, tql, () => workViewer(request, reply), request.query, compact);
     },
   );
 
@@ -263,7 +271,7 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         response,
       },
     },
-    (request, reply) => tickets.get(workViewer(request, reply), request.params.key),
+    async (request, reply) => await tickets.get(await workViewer(request, reply), request.params.key),
   );
   app.get<{ Params: { key: string } }>(
     "/api/v1/integrations/yourdash/tickets/:key/history",
@@ -276,7 +284,8 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         response,
       },
     },
-    (request, reply) => projectTicketHistory(db, tickets, workViewer(request, reply), request.params.key),
+    async (request, reply) =>
+      await projectTicketHistory(db, tickets, await workViewer(request, reply), request.params.key),
   );
   app.get<{ Params: { key: string } }>(
     "/api/v1/integrations/yourdash/tickets/:key/status-history",
@@ -289,11 +298,11 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
         response,
       },
     },
-    (request, reply) => {
-      const viewer = workViewer(request, reply);
-      const { row } = tickets.load(viewer, request.params.key);
+    async (request, reply) => {
+      const viewer = await workViewer(request, reply);
+      const { row } = await tickets.load(viewer, request.params.key);
       const historyIncomplete = row.history_incomplete === 1;
-      const items = isAbsenceType(row.type_id) || historyIncomplete ? [] : tickets.history.statusPeriods(row.id);
+      const items = isAbsenceType(row.type_id) || historyIncomplete ? [] : await tickets.history.statusPeriods(row.id);
       return { key: row.key, items, ...(historyIncomplete ? { historyIncomplete } : {}) };
     },
   );

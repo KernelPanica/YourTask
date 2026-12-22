@@ -1,3 +1,5 @@
+import { forEachSeries } from "../db/series.js";
+import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -10,7 +12,7 @@ import {
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireSuperadmin, requireAuth, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import { createdAsTest, groupRows, idParams, isUniqueViolation, nameSchema, slugify, visibleSql } from "./common.js";
 
 /**
@@ -72,14 +74,14 @@ function normalizeOptions(options: readonly string[]) {
 }
 
 export function dimensionService(db: Pick<Database, "prepare" | "transaction">) {
-  function hydrate(rows: DimensionRow[]): Dimension[] {
+  async function hydrate(rows: DimensionRow[]): Promise<Dimension[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
-    const options = db
+    const options = (await db
       .prepare(
         `SELECT id, dimension_id AS "dimensionId", label FROM dimension_options WHERE dimension_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
       )
-      .all(...ids) as { id: string; dimensionId: string; label: string }[];
+      .all(...ids)) as { id: string; dimensionId: string; label: string }[];
     const byDimension = groupRows(options, (option) => option.dimensionId);
     return rows.map((row) => ({
       id: row.id,
@@ -94,35 +96,39 @@ export function dimensionService(db: Pick<Database, "prepare" | "transaction">) 
   }
 
   /** Заменяет набор значений списка, сохраняя id у значений с тем же текстом. */
-  function writeOptions(dimensionId: string, labels: readonly string[]) {
-    const existing = db.prepare("SELECT id, label FROM dimension_options WHERE dimension_id = ?").all(dimensionId) as {
+  async function writeOptions(dimensionId: string, labels: readonly string[]) {
+    const existing = (await db
+      .prepare("SELECT id, label FROM dimension_options WHERE dimension_id = ?")
+      .all(dimensionId)) as {
       id: string;
       label: string;
     }[];
     const byLabel = new Map(existing.map((option) => [option.label.toLowerCase(), option.id]));
-    db.prepare("DELETE FROM dimension_options WHERE dimension_id = ?").run(dimensionId);
+    await db.prepare("DELETE FROM dimension_options WHERE dimension_id = ?").run(dimensionId);
     const insert = db.prepare("INSERT INTO dimension_options (id, dimension_id, label, position) VALUES (?, ?, ?, ?)");
-    labels.forEach((label, position) => {
-      insert.run(byLabel.get(label.toLowerCase()) ?? randomUUID(), dimensionId, label, position);
+    await forEachSeries(labels, async (label, position) => {
+      await insert.run(byLabel.get(label.toLowerCase()) ?? randomUUID(), dimensionId, label, position);
     });
   }
 
   const select = "SELECT id, key, name, kind, source, multiple, is_system FROM dimensions";
 
   const service = {
-    list(viewer: UserRow) {
-      return hydrate(
-        db
+    async list(viewer: UserRow) {
+      return await hydrate(
+        (await db
           .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`)
-          .all() as DimensionRow[],
+          .all()) as DimensionRow[],
       );
     },
-    get(viewer: UserRow, id: string) {
-      const row = db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as DimensionRow | undefined;
+    async get(viewer: UserRow, id: string) {
+      const row = (await db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
+        | DimensionRow
+        | undefined;
       if (!row) throw new AppError(404, "not_found", "Dimension not found");
-      return hydrate([row])[0] as Dimension;
+      return (await hydrate([row]))[0] as Dimension;
     },
-    create(viewer: UserRow, input: DimensionInput) {
+    async create(viewer: UserRow, input: DimensionInput) {
       if (input.kind === "people_group" && !input.source) {
         throw new AppError(400, "validation_failed", "A people group needs a source", [
           { field: "source", message: "required for people_group" },
@@ -142,49 +148,52 @@ export function dimensionService(db: Pick<Database, "prepare" | "transaction">) 
       const now = Date.now();
       const key = input.key?.trim() || slugify(input.name, "dimension");
       try {
-        db.transaction(() => {
-          db.prepare(
-            `INSERT INTO dimensions (id, key, name, kind, source, multiple, is_system, is_test, created_at, updated_at)
+        await db.transaction(async () => {
+          await db
+            .prepare(
+              `INSERT INTO dimensions (id, key, name, kind, source, multiple, is_system, is_test, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-          ).run(
-            id,
-            key,
-            input.name.trim(),
-            input.kind,
-            input.source ?? null,
-            input.multiple ? 1 : 0,
-            createdAsTest(viewer),
-            now,
-            now,
-          );
-          if (input.kind === "list") writeOptions(id, normalizeOptions(input.options ?? []));
+            )
+            .run(
+              id,
+              key,
+              input.name.trim(),
+              input.kind,
+              input.source ?? null,
+              input.multiple ? 1 : 0,
+              createdAsTest(viewer),
+              now,
+              now,
+            );
+          if (input.kind === "list") await writeOptions(id, normalizeOptions(input.options ?? []));
         })();
       } catch (error) {
         if (isUniqueViolation(error)) throw new AppError(409, "conflict", `Dimension key "${key}" is already used`);
         throw error;
       }
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    update(viewer: UserRow, id: string, patch: { name?: string; multiple?: boolean; options?: string[] }) {
-      const current = service.get(viewer, id);
+    async update(viewer: UserRow, id: string, patch: { name?: string; multiple?: boolean; options?: string[] }) {
+      const current = await service.get(viewer, id);
       if (patch.options && current.kind !== "list") {
         throw new AppError(400, "validation_failed", "Only list dimensions have editable values", [
           { field: "options", message: "only for list" },
         ]);
       }
-      db.transaction(() => {
+      await db.transaction(async () => {
         if (patch.name !== undefined)
-          db.prepare("UPDATE dimensions SET name = ? WHERE id = ?").run(patch.name.trim(), id);
+          await db.prepare("UPDATE dimensions SET name = ? WHERE id = ?").run(patch.name.trim(), id);
         if (patch.multiple !== undefined)
-          db.prepare("UPDATE dimensions SET multiple = ? WHERE id = ?").run(patch.multiple ? 1 : 0, id);
-        if (patch.options) writeOptions(id, normalizeOptions(patch.options));
-        db.prepare("UPDATE dimensions SET updated_at = ? WHERE id = ?").run(Date.now(), id);
+          await db.prepare("UPDATE dimensions SET multiple = ? WHERE id = ?").run(patch.multiple ? 1 : 0, id);
+        if (patch.options) await writeOptions(id, normalizeOptions(patch.options));
+        await db.prepare("UPDATE dimensions SET updated_at = ? WHERE id = ?").run(Date.now(), id);
       })();
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    remove(viewer: UserRow, id: string) {
-      if (service.get(viewer, id).system) throw new AppError(409, "conflict", "System dimensions cannot be deleted");
-      db.prepare("DELETE FROM dimensions WHERE id = ?").run(id);
+    async remove(viewer: UserRow, id: string) {
+      if ((await service.get(viewer, id)).system)
+        throw new AppError(409, "conflict", "System dimensions cannot be deleted");
+      await db.prepare("DELETE FROM dimensions WHERE id = ?").run(id);
     },
   };
   return service;
@@ -209,7 +218,7 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
         },
       },
     },
-    async (request) => ({ items: dimensions.list(requireAuth(request).user) }),
+    async (request) => ({ items: await dimensions.list(requireAuth(request).user) }),
   );
 
   app.get(
@@ -222,7 +231,7 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
         response: { 200: dimensionSchema, ...problemResponses },
       },
     },
-    async (request) => dimensions.get(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await dimensions.get(requireAuth(request).user, (request.params as { id: string }).id),
   );
 
   app.post(
@@ -230,7 +239,7 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
     {
       schema: {
         tags: ["dimensions"],
-        summary: "Create a dimension (superadmin)",
+        summary: "Create a dimension (application administrator)",
         body: {
           type: "object",
           additionalProperties: false,
@@ -248,8 +257,8 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      const dimension = dimensions.create(user, request.body as DimensionInput);
+      const { user } = await requireAdministrator(request, db);
+      const dimension = await dimensions.create(user, request.body as DimensionInput);
       request.log.info({ adminId: user.id, dimensionId: dimension.id, kind: dimension.kind }, "Dimension created");
       return reply.code(201).send(dimension);
     },
@@ -260,7 +269,7 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
     {
       schema: {
         tags: ["dimensions"],
-        summary: "Rename, change selection mode or list values (superadmin). Kind and source are fixed.",
+        summary: "Rename, change selection mode or list values (application administrator). Kind and source are fixed.",
         params: idParams,
         body: {
           type: "object",
@@ -272,8 +281,8 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return dimensions.update(user, (request.params as { id: string }).id, request.body as { name?: string });
+      const { user } = await requireAdministrator(request, db);
+      return await dimensions.update(user, (request.params as { id: string }).id, request.body as { name?: string });
     },
   );
 
@@ -282,14 +291,14 @@ export const dimensionRoutes: FastifyPluginAsync<{ db: Database }> = async (app,
     {
       schema: {
         tags: ["dimensions"],
-        summary: "Delete a custom dimension (superadmin)",
+        summary: "Delete a custom dimension (application administrator)",
         params: idParams,
         response: { 204: { type: "null" }, ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      dimensions.remove(user, (request.params as { id: string }).id);
+      const { user } = await requireAdministrator(request, db);
+      await dimensions.remove(user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );

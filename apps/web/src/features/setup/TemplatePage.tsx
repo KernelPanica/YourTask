@@ -28,7 +28,7 @@ import { ErrorState, Loading } from "../../app/states";
 import { TicketMarkdownEditor } from "../tickets/TicketMarkdownEditor";
 import { useI18n } from "../../i18n";
 import { dimensionOptions, ValueEditor } from "./fieldValues";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, ReadOnlyNote, useErrorText, useCanAdministerTask } from "../directory/shared";
 import { estimateLabel, formatRange, lines, MarkdownPreview, Textarea, TypeMark, useEstimateHint } from "./shared";
 
 /** Шаблон типа (R-2.7, YT-04): структура описания, чеклист, значения полей и предпросмотр тикета по нему. */
@@ -68,7 +68,7 @@ const toForm = (template: TicketTemplate): Form => ({
 
 function TemplateEditor({ template, type }: { template: TicketTemplate; type: TicketType }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const allFields = useFields();
   const update = useUpdateTemplate();
   const remove = useDeleteTemplate();

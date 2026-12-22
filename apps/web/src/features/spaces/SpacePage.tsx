@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { Space } from "@yourtask/contracts";
 import { useBoards } from "../../api/boards";
-import { useMe, useRenameSpace, useSpace, useTicketTypes } from "../../api/hooks";
+import { useRenameSpace, useSpace, useTicketTypes } from "../../api/hooks";
 import { Button, Card, Input } from "../../components/ui";
-import { Notice, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, useErrorText, useCanAdministerSpace } from "../directory/shared";
 import { useI18n } from "../../i18n";
 import { ErrorState, Loading } from "../../app/states";
 import { SpaceTemplatePanel } from "./SpaceTemplatePanel";
@@ -24,7 +24,7 @@ export function SpacePage() {
     ? requestedTab
     : "overview";
   const space = useSpace(slug);
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerSpace(space.data);
 
   return (
     <section className="page">
@@ -47,10 +47,12 @@ export function SpacePage() {
             <section className="space-settings-page">
               <RenameSpace space={space.data} />
               <SpaceSettings space={space.data} />
-              {isSuperadmin || space.data.rights.includes("grant") ? (
+              {isSuperadmin || space.data.rights.includes("grant") || space.data.canDelegate ? (
                 <Grants key={space.data.id} spaceId={space.data.id} />
               ) : null}
-              {isSuperadmin ? <SpaceAgingSettings space={space.data} /> : null}
+              {isSuperadmin || space.data.rights.includes("configure") ? (
+                <SpaceAgingSettings space={space.data} />
+              ) : null}
               {isSuperadmin || space.data.rights.includes("configure") ? (
                 <SpaceSchemes spaceId={space.data.id} />
               ) : null}
@@ -155,7 +157,8 @@ function RenameSpace({ space }: { space: Space }) {
   const rename = useRenameSpace();
   const errorText = useErrorText();
   const [name, setName] = useState(space.name);
-  if (!useIsSuperadmin()) return null;
+  const admin = useCanAdministerSpace(space);
+  if (!admin && !space.rights.includes("configure")) return null;
   return (
     <>
       <Notice error={rename.isError ? errorText(rename.error) : null} onDismiss={() => rename.reset()} />
@@ -186,8 +189,7 @@ function SpaceSettings({ space }: { space: Space }) {
   const { t } = useI18n();
   const update = useRenameSpace();
   const errorText = useErrorText();
-  const isSuperadmin = useIsSuperadmin();
-  const me = useMe();
+  const isSuperadmin = useCanAdministerSpace(space);
   // Локальное состояние: переключатель отзывается сразу, при ошибке возвращается назад.
   const [enforced, setEnforced] = useState(space.enforceSubordination);
   useEffect(() => setEnforced(space.enforceSubordination), [space.enforceSubordination]);
@@ -197,7 +199,7 @@ function SpaceSettings({ space }: { space: Space }) {
       <label className="checkbox-inline">
         <input
           checked={enforced}
-          disabled={!isSuperadmin}
+          disabled={!isSuperadmin && !space.rights.includes("configure")}
           onChange={(e) => {
             const next = e.target.checked;
             setEnforced(next);
@@ -216,20 +218,14 @@ function SpaceSettings({ space }: { space: Space }) {
           {t("spaces.converterLink")}
         </Link>
         {space.rights.includes("export") ? (
-          me.data?.lens ? (
-            <Button disabled title={t("spaces.exportViewAs")} variant="secondary">
-              {t("spaces.exportData")}
-            </Button>
-          ) : (
-            <a
-              className="ui-button ui-button--secondary"
-              download
-              href={`/api/v1/spaces/${encodeURIComponent(space.id)}/export`}
-            >
-              <DownloadSimple aria-hidden="true" size={16} />
-              <span>{t("spaces.exportData")}</span>
-            </a>
-          )
+          <a
+            className="ui-button ui-button--secondary"
+            download
+            href={`/api/v1/spaces/${encodeURIComponent(space.id)}/export`}
+          >
+            <DownloadSimple aria-hidden="true" size={16} />
+            <span>{t("spaces.exportData")}</span>
+          </a>
         ) : null}
       </div>
     </Card>

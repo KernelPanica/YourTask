@@ -50,3 +50,29 @@
   max-height: 35dvh;
   overflow: auto;
 }
+.ticket-create-dialog .create-description__header {
+  min-height: 24px;
+  margin-bottom: 4px;
+  font-size: 14px;
+}
+.ticket-create-dialog .create-description__header > span:last-child {
+  font-size: 12px;
+  color: var(--yw-muted, var(--color-text-secondary));
+}
+.ticket-create-dialog .create-description__preview {
+  min-height: 84px;
+  display: block;
+  padding: 12px;
+  border-color: var(--yw-edge, var(--color-border));
+  border-radius: 8px;
+  background: var(--yw-bg, var(--color-surface));
+  font-size: 14px;
+  line-height: 1.55;
+}
+.ticket-create-dialog .create-description__toggle:hover .create-description__preview {
+  border-color: var(--yw-brand, var(--color-primary));
+}
+.ticket-create-dialog .create-description .github-md-source .cm-editor {
+  min-height: 100px;
+  max-height: 30dvh;
+}

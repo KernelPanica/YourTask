@@ -1,4 +1,4 @@
-import { Button, Select } from "@yourworkspace/ui";
+import { Button, Checkbox, Select } from "@yourworkspace/ui";
 import { useI18n } from "../../i18n";
 import { CARD_FIELDS, type BoardPersonal, type CardColor } from "./board-personal";
 
@@ -8,7 +8,8 @@ const labels = {
   streams: ["Потоки", "Streams"],
   team: ["Команда", "Team"],
   tags: ["Теги", "Tags"],
-  parents: ["Родители", "Parents"],
+  parents: ["Родители и дочерние задачи", "Parents and children"],
+  links: ["Связи между карточками", "Ticket links"],
   status: ["Статус", "Status"],
   assignees: ["Исполнители", "Assignees"],
   due: ["Срок", "Due date"],
@@ -28,15 +29,16 @@ export function BoardCardSettings({
     <div className="board-card-settings">
       <p>
         {ru
-          ? "Личный вид карточек на этом устройстве. Изменения сохраняются сразу для вашей учётной записи и этой доски."
-          : "Personal card display on this device. Changes save immediately for your account and this board."}
+          ? "Вид карточек сохраняется только для вас на этом устройстве."
+          : "This board’s card layout is saved only for you on this device."}
       </p>
       <fieldset className="board-card-settings__fields">
         <legend>{ru ? "Поля карточки" : "Card fields"}</legend>
-        {CARD_FIELDS.map((field) => (
-          <label key={field}>
-            <input
-              type="checkbox"
+        <div className="board-card-settings__options">
+          {CARD_FIELDS.map((field) => (
+            <Checkbox
+              key={field}
+              label={labels[field][ru ? 0 : 1]}
               checked={(value.cardFields ?? CARD_FIELDS).includes(field)}
               onChange={(event) => {
                 const fields = value.cardFields ?? [...CARD_FIELDS];
@@ -45,9 +47,8 @@ export function BoardCardSettings({
                 });
               }}
             />
-            {labels[field][ru ? 0 : 1]}
-          </label>
-        ))}
+          ))}
+        </div>
       </fieldset>
       <Select
         label={ru ? "Цвет карточки по" : "Card color by"}

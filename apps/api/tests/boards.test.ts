@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { grantScenarioRights } from "./scenario-rights.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import {
   boardLayout,
@@ -13,7 +14,7 @@ import {
   type Ticket,
   type TicketType,
 } from "@yourtask/contracts";
-import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
+import { createTestApp, csrf, seedFieldValues, signIn, type Client } from "./helpers.js";
 
 /** YT-16: доски и зоны через API (R-2.18, R-2.19, R-5.1, R-3.3). */
 let app: FastifyInstance;
@@ -92,7 +93,7 @@ async function world() {
     ).body;
     const target = scheme.statuses.find((item) => item.name === name);
     expect(target, name).toBeTruthy();
-    app.db
+    await app.db
       .prepare("UPDATE tickets SET status_id = ?, status_changed_at = ? WHERE key = ?")
       .run(target?.id, Date.now(), ticket.key);
   };
@@ -107,6 +108,24 @@ async function world() {
 const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 describe("boards are TQL filters", () => {
+  test("a failed space lookup is a server error, not a missing board", async () => {
+    const { board } = await world();
+    const shared = await board(admin, "Рабочая доска", "");
+    const prepare = app.db.prepare.bind(app.db);
+    const fault = vi.spyOn(app.db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("SELECT id, name, slug FROM spaces WHERE id = ?")) throw new Error("storage interrupted");
+      return prepare(sql);
+    });
+    try {
+      const read = await get(admin, `/api/v1/boards/${shared.id}`);
+      expect(read.status).toBe(500);
+      expect(read.body.code).toBe("internal_error");
+    } finally {
+      fault.mockRestore();
+    }
+    expect((await get(admin, `/api/v1/boards/${shared.id}`)).status).toBe(200);
+  });
+
   test("personal boards omit member workload while space boards retain it", async () => {
     const { board } = await world();
     const personal = await board(admin, "Личный обзор", "", null);
@@ -125,18 +144,18 @@ describe("boards are TQL filters", () => {
   test("board cards omit every field masked for the viewer while superadmins retain the values", async () => {
     const { frogs, gd, create, board } = await world();
     const now = Date.now();
-    app.db
+    await app.db
       .prepare(
         `INSERT INTO dimensions (id, key, name, kind, source, multiple, is_system, is_test, created_at, updated_at)
          VALUES ('dim-location', 'location', 'Локация', 'list', NULL, 0, 0, 0, ?, ?)`,
       )
       .run(now, now);
-    app.db
+    await app.db
       .prepare(
         "INSERT INTO dimension_options (id, dimension_id, label, position) VALUES ('opt-swamp', 'dim-location', 'Болото', 0)",
       )
       .run();
-    app.db
+    await app.db
       .prepare(
         `INSERT INTO ticket_fields (id, key, name, kind, multiple, scale_id, dimension_id, is_system, is_test, created_at, updated_at)
          VALUES ('field-location', 'location', 'Локация', 'dimension', 0, NULL, 'dim-location', 0, 0, ?, ?)`,
@@ -146,9 +165,7 @@ describe("boards are TQL filters", () => {
     const ticket = await create("Masked board fields", "story", {
       values: { team: frogs.id, stream: [gd.id], due_date: yesterday },
     });
-    app.db
-      .prepare("UPDATE tickets SET field_values = json_set(field_values, '$.location', 'opt-swamp') WHERE id = ?")
-      .run(ticket.id);
+    await seedFieldValues(app, ticket.id, { location: "opt-swamp" });
     const shared = await board(admin, "Masked fields", "");
 
     const adminView = await view(admin, shared.id);
@@ -191,9 +208,15 @@ describe("boards are TQL filters", () => {
       const linked = await send(admin, "POST", `/api/v1/tickets/${child.key}/parents`, { parentKey: shared.key });
       expect(linked.status, JSON.stringify(linked.body)).toBe(200);
     }
-    app.db
+    await app.db
       .prepare("UPDATE tickets SET field_values = ? WHERE id = ?")
       .run(JSON.stringify({ coordinator: person("ben").id }), shared.id);
+    const all = await board(admin, "Все связи", 'space = "production"');
+    const beforeLinks = await view(admin, all.id);
+    expect(beforeLinks.cards.find((c) => c.id === shared.id)?.sharedWork?.parts.map((p) => p.key)).toEqual([
+      first.key,
+      second.key,
+    ]);
     const source = await board(admin, "Шаблон", "team = Frogs");
     const captured = await send<{ id: string }>(admin, "POST", `/api/v1/boards/${source.id}/templates`, {
       name: "Доска команды",
@@ -234,7 +257,7 @@ describe("boards are TQL filters", () => {
     const insert = app.db.prepare(
       "INSERT INTO ticket_rework (ticket_id, feature_id, found_in, decision, fix_state, rework_rounds) VALUES (?, ?, 'test', 'before_acceptance', 'waiting_fix', 2)",
     );
-    for (const bug of [included, outside, hidden]) insert.run(bug.id, feature.id);
+    for (const bug of [included, outside, hidden]) await insert.run(bug.id, feature.id);
     await send(admin, "PUT", `/api/v1/tickets/${hidden.key}/visibility`, {
       version: hidden.version,
       visibility: "title_only",
@@ -440,6 +463,21 @@ describe("moving cards between zones", () => {
     expect(blocked.body.code).toBe("transition_blocked");
   });
 
+  test("the board indicates exactly which status steps the strict scheme skips", async () => {
+    const { frogs, create, board } = await world();
+    const story = await create("Шаги", "story", { values: { team: frogs.id } });
+    const task = await create("Свободный переход", "task", { values: { team: frogs.id } });
+    await app.db.prepare("UPDATE status_schemes SET strict_order = 1 WHERE type_id = ?").run(story.typeId);
+    const manual = await board(admin, "Работа", "team = Frogs");
+    const data = await view(admin, manual.id);
+    const source = data.cards.find((c) => c.id === story.id)!;
+    const statuses = data.schemes[source.scheme]!;
+    const start = statuses.findIndex((s) => s.id === source.statusId);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(source.unavailableStatusIds).toEqual(statuses.slice(start + 2).map((s) => s.id));
+    expect(data.cards.find((c) => c.id === task.id)?.unavailableStatusIds).toBeUndefined();
+  });
+
   test("manual order is stable and shared by everyone who opens the board", async () => {
     const { frogs, create, board } = await world();
     const one = await create("Один", "story", { values: { team: frogs.id } });
@@ -454,6 +492,31 @@ describe("moving cards between zones", () => {
       .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
       .map((card) => card.key);
     expect(ranked).toEqual(order);
+  });
+
+  test("manual card swaps preserve the middle card and reject stale snapshots without rewriting tickets", async () => {
+    const { frogs, create, board } = await world();
+    const items = [];
+    for (const name of ["Один", "Два", "Три"]) items.push(await create(name, "story", { values: { team: frogs.id } }));
+    const manual = await board(admin, "Работа", "team = Frogs");
+    expect(manual.sort).toBe("manual");
+    const path = `/api/v1/boards/${manual.id}/order`;
+    const expected = items.map(({ key, version }) => ({ key, version }));
+    const order = items.map(({ key }) => key).reverse();
+    expect((await send(admin, "POST", path, { order, expected })).status).toBe(204);
+    const read = async () =>
+      (await view(admin, manual.id)).cards
+        .sort((a, b) => a.rank! - b.rank!)
+        .map(({ key, version }) => ({ key, version }));
+    expect(await read()).toEqual([...expected].reverse());
+    expect((await send(admin, "POST", path, { order: [...order].reverse(), expected })).status).toBe(409);
+    const stale = [...expected].reverse();
+    stale[0] = { ...stale[0]!, version: stale[0]!.version + 1 };
+    expect((await send(admin, "POST", path, { order: [...order].reverse(), expected: stale })).status).toBe(409);
+    expect((await send(admin, "POST", path, { order, expected: expected.slice(1) })).status).toBe(400);
+    expect(await read()).toEqual([...expected].reverse());
+    const auto = await board(admin, "К сроку", "team = Frogs", undefined, { sort: "due" });
+    expect((await send(admin, "POST", `/api/v1/boards/${auto.id}/order`, { order, expected })).status).toBe(409);
   });
 
   test("manual moves reject stale versions, foreign tickets and reordered anchors", async () => {
@@ -487,6 +550,36 @@ describe("moving cards between zones", () => {
 });
 
 describe("zones", () => {
+  test("reordered groups and child columns survive a zones roundtrip", async () => {
+    const { board } = await world();
+    const created = await board(admin, "Order", "", null);
+    const zone = (id: string, parentId: string | null) => ({
+      id,
+      name: id,
+      parentId,
+      statuses: [],
+      wipLimit: null,
+    });
+    const zones = [
+      zone("group-b", null),
+      zone("b-2", "group-b"),
+      zone("b-1", "group-b"),
+      zone("group-a", null),
+      zone("a-2", "group-a"),
+      zone("a-1", "group-a"),
+    ];
+    const saved = await send<Board>(admin, "PUT", `/api/v1/boards/${created.id}/zones`, { zones });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const fetched = await get<BoardView>(admin, `/api/v1/boards/${created.id}`);
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.board.zones.map(({ id, parentId, position }) => ({ id, parentId, position }))).toEqual(
+      zones.map(({ id, parentId }, position) => ({ id, parentId, position })),
+    );
+    expect(
+      boardLayout(fetched.body.board.zones, { detail: 2, collapsed: [], hiddenLevels: [] }).columns.map((c) => c.id),
+    ).toEqual(["b-2", "b-1", "a-2", "a-1"]);
+  });
+
   test("a user can explicitly expand a zone beyond the detail presets", () => {
     const zones = [
       { id: "root", name: "Root", parentId: null, statuses: [] },
@@ -505,7 +598,7 @@ describe("zones", () => {
     const { frogs, create, board, type, status } = await world();
     // Админ добавил «Review» в схему бага и не привязал к зоне (схему здесь правим прямо в базе).
     void type;
-    app.db
+    await app.db
       .prepare(
         `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, outcomes, requirements, responsible_roles, freeze_requirements, position)
          VALUES ('status-bug-review', 'scheme-bug', 'Review', 'in_progress', 0, '[]', '[]', '[]', 0, 50)`,
@@ -553,7 +646,7 @@ describe("zones", () => {
     await create("Просрочена", "story", { values: { team: frogs.id }, endDate: yesterday });
     const old = await create("Давно готова", "task", { values: { team: frogs.id } });
     await status(old, "Done");
-    app.db
+    await app.db
       .prepare("UPDATE tickets SET status_changed_at = ? WHERE key = ?")
       .run(Date.now() - 20 * 24 * 60 * 60 * 1000, old.key);
     const fresh = await create("Только что готова", "task", { values: { team: frogs.id } });
@@ -591,11 +684,12 @@ describe("rights and creating from a board", () => {
   test("absence creation keeps the period, self assignment, board filter and explicit column rules", async () => {
     const { board } = await world();
     const anna = (await signIn(app, { login: "anna" })).user;
+    await grantScenarioRights(admin, anna, "space-production", { create: ["all"] });
     const absenceBoard = await board(admin, "Absences", "assignee = me()");
     const route = `/api/v1/boards/${absenceBoard.id}/tickets`;
     const input = { typeId: "type-absence", title: "Absence", startDate: "2027-01-03", endDate: "2027-01-05" };
-    const count = () => (app.db.prepare("SELECT count(*) AS n FROM tickets").get() as { n: number }).n;
-    const before = count();
+    const count = async () => ((await app.db.prepare("SELECT count(*) AS n FROM tickets").get()) as { n: number }).n;
+    const before = await count();
     for (const invalid of [
       { ...input, startDate: undefined },
       { ...input, startDate: "2027-01-06" },
@@ -604,7 +698,7 @@ describe("rights and creating from a board", () => {
     ]) {
       const rejected = await send(anna, "POST", route, invalid);
       expect(rejected.status, JSON.stringify(rejected.body)).toBeGreaterThanOrEqual(400);
-      expect(count()).toBe(before);
+      expect(await count()).toBe(before);
     }
     const created = await send<{ ticket: Ticket; onBoard: boolean }>(anna, "POST", route, input);
     expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -633,12 +727,13 @@ describe("rights and creating from a board", () => {
     const excludedBoard = await board(admin, "Work only", "type != Absence");
     const mismatch = await send(anna, "POST", `/api/v1/boards/${excludedBoard.id}/tickets`, input);
     expect(mismatch.status).toBe(422);
-    expect(count()).toBe(before + 2);
+    expect(await count()).toBe(before + 2);
   });
 
   test("a member creates in the initial column of their team board using only create permissions", async () => {
     const { board, type, frogs } = await world();
     const anna = (await signIn(app, { login: "anna" })).user;
+    await grantScenarioRights(admin, anna, "space-production", { create: ["all"] });
     const teamBoard = await board(admin, "Жабы", "team = Frogs");
     const created = await send<{ ticket: Ticket; onBoard: boolean }>(
       anna,
@@ -649,6 +744,65 @@ describe("rights and creating from a board", () => {
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect(created.body.ticket.values.team).toBe(frogs.id);
     expect(titles(await view(anna, teamBoard.id))).toContain("Первая задача");
+  });
+
+  test("explicit primary team supports member creation with create permissions", async () => {
+    const { board, type, frogs } = await world();
+    const anna = (await signIn(app, { login: "anna" })).user;
+    await grantScenarioRights(admin, anna, "space-production", { create: ["all"] });
+    const all = await board(admin, "All", "");
+    const created = await send<{ ticket: Ticket }>(anna, "POST", `/api/v1/boards/${all.id}/tickets`, {
+      typeId: type("task"),
+      title: "Explicit member team",
+      teamId: frogs.id,
+      zoneId: "Backlog",
+      statusId: "status-task-backlog",
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.ticket.values.team).toBe(frogs.id);
+  });
+
+  test("explicit primary team overrides a different primary team filter default", async () => {
+    const { board, type, pigs } = await world();
+    const all = await board(admin, "Shared", "team = Frogs or type = Story");
+    const created = await send<{ ticket: Ticket }>(admin, "POST", `/api/v1/boards/${all.id}/tickets`, {
+      typeId: type("story"),
+      title: "Explicit other team",
+      teamId: pigs.id,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.ticket.values.team).toBe(pigs.id);
+  });
+
+  test("explicit primary team errors and incompatible filters roll back creation", async () => {
+    const { board, type, pigs } = await world();
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const all = await board(admin, "All", "");
+    const frogsOnly = await board(admin, "Frogs only", "team = Frogs");
+    const count = async () => ((await app.db.prepare("SELECT count(*) AS n FROM tickets").get()) as { n: number }).n;
+    const before = await count();
+    const denied = await send(anna, "POST", `/api/v1/boards/${all.id}/tickets`, {
+      typeId: type("task"),
+      title: "Denied foreign team",
+      teamId: pigs.id,
+    });
+    expect(denied.status, JSON.stringify(denied.body)).toBe(403);
+    expect(await count()).toBe(before);
+    const invalid = await send(admin, "POST", `/api/v1/boards/${all.id}/tickets`, {
+      typeId: type("task"),
+      title: "Invalid team",
+      teamId: "missing-team",
+    });
+    expect(invalid.status).toBeGreaterThanOrEqual(400);
+    expect(invalid.status).toBeLessThan(500);
+    expect(await count()).toBe(before);
+    const mismatch = await send(admin, "POST", `/api/v1/boards/${frogsOnly.id}/tickets`, {
+      typeId: type("task"),
+      title: "Mismatching team",
+      teamId: pigs.id,
+    });
+    expect(mismatch.status, JSON.stringify(mismatch.body)).toBe(422);
+    expect(await count()).toBe(before);
   });
 
   test("«Create» on the Frogs board takes the team from the filter, so the card lands on the board", async () => {
@@ -676,6 +830,12 @@ describe("rights and creating from a board", () => {
       { typeId: type("task"), title: "Дочерняя задача на доске", parentKey: parent.key },
     );
     expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const all = await board(admin, "Связи карточек", 'space = "production"');
+    const links = await view(admin, all.id);
+    const parentCard = links.cards.find((c) => c.id === parent.id);
+    expect((parentCard?.children ?? parentCard?.sharedWork?.parts)?.map((item) => item.key)).toEqual([
+      created.body.ticket.key,
+    ]);
     expect(created.body).toMatchObject({
       ticket: { relations: { parents: [{ key: parent.key }] }, values: { team: frogs.id } },
       onBoard: true,
@@ -795,21 +955,25 @@ describe("lanes, chips and links", () => {
     const { frogs, create, board } = await world();
     const db = app.db;
     const now = Date.now();
-    db.prepare(
-      `INSERT INTO dimensions (id, key, name, kind, source, multiple, is_system, is_test, created_at, updated_at)
+    await db
+      .prepare(
+        `INSERT INTO dimensions (id, key, name, kind, source, multiple, is_system, is_test, created_at, updated_at)
        VALUES ('dim-location', 'location', 'Локация', 'list', NULL, 0, 0, 0, ?, ?)`,
-    ).run(now, now);
-    db.prepare(
-      "INSERT INTO dimension_options (id, dimension_id, label, position) VALUES ('opt-swamp', 'dim-location', 'Болото', 0)",
-    ).run();
-    db.prepare(
-      `INSERT INTO ticket_fields (id, key, name, kind, multiple, scale_id, dimension_id, is_system, is_test, created_at, updated_at)
+      )
+      .run(now, now);
+    await db
+      .prepare(
+        "INSERT INTO dimension_options (id, dimension_id, label, position) VALUES ('opt-swamp', 'dim-location', 'Болото', 0)",
+      )
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO ticket_fields (id, key, name, kind, multiple, scale_id, dimension_id, is_system, is_test, created_at, updated_at)
        VALUES ('field-location', 'location', 'Локация', 'dimension', 0, NULL, 'dim-location', 0, 0, ?, ?)`,
-    ).run(now, now);
+      )
+      .run(now, now);
     const swamp = await create("Квест на болоте", "story", { values: { team: frogs.id } });
-    db.prepare("UPDATE tickets SET field_values = json_set(field_values, '$.location', 'opt-swamp') WHERE key = ?").run(
-      swamp.key,
-    );
+    await seedFieldValues(app, swamp.id, { location: "opt-swamp" });
     await create("Без локации", "story", { values: { team: frogs.id } });
     const frogsBoard = await board(admin, "Жабы", "team = Frogs", undefined, {
       lanes: "field:location",

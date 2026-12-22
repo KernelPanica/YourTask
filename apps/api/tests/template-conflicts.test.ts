@@ -43,7 +43,7 @@ for (const kind of ["board", "space"] as const) {
     `${kind} template PATCH fences an overlapping PostgreSQL route writer`,
     async () => {
       const { admin, headers, template, url, send } = await fixture(kind);
-      const schema = app.db.prepare("SELECT current_schema() AS name").get() as { name: string };
+      const schema = (await app.db.prepare("SELECT current_schema() AS name").get()) as { name: string };
       const databaseUrl = new URL(process.env.TEST_POSTGRES_SUITE_URL!);
       databaseUrl.searchParams.set("options", `-csearch_path=${schema.name},public`);
       const prepare = app.db.prepare.bind(app.db);
@@ -54,7 +54,7 @@ for (const kind of ["board", "space"] as const) {
         const statement = prepare(sql);
         if (sql.startsWith(`UPDATE ${kind}_templates SET`)) {
           const run = statement.run.bind(statement);
-          statement.run = (...args: unknown[]) => {
+          statement.run = async (...args: unknown[]) => {
             if (!raced) {
               raced = true;
               const child = spawnSync(
@@ -97,7 +97,7 @@ for (const kind of ["board", "space"] as const) {
                 body: { name: "Concurrent winner", version: 2 },
               });
             }
-            return run(...args);
+            return await run(...args);
           };
         }
         return statement;

@@ -3,14 +3,14 @@ import { requireSuperadmin } from "../auth/sessions.js";
 import { problemResponses } from "../errors.js";
 import type { backupService, BackupSettings } from "./service.js";
 
-type Service = ReturnType<typeof backupService>;
+type Service = Awaited<ReturnType<typeof backupService>>;
 export const backupRoutes: FastifyPluginAsync<{ service: Service }> = async (app, { service }) => {
   app.get(
     "/api/v1/admin/backup",
     { schema: { tags: ["admin"], summary: "Backup settings and latest execution", response: { ...problemResponses } } },
     async (request) => {
       requireSuperadmin(request);
-      return service.state();
+      return await service.state();
     },
   );
   app.patch(
@@ -33,7 +33,7 @@ export const backupRoutes: FastifyPluginAsync<{ service: Service }> = async (app
     },
     async (request) => {
       const auth = requireSuperadmin(request);
-      return service.patch(request.body as Partial<BackupSettings>, auth.realUser);
+      return await service.patch(request.body as Partial<BackupSettings>, auth.user);
     },
   );
   app.post(
@@ -41,7 +41,7 @@ export const backupRoutes: FastifyPluginAsync<{ service: Service }> = async (app
     { schema: { tags: ["admin"], summary: "Start an encrypted backup", response: { ...problemResponses } } },
     async (request, reply) => {
       const auth = requireSuperadmin(request);
-      return reply.code(202).send(service.run(auth.realUser));
+      return reply.code(202).send(await service.run(auth.user));
     },
   );
 };

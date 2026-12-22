@@ -119,6 +119,21 @@ describe("sessions can be revoked", () => {
 });
 
 describe("session inactivity", () => {
+  test("a default sign-in survives 13 idle days, but activity does not extend the 14-day deadline", async () => {
+    app = await createTestApp();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const { user, response } = await signIn(app);
+    expect(String(response.headers["set-cookie"])).toContain("Max-Age=1209600");
+    const deadline = now + 14 * 86_400_000;
+    clock.mockReturnValue(now + 13 * 86_400_000);
+    const active = await me(user);
+    expect(active.statusCode).toBe(200);
+    expect(active.json().session.expiresAt).toBe(new Date(deadline).toISOString());
+    clock.mockReturnValue(deadline);
+    expect((await me(user)).statusCode).toBe(401);
+  });
+
   test("inactive sessions are rejected and hidden, while recent activity extends the idle window", async () => {
     app = await createTestApp({ sessionIdleMinutes: 5 });
     const first = (await signIn(app)).user;
@@ -155,9 +170,9 @@ test("non-touching validation cannot keep an idle session alive", async () => {
   const token = user.jar.get("yourtask_session");
   const started = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(started + 4 * 60_000);
-  expect(store.resolve(token, false)).not.toBeNull();
+  expect(await store.resolve(token, false)).not.toBeNull();
   clock.mockReturnValue(started + 5 * 60_000);
-  expect(store.resolve(token, false)).toBeNull();
+  expect(await store.resolve(token, false)).toBeNull();
 });
 
 test("integrated bulk revocation marks only the selected user's sessions", async () => {
@@ -168,21 +183,21 @@ test("integrated bulk revocation marks only the selected user's sessions", async
   const a = (await me(first)).json().session.id,
     b = (await me(second)).json().session.id;
   const other = (await me(outsider)).json().session.id;
-  const marker = (id: string) =>
-    app.db.prepare("SELECT revoked_at AS marker FROM sessions WHERE id=?").get(id) as { marker: number | null };
+  const marker = async (id: string) =>
+    (await app.db.prepare("SELECT revoked_at AS marker FROM sessions WHERE id=?").get(id)) as { marker: number | null };
   expect(
     (await first.request("POST", "/api/v1/me/sessions/revoke-others", undefined, await csrf(first))).json(),
   ).toEqual({ revoked: 1 });
-  expect(marker(a).marker).toBeNull();
-  expect(marker(b).marker).not.toBeNull();
-  expect(marker(other).marker).toBeNull();
+  expect((await marker(a)).marker).toBeNull();
+  expect((await marker(b)).marker).not.toBeNull();
+  expect((await marker(other)).marker).toBeNull();
   expect((await me(second)).statusCode).toBe(401);
   expect((await me(outsider)).statusCode).toBe(200);
   expect((await first.request("POST", "/api/v1/me/sessions/revoke-all", undefined, await csrf(first))).json()).toEqual({
     revoked: 1,
   });
-  expect(marker(a).marker).not.toBeNull();
-  expect(marker(other).marker).toBeNull();
+  expect((await marker(a)).marker).not.toBeNull();
+  expect((await marker(other)).marker).toBeNull();
   expect((await me(first)).statusCode).toBe(401);
   expect((await me(outsider)).statusCode).toBe(200);
 });

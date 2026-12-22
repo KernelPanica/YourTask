@@ -29,10 +29,12 @@ test("first app visit is atomic and persists across new sessions and clients", a
 test("skip and completion stay on the account; replay does not reset first visit", async () => {
   await claim(user);
   expect((await user.request("PUT", outcome, { outcome: "skipped" }, await csrf(user))).statusCode).toBe(204);
-  expect((app.db.prepare("SELECT outcome FROM user_onboarding").get() as { outcome: string }).outcome).toBe("skipped");
+  expect(((await app.db.prepare("SELECT outcome FROM user_onboarding").get()) as { outcome: string }).outcome).toBe(
+    "skipped",
+  );
   expect((await claim(user)).json().show).toBe(false);
   expect((await user.request("PUT", outcome, { outcome: "completed" }, await csrf(user))).statusCode).toBe(204);
-  expect((app.db.prepare("SELECT outcome FROM user_onboarding").get() as { outcome: string }).outcome).toBe(
+  expect(((await app.db.prepare("SELECT outcome FROM user_onboarding").get()) as { outcome: string }).outcome).toBe(
     "completed",
   );
 });
@@ -42,17 +44,17 @@ test("requires authentication, CSRF, and a valid outcome", async () => {
   expect((await user.request("PUT", outcome, { outcome: "reset" }, await csrf(user))).statusCode).toBe(400);
 });
 
-test("migration treats previously signed-in accounts as returning and leaves unused accounts eligible", () => {
+test("migration treats previously signed-in accounts as returning and leaves unused accounts eligible", async () => {
   const db = openDatabase(":memory:");
   try {
-    db.exec("CREATE TABLE users (id text PRIMARY KEY, last_login_at integer)");
-    db.prepare("INSERT INTO users (id, last_login_at) VALUES (?, ?)").run("returning", 1797300000000);
-    db.prepare("INSERT INTO users (id, last_login_at) VALUES (?, ?)").run("unused", null);
-    db.exec(readFileSync(new URL("../drizzle/0046_account_onboarding.sql", import.meta.url), "utf8"));
-    expect(db.prepare("SELECT user_id, visited_at, outcome FROM user_onboarding").all()).toEqual([
+    await db.exec("CREATE TABLE users (id text PRIMARY KEY, last_login_at integer)");
+    await db.prepare("INSERT INTO users (id, last_login_at) VALUES (?, ?)").run("returning", 1797300000000);
+    await db.prepare("INSERT INTO users (id, last_login_at) VALUES (?, ?)").run("unused", null);
+    await db.exec(readFileSync(new URL("../drizzle/0046_account_onboarding.sql", import.meta.url), "utf8"));
+    expect(await db.prepare("SELECT user_id, visited_at, outcome FROM user_onboarding").all()).toEqual([
       { user_id: "returning", visited_at: 1797300000000, outcome: null },
     ]);
   } finally {
-    db.close();
+    await db.close();
   }
 });

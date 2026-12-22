@@ -1,4 +1,5 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
+import { StudioIcon } from "../../components/StudioIcon";
 import { Link } from "react-router-dom";
 import type { HistoryEntry, HistoryValue, Ticket, TicketComment } from "@yourtask/contracts";
 import { useAttachments, useCommentAction, useComments, usePeople, useTicketHistory } from "../../api/hooks";
@@ -53,10 +54,10 @@ function Comments({
             <CommentItem comment={comment} key={comment.id} ticket={ticket} />
           ))}
         </ol>
-      ) : (
+      ) : !ticket.permissions.comment ? (
         <p className="ui-field__hint">{t("activity.noComments")}</p>
-      )}
-      <Composer ticket={ticket} />
+      ) : null}
+      {ticket.permissions.comment && <Composer ticket={ticket} />}
     </div>
   );
 }
@@ -65,6 +66,7 @@ function Composer({ ticket }: { ticket: Ticket }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const [body, setBody] = useState("");
+  const composer = useRef<HTMLDetailsElement>(null);
   const { uploads, add, dismiss } = useTicketUploads(ticket.key);
   const attachments = useAttachments(ticket.key);
   const create = useCommentAction<string>(ticket.key, (text) => [
@@ -73,30 +75,58 @@ function Composer({ ticket }: { ticket: Ticket }) {
     { body: text },
   ]);
   return (
-    <details className="ticket-comment-compose">
-      <summary>{t("comment.new")}</summary>
+    <details
+      ref={composer}
+      className="ticket-comment-compose"
+      onToggle={(event) => {
+        if (event.currentTarget.open)
+          event.currentTarget.querySelector<HTMLElement>('[role="textbox"]')?.focus({ preventScroll: true });
+      }}
+    >
+      <summary>
+        <StudioIcon name="ChatCircle" size={17} />
+        {t("comment.new")}
+        <StudioIcon name="CaretDown" size={14} />
+      </summary>
       <form
         className="form-stack comment-composer"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            if (body.trim() && !create.isPending) event.currentTarget.requestSubmit();
+          }
+        }}
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
-          if (body.trim()) create.mutate(body, { onSuccess: () => setBody("") });
+          if (body.trim() && !create.isPending)
+            create.mutate(body, {
+              onSuccess: () => {
+                setBody("");
+                if (composer.current) {
+                  composer.current.open = false;
+                  composer.current.querySelector("summary")?.focus({ preventScroll: true });
+                }
+              },
+            });
         }}
       >
         <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
         <TicketMarkdownEditor
+          compact
+          readOnly={create.isPending}
           scopeKey={ticket.key + "-new-comment"}
           mentions={{ people: [], tickets: [], attachments: attachments.data?.items ?? [] }}
-          hint={t("comment.hint")}
           label={t("comment.new")}
           onChange={setBody}
-          onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
+          onFiles={ticket.permissions.attach ? async (files) => (await add(files)).map(attachmentMarkdown) : undefined}
           value={body}
         />
         {uploads.map((upload) => (
           <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
         ))}
-        <div className="page-actions">
-          <Button disabled={!body.trim()} loading={create.isPending} type="submit">
+        <div className="comment-composer__footer">
+          <span className="ui-field__hint">{t("comment.hint")}</span>
+          <Button title="Ctrl + Enter" disabled={!body.trim()} loading={create.isPending} type="submit">
             {t("comment.send")}
           </Button>
         </div>
@@ -154,11 +184,14 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
           }}
         >
           <TicketMarkdownEditor
+            compact
             scopeKey={comment.id}
             label={t("comment.edit")}
             onChange={setText}
             value={text}
-            onFiles={async (files) => (await add(files)).map(attachmentMarkdown)}
+            onFiles={
+              ticket.permissions.attach ? async (files) => (await add(files)).map(attachmentMarkdown) : undefined
+            }
             mentions={{ ...comment.mentions, attachments: attachments.data?.items ?? [] }}
           />
           {uploads.map((upload) => (
@@ -216,14 +249,14 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
               {t("comment.delete")}
             </Button>
           ) : null}
-          {!comment.createdTicket ? (
+          {ticket.permissions.create && !comment.createdTicket ? (
             <Button onClick={() => setMaking(!making)} variant="ghost">
               {t("comment.makeTicket")}
             </Button>
           ) : null}
         </div>
       ) : null}
-      {making && !comment.createdTicket ? (
+      {making && ticket.permissions.create && !comment.createdTicket ? (
         <form
           className="inline-form"
           onSubmit={(event) => {

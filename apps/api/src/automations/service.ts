@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { folded as tagKey } from "../tags/service.js";
 import { PRIORITIES, type Priority } from "@yourtask/contracts";
 import { notifier, type NotifyEvent } from "../notifications/service.js";
@@ -9,10 +10,11 @@ import { orm } from "../db/index.js";
 import { users } from "../db/schema.js";
 import type { UserRow } from "../auth/sessions.js";
 import { accessService, forbidden } from "../access/service.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import { AppError } from "../errors.js";
-import { ticketService, type TicketRow } from "../tickets/service.js";
-import { commentService } from "../tickets/comments.js";
+import type { TicketService, TicketRow } from "../tickets/service.js";
+import { createCommentService } from "../tickets/comment-service.js";
+import type { HistoryActor } from "../tickets/history.js";
 import { historyService } from "../tickets/history.js";
 import { recordSecurityEvent } from "../security/audit.js";
 
@@ -53,7 +55,7 @@ interface RuleRow {
   updated_at: number;
 }
 const select = "SELECT r.*, u.name AS author_name FROM automation_rules r JOIN users u ON u.id = r.author_id";
-const active = new WeakSet<Database>();
+const active = new AsyncLocalStorage<Database>();
 const invalid = (message: string): never => {
   throw new AppError(400, "validation_failed", message);
 };
@@ -130,96 +132,100 @@ const project = (row: RuleRow) => ({
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
-export function requireAutomationAdmin(db: Database, viewer: UserRow, spaceId: string) {
-  requireVisibleSpace(db, viewer, spaceId);
-  if (viewer.deactivatedAt || !accessService(db).spaceRights(viewer, spaceId).has("automation"))
+export async function requireAutomationAdmin(db: Database, viewer: UserRow, spaceId: string) {
+  await requireVisibleSpace(db, viewer, spaceId);
+  if (viewer.deactivatedAt || !(await accessService(db).spaceRights(viewer, spaceId)).has("automation"))
     throw forbidden("automation");
 }
 export function automationService(db: Database) {
-  function find(spaceId: string, id: string) {
-    const row = db.prepare(`${select} WHERE r.space_id = ? AND r.id = ?`).get(spaceId, id) as RuleRow | undefined;
+  async function find(spaceId: string, id: string) {
+    const row = (await db.prepare(`${select} WHERE r.space_id = ? AND r.id = ?`).get(spaceId, id)) as
+      | RuleRow
+      | undefined;
     if (!row) throw new AppError(404, "not_found", "Automation rule not found");
     return row;
   }
   return {
-    list(viewer: UserRow, spaceId: string) {
-      requireAutomationAdmin(db, viewer, spaceId);
-      return (db.prepare(`${select} WHERE r.space_id = ? ORDER BY r.created_at, r.id`).all(spaceId) as RuleRow[]).map(
-        project,
-      );
+    async list(viewer: UserRow, spaceId: string) {
+      await requireAutomationAdmin(db, viewer, spaceId);
+      return (
+        (await db.prepare(`${select} WHERE r.space_id = ? ORDER BY r.created_at, r.id`).all(spaceId)) as RuleRow[]
+      ).map(project);
     },
-    save(viewer: UserRow, spaceId: string, input: RuleInput, id?: string) {
-      if (viewer.lensProfileId)
-        throw new AppError(403, "view_as_read_only", "Leave View as to change automation rules");
-      requireAutomationAdmin(db, viewer, spaceId);
+    async save(viewer: UserRow, spaceId: string, input: RuleInput, id?: string) {
+      await requireAutomationAdmin(db, viewer, spaceId);
       validate(input);
-      if (id) find(spaceId, id);
+      if (id) await find(spaceId, id);
       if (
         input.conditions.typeId &&
-        !db.prepare("SELECT id FROM ticket_types WHERE id = ?").get(input.conditions.typeId)
+        !(await db.prepare("SELECT id FROM ticket_types WHERE id = ?").get(input.conditions.typeId))
       )
         invalid("Unknown ticket type");
       if (
         input.conditions.statusId &&
-        !db.prepare("SELECT id FROM scheme_statuses WHERE id = ?").get(input.conditions.statusId)
+        !(await db.prepare("SELECT id FROM scheme_statuses WHERE id = ?").get(input.conditions.statusId))
       )
         invalid("Unknown status");
       for (const action of [input.action, ...(input.additionalActions ?? [])]) {
         const userId = action.kind === "assign" ? action.assigneeId : action.kind === "watch" ? action.userId : null;
-        if (userId && !db.prepare("SELECT id FROM users WHERE id = ? AND deactivated_at IS NULL").get(userId))
+        if (userId && !(await db.prepare("SELECT id FROM users WHERE id = ? AND deactivated_at IS NULL").get(userId)))
           invalid("Action target is unavailable");
       }
       const key = id ?? randomUUID();
       const now = Date.now();
-      db.transaction(() => {
+      await db.transaction(async () => {
         if (id)
-          db.prepare(
-            "UPDATE automation_rules SET name=?, enabled=?, event=?, conditions=?, action=?, author_id=?, updated_at=? WHERE id=? AND space_id=?",
-          ).run(
-            input.name.trim(),
-            Number(input.enabled),
-            input.event,
-            JSON.stringify(input.conditions),
-            serializeActions(input),
-            viewer.id,
-            now,
-            key,
-            spaceId,
-          );
+          await db
+            .prepare(
+              "UPDATE automation_rules SET name=?, enabled=?, event=?, conditions=?, action=?, author_id=?, updated_at=? WHERE id=? AND space_id=?",
+            )
+            .run(
+              input.name.trim(),
+              Number(input.enabled),
+              input.event,
+              JSON.stringify(input.conditions),
+              serializeActions(input),
+              viewer.id,
+              now,
+              key,
+              spaceId,
+            );
         else
-          db.prepare(
-            "INSERT INTO automation_rules (id, space_id, name, enabled, event, conditions, action, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          ).run(
-            key,
-            spaceId,
-            input.name.trim(),
-            Number(input.enabled),
-            input.event,
-            JSON.stringify(input.conditions),
-            serializeActions(input),
-            viewer.id,
-            now,
-            now,
-          );
-        recordSecurityEvent(db, viewer, id ? "automation.updated" : "automation.created", {
+          await db
+            .prepare(
+              "INSERT INTO automation_rules (id, space_id, name, enabled, event, conditions, action, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .run(
+              key,
+              spaceId,
+              input.name.trim(),
+              Number(input.enabled),
+              input.event,
+              JSON.stringify(input.conditions),
+              serializeActions(input),
+              viewer.id,
+              now,
+              now,
+            );
+        await recordSecurityEvent(db, viewer, id ? "automation.updated" : "automation.created", {
           ruleId: key,
           spaceId,
           enabled: input.enabled,
         });
       })();
-      return project(find(spaceId, key));
+      return project(await find(spaceId, key));
     },
-    runs(viewer: UserRow, spaceId: string, id: string) {
-      requireAutomationAdmin(db, viewer, spaceId);
-      find(spaceId, id);
-      const rows = db
+    async runs(viewer: UserRow, spaceId: string, id: string) {
+      await requireAutomationAdmin(db, viewer, spaceId);
+      await find(spaceId, id);
+      const rows = (await db
         .prepare(
           `SELECT r.id, t.id AS "ticketId", t.key AS "ticketKey", r.actor_id AS "actorId", u.name AS "actorName", r.at, r.result, r.detail
           FROM automation_runs r JOIN users u ON u.id = r.actor_id
           LEFT JOIN tickets t ON t.id=r.ticket_id AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")}
           WHERE r.rule_id = ? ORDER BY r.at DESC, r.id DESC LIMIT 50`,
         )
-        .all(id) as {
+        .all(id)) as {
         id: string;
         ticketId: string | null;
         ticketKey: string | null;
@@ -229,7 +235,7 @@ export function automationService(db: Database) {
         result: string;
         detail: string;
       }[];
-      const rights = accessService(db).evaluateMany(viewer, [
+      const rights = await accessService(db).evaluateMany(viewer, [
         ...new Set(rows.flatMap((r) => (r.ticketId ? [r.ticketId] : []))),
       ]);
       return rows.map(({ ticketId, ticketKey, ...row }) => ({
@@ -239,36 +245,43 @@ export function automationService(db: Database) {
     },
   };
 }
-/** Synchronous, transactional event handling; claims and effects commit together. */
-export function runAutomations(
+/** Prevent recursive rules inside this event, independently of other requests. */
+export async function runAutomations(
   db: Database,
   keyPrefix: string,
   ticketId: string,
   event: RuleInput["event"],
   eventId: string,
+  createTickets: (source?: Pick<HistoryActor, "source" | "detail">) => TicketService,
 ) {
-  if (active.has(db)) return;
-  active.add(db);
-  try {
-    const ticket = db.prepare("SELECT * FROM tickets WHERE id = ? AND deleted_at IS NULL").get(ticketId) as
-      | TicketRow
-      | undefined;
-    if (!ticket) return;
-    const unassigned = !db.prepare("SELECT 1 FROM ticket_people WHERE ticket_id=? AND role='assignee'").get(ticketId);
-    const rules = db
-      .prepare(`${select} WHERE r.space_id = ? AND r.enabled = 1 AND r.event = ? ORDER BY r.created_at, r.id`)
-      .all(ticket.space_id, event) as RuleRow[];
+  if (active.getStore() === db) return;
+  return active.run(db, async () => {
+    // Conditions see the same event state even if an earlier rule edits the
+    // ticket. Spaces without matching rules read no ticket body or assignees.
+    const rules = (await db
+      .prepare(
+        `SELECT r.*, u.name AS author_name, t.type_id, t.status_id, t.priority, t.tags,
+                CASE WHEN EXISTS (SELECT 1 FROM ticket_people p WHERE p.ticket_id = t.id AND p.role = 'assignee')
+                  THEN 0 ELSE 1 END AS unassigned
+           FROM tickets t JOIN automation_rules r ON r.space_id = t.space_id JOIN users u ON u.id = r.author_id
+          WHERE t.id = ? AND t.deleted_at IS NULL AND r.enabled = 1 AND r.event = ?
+          ORDER BY r.created_at, r.id`,
+      )
+      .all(ticketId, event)) as (RuleRow &
+      Pick<TicketRow, "type_id" | "status_id" | "priority" | "tags"> & {
+        unassigned: number;
+      })[];
     for (const rule of rules) {
       const notifications: NotifyEvent[] = [];
-      db.transaction(() => {
+      await db.transaction(async () => {
         const conditions = JSON.parse(rule.conditions) as RuleInput["conditions"];
         const matches: boolean[] = [];
-        if (conditions.typeId) matches.push(conditions.typeId === ticket.type_id);
-        if (conditions.statusId) matches.push(conditions.statusId === ticket.status_id);
-        if (conditions.priority) matches.push(conditions.priority === ticket.priority);
+        if (conditions.typeId) matches.push(conditions.typeId === rule.type_id);
+        if (conditions.statusId) matches.push(conditions.statusId === rule.status_id);
+        if (conditions.priority) matches.push(conditions.priority === rule.priority);
         if (conditions.tag)
-          matches.push((JSON.parse(ticket.tags) as string[]).map(tagKey).includes(tagKey(conditions.tag)));
-        if (conditions.unassigned !== undefined) matches.push(conditions.unassigned === unassigned);
+          matches.push((JSON.parse(rule.tags) as string[]).map(tagKey).includes(tagKey(conditions.tag)));
+        if (conditions.unassigned !== undefined) matches.push(conditions.unassigned === (rule.unassigned === 1));
         const mode = conditions.match ?? "all";
         if (
           matches.length &&
@@ -276,7 +289,7 @@ export function runAutomations(
         )
           return;
         const id = randomUUID();
-        const claim = db
+        const claim = await db
           .prepare(
             "INSERT INTO automation_runs (id, rule_id, ticket_id, event_id, actor_id, at, result, detail) VALUES (?, ?, ?, ?, ?, ?, 'running', '') ON CONFLICT(rule_id, event_id) DO NOTHING",
           )
@@ -286,92 +299,93 @@ export function runAutomations(
         let detail = "";
         try {
           // A savepoint rolls back partial action effects while retaining the failure log.
-          notifier(db).enter(notifications, () =>
-            db.transaction(() => {
-              const author = orm(db).select().from(users).where(eq(users.id, rule.author_id)).get();
-              if (!author || author.deactivatedAt) throw new AppError(403, "forbidden", "Rule author is unavailable");
-              requireAutomationAdmin(db, author, ticket.space_id);
-              const { action, additionalActions = [] } = parseActions(rule.action);
-              const actions = [action, ...additionalActions];
-              const tickets = ticketService(db, keyPrefix, { source: "rule", detail: `${rule.name} (${rule.id})` });
-              let applied = 0;
-              for (const step of actions) {
-                validateAction(step);
-                const current = tickets.get(author, ticketId);
-                const update = (patch: Omit<Parameters<typeof tickets.update>[2], "version">) =>
-                  tickets.update(author, ticketId, { ...patch, version: current.version });
-                switch (step.kind) {
-                  case "comment":
-                    commentService(db, keyPrefix).create(author, ticketId, step.body);
-                    break;
-                  case "assign":
-                    if (current.people.assignees.length === 1 && current.people.assignees[0]?.id === step.assigneeId)
-                      continue;
-                    update({ people: { assigneeIds: [step.assigneeId] } });
-                    break;
-                  case "unassign":
-                    if (!current.people.assignees.length) continue;
-                    update({ people: { assigneeIds: [] } });
-                    break;
-                  case "watch":
-                    if (current.people.watchers.some((person) => person.id === step.userId)) continue;
-                    update({
-                      people: { watcherIds: [...current.people.watchers.map((person) => person.id), step.userId] },
-                    });
-                    break;
-                  case "priority":
-                    if (current.priority === step.priority) continue;
-                    update({ priority: step.priority as Priority });
-                    break;
-                  case "add_tag":
-                    if (current.tags.some((tag) => tagKey(tag) === tagKey(step.tag))) continue;
-                    update({ tags: [...current.tags, step.tag] });
-                    break;
-                  case "remove_tag":
-                    if (!current.tags.some((tag) => tagKey(tag) === tagKey(step.tag))) continue;
-                    update({ tags: current.tags.filter((tag) => tagKey(tag) !== tagKey(step.tag)) });
-                    break;
+          await notifier(db).enter(
+            notifications,
+            async () =>
+              await db.transaction(async () => {
+                const author = await orm(db).select().from(users).where(eq(users.id, rule.author_id)).get();
+                if (!author || author.deactivatedAt) throw new AppError(403, "forbidden", "Rule author is unavailable");
+                await requireAutomationAdmin(db, author, rule.space_id);
+                const { action, additionalActions = [] } = parseActions(rule.action);
+                const actions = [action, ...additionalActions];
+                const tickets = createTickets({ source: "rule", detail: `${rule.name} (${rule.id})` });
+                let applied = 0;
+                for (const step of actions) {
+                  validateAction(step);
+                  const current = await tickets.get(author, ticketId);
+                  const update = async (patch: Omit<Parameters<typeof tickets.update>[2], "version">) =>
+                    await tickets.update(author, ticketId, { ...patch, version: current.version });
+                  switch (step.kind) {
+                    case "comment":
+                      await createCommentService(db, keyPrefix, createTickets()).create(author, ticketId, step.body);
+                      break;
+                    case "assign":
+                      if (current.people.assignees.length === 1 && current.people.assignees[0]?.id === step.assigneeId)
+                        continue;
+                      await update({ people: { assigneeIds: [step.assigneeId] } });
+                      break;
+                    case "unassign":
+                      if (!current.people.assignees.length) continue;
+                      await update({ people: { assigneeIds: [] } });
+                      break;
+                    case "watch":
+                      if (current.people.watchers.some((person) => person.id === step.userId)) continue;
+                      await update({
+                        people: { watcherIds: [...current.people.watchers.map((person) => person.id), step.userId] },
+                      });
+                      break;
+                    case "priority":
+                      if (current.priority === step.priority) continue;
+                      await update({ priority: step.priority as Priority });
+                      break;
+                    case "add_tag":
+                      if (current.tags.some((tag) => tagKey(tag) === tagKey(step.tag))) continue;
+                      await update({ tags: [...current.tags, step.tag] });
+                      break;
+                    case "remove_tag":
+                      if (!current.tags.some((tag) => tagKey(tag) === tagKey(step.tag))) continue;
+                      await update({ tags: current.tags.filter((tag) => tagKey(tag) !== tagKey(step.tag)) });
+                      break;
+                  }
+                  applied++;
                 }
-                applied++;
-              }
-              if (!applied) {
-                result = "skipped";
-                detail = actions.length === 1 && action.kind === "assign" ? "Already assigned" : "No changes required";
-                return;
-              }
-              historyService(db).record(
-                ticketId,
-                { id: author.id, name: author.name, source: "rule", detail: `${rule.name} (${rule.id})` },
-                [
-                  {
-                    field: "automation",
-                    from: null,
-                    to: {
-                      raw: id,
-                      text:
-                        actions.length > 1
-                          ? "Actions applied by rule"
-                          : action.kind === "comment"
-                            ? "Comment added by rule"
-                            : action.kind === "assign"
-                              ? "Assignee set by rule"
-                              : "Ticket updated by rule",
+                if (!applied) {
+                  result = "skipped";
+                  detail =
+                    actions.length === 1 && action.kind === "assign" ? "Already assigned" : "No changes required";
+                  return;
+                }
+                await historyService(db).record(
+                  ticketId,
+                  { id: author.id, name: author.name, source: "rule", detail: `${rule.name} (${rule.id})` },
+                  [
+                    {
+                      field: "automation",
+                      from: null,
+                      to: {
+                        raw: id,
+                        text:
+                          actions.length > 1
+                            ? "Actions applied by rule"
+                            : action.kind === "comment"
+                              ? "Comment added by rule"
+                              : action.kind === "assign"
+                                ? "Assignee set by rule"
+                                : "Ticket updated by rule",
+                      },
                     },
-                  },
-                ],
-              );
-            })(),
+                  ],
+                );
+              })(),
           );
         } catch (error) {
           notifications.length = 0;
           result = "failed";
           detail = error instanceof AppError ? error.code : "internal_error";
         }
-        db.prepare("UPDATE automation_runs SET result = ?, detail = ? WHERE id = ?").run(result, detail, id);
+        await db.prepare("UPDATE automation_runs SET result = ?, detail = ? WHERE id = ?").run(result, detail, id);
       })();
-      for (const notification of notifications) notifier(db).publish(notification);
+      for (const notification of notifications) await notifier(db).publish(notification);
     }
-  } finally {
-    active.delete(db);
-  }
+  });
 }

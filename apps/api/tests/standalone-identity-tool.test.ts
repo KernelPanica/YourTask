@@ -7,14 +7,14 @@ import { openDatabase, migrate, orm } from "../src/db/index.js";
 import { provisionUser } from "../src/users/service.js";
 import { repoRoot } from "../src/config.js";
 
-test("offline identity mapping previews, preserves the user and rights, audits and refuses collisions", () => {
+test("offline identity mapping previews, preserves the user and rights, audits and refuses collisions", async () => {
   const directory = mkdtempSync(join(tmpdir(), "yourtask-identity-tool-"));
   const path = join(directory, "yourtask.db");
   const db = openDatabase(path);
   try {
-    migrate(db);
-    migrate(db);
-    const user = provisionUser(
+    await migrate(db);
+    await migrate(db);
+    const user = await provisionUser(
       orm(db),
       {
         subject: "legacy-admin",
@@ -41,10 +41,10 @@ test("offline identity mapping previews, preserves the user and rights, audits a
       );
     const preview = command();
     expect(preview.status, preview.stderr).toBe(0);
-    expect(db.prepare("SELECT COUNT(*) AS n FROM identity_bindings").get()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM identity_bindings").get()).toEqual({ n: 0 });
     const apply = command("--apply");
     expect(apply.status, apply.stderr).toBe(0);
-    const returning = provisionUser(
+    const returning = await provisionUser(
       orm(db),
       { subject: "new-subject", email: "changed@example.org", name: "Renamed", method: "password", mfa: true },
       [],
@@ -53,8 +53,10 @@ test("offline identity mapping previews, preserves the user and rights, audits a
     expect(returning.id).toBe(user.id);
     expect(returning.role).toBe("superadmin");
     expect(returning.yourspaceSubject).toBe("legacy-admin");
-    expect(db.prepare("SELECT action FROM security_events WHERE action = 'auth.identity_link'").all()).toHaveLength(1);
-    const other = provisionUser(
+    expect(
+      await db.prepare("SELECT action FROM security_events WHERE action = 'auth.identity_link'").all(),
+    ).toHaveLength(1);
+    const other = await provisionUser(
       orm(db),
       { subject: "another", email: "admin@example.org", name: "Other", method: "password", mfa: true },
       [],
@@ -73,9 +75,9 @@ test("offline identity mapping previews, preserves the user and rights, audits a
     );
     expect(collision.status).not.toBe(0);
     expect(collision.stderr).toContain("already belongs to another");
-    expect(db.prepare("SELECT COUNT(*) AS n FROM identity_bindings").get()).toEqual({ n: 1 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM identity_bindings").get()).toEqual({ n: 1 });
   } finally {
-    db.close();
+    await db.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });

@@ -70,24 +70,21 @@ test("a newcomer sees a real team board, creates the first ticket and controls t
 
     await newcomer.goto(page.url());
     const boardTip = newcomer.getByTestId("onboarding-board");
-    await newcomer.getByRole("button", { name: "Вид и фильтры", exact: true }).click();
+    await newcomer.getByRole("button", { name: "Вид доски", exact: true }).click();
     await newcomer.getByText("Как это работает?", { exact: true }).click();
     await expect(boardTip).toBeVisible();
     await expect(boardTip.getByRole("link")).toHaveAttribute("href", `/tickets/${existing.key}`);
     await expect(newcomer.getByRole("article", { name: /Подготовить материалы команды/ }).first()).toBeVisible();
 
     await newcomer.keyboard.press("Escape");
-    await newcomer
-      .getByRole("button", { name: /^(Создать|Создать в «Discovery»)$/ })
-      .first()
-      .click();
+    await newcomer.getByRole("button", { name: "Создать в «Бэклог»" }).first().click();
     const create = newcomer.getByRole("dialog");
     await create.getByText("Как это работает?", { exact: true }).click();
     await expect(create.getByTestId("onboarding-create")).toBeVisible();
     await create.getByLabel("Название", { exact: true }).fill("Мой первый тикет");
     await create.getByRole("button", { name: "Создать", exact: true }).click();
     await expect(newcomer.getByRole("article", { name: /Мой первый тикет/ }).first()).toBeVisible();
-    await newcomer.getByRole("button", { name: "Вид и фильтры", exact: true }).click();
+    await newcomer.getByRole("button", { name: "Вид доски", exact: true }).click();
     await newcomer.getByText("Как это работает?", { exact: true }).click();
     await boardTip.getByRole("button", { name: "Выключить подсказки" }).click();
     await newcomer.reload();
@@ -98,7 +95,7 @@ test("a newcomer sees a real team board, creates the first ticket and controls t
     await newcomer.getByRole("link", { name: "Профиль", exact: true }).click();
     await newcomer.getByTestId("onboarding-enabled").check();
     await newcomer.goto(page.url());
-    await newcomer.getByRole("button", { name: "Вид и фильтры", exact: true }).click();
+    await newcomer.getByRole("button", { name: "Вид доски", exact: true }).click();
     await newcomer.getByText("Как это работает?", { exact: true }).click();
     await expect(boardTip).toBeVisible();
     await newcomer.keyboard.press("Escape");

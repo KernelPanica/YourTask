@@ -8,6 +8,7 @@
 export const RIGHTS = [
   "view",
   "comment",
+  "attach",
   "create",
   "edit",
   "status",
@@ -24,6 +25,12 @@ export const RIGHTS = [
   "automation",
   "wip_override",
   "grant",
+  "delegate",
+  "plan",
+  "view_absence_reason",
+  "manage_roles",
+  "manage_types",
+  "administer",
   "org",
   "purge",
   "restore",
@@ -38,24 +45,96 @@ export type Right = (typeof RIGHTS)[number];
  * Где действует право внутри места выдачи:
  * - all — все тикеты места;
  * - team — тикеты своей фичекоманды;
+ * - managed_team — только фичекоманды, которыми человек руководит;
  * - stream — тикеты своего стрима (колодца) в любой команде;
  * - no_team — тикеты своего стрима без фичекоманды (атомарные задачи и реквесты колодца);
  * - own — свои объекты (доски, строка справочника);
  * - own_queued — свои тикеты, пока они в очереди;
  * - own_deleted — удалённое самим человеком (корзина, YT-14).
  */
-export const RIGHT_SCOPES = ["all", "team", "stream", "no_team", "own", "own_queued", "own_deleted"] as const;
+export const RIGHT_SCOPES = [
+  "all",
+  "team",
+  "managed_team",
+  "stream",
+  "no_team",
+  "own",
+  "own_queued",
+  "own_deleted",
+] as const;
 export type RightScope = (typeof RIGHT_SCOPES)[number];
 
 export type ProfileRights = Partial<Record<Right, RightScope[]>>;
+
+export type SpacePolicy = "open" | "direct" | "pm";
+export interface DirectoryRole {
+  id: string;
+  system: boolean;
+  key: string;
+  name: string;
+  rights: ProfileRights;
+  rank: number;
+  canAssign: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  custom: boolean;
+  count: number;
+}
+export interface ScopedRole {
+  global?: boolean;
+  restrictedBranch?: boolean;
+  grantId: string;
+  roleId: string;
+  branchKey: string | null;
+  fieldKey: string | null;
+  fieldValueName: string | null;
+  personal: boolean;
+  canRevoke: boolean;
+}
+export interface RolePerson {
+  scoped?: ScopedRole[];
+  id: string;
+  name: string;
+  login: string;
+  active: boolean;
+  canManage: boolean;
+  administrator?: boolean;
+  canAssignAdministrator?: boolean;
+  roleIds: string[];
+  inheritedIds: string[];
+  lockedIds: string[];
+  rights: ProfileRights;
+}
+export interface RoleDirectory {
+  spaceId: string;
+  pmClaimUnassigned: boolean;
+  canDesign: boolean;
+  canAssignAdmin: boolean;
+  roles: DirectoryRole[];
+  people: RolePerson[];
+}
+export interface RoleChange {
+  spaceId: string;
+  userId: string;
+  expected: string[];
+  roleIds: string[];
+}
+/** Preview for one person, without copying every roster to the browser. */
+export interface RoleDestination {
+  spaceId: string;
+  roleIds: string[];
+  inheritedIds: string[];
+  assignableIds: string[];
+}
 
 export interface AccessProfile {
   id: string;
   key: string;
   name: string;
   rights: ProfileRights;
-  /** Готовый профиль R-5.2: правится и копируется, но не удаляется. */
+  /** Стандартную роль можно взять за основу. Она защищена от изменения и удаления. */
   system: boolean;
+  baseRank?: number;
   /** Сколько выдач использует профиль. */
   grants: number;
 }
@@ -66,7 +145,7 @@ export interface AccessProfileInput {
   rights: ProfileRights;
 }
 
-/** Кто получает права. «Лид колодца» и «ПМ команды» берутся из карточки группы (R-2.15). */
+/** Кто получает права. Динамические руководители групп допустимы только для рабочих прав. */
 export const SUBJECT_KINDS = ["person", "team", "guild", "team_pm", "guild_lead", "everyone"] as const;
 export type SubjectKind = (typeof SUBJECT_KINDS)[number];
 
@@ -102,6 +181,16 @@ export interface SecurityEvent {
   actorName: string;
   action: string;
   detail: Record<string, unknown>;
+}
+
+export type AccessReason = "superadmin" | "visibility" | "noView" | "absence" | "archived" | "noGrant";
+export interface PermissionExplanation {
+  allowed: boolean;
+  level: AccessLevel;
+  grants: AccessGrant[];
+  roleNames: string[];
+  reasons: AccessReason[];
+  suggestRole: boolean;
 }
 
 export interface AccessGrantInput {
@@ -140,139 +229,124 @@ export interface VisibilityInput {
 export type TicketPermissions = Record<
   "comment" | "edit" | "status" | "assign" | "dates" | "move" | "trash" | "visibility" | "create" | "export",
   boolean
-> & { frozen?: boolean };
-
-/** «Смотреть как» и «Режим показа»: чьими глазами отвечает API в этой сессии. */
-export interface Lens {
-  kind: "profile" | "person";
-  id: string;
-  name: string;
-  /** Включён «Режим показа» из шапки (профиль), а не разовый «Смотреть как». */
-  show: boolean;
-}
-
-// ---- Готовые профили R-5.2 ----
-
-export const STARTER_PROFILE_KEYS = [
-  "superadmin",
-  "space_admin",
-  "team_pm",
-  "guild_lead",
-  "member",
-  "observer",
-] as const;
-export type StarterProfileKey = (typeof STARTER_PROFILE_KEYS)[number];
-
-const ALL: RightScope[] = ["all"];
-
-/** Матрица R-5.2 построчно: право → значение для шести профилей (null — нет права). */
-export const R52_MATRIX: Record<Right, Record<StarterProfileKey, RightScope[] | null>> = {
-  view: { superadmin: ALL, space_admin: ALL, team_pm: ALL, guild_lead: ALL, member: ALL, observer: ALL },
-  comment: { superadmin: ALL, space_admin: ALL, team_pm: ALL, guild_lead: ALL, member: ALL, observer: ALL },
-  create: { superadmin: ALL, space_admin: ALL, team_pm: ALL, guild_lead: ALL, member: ALL, observer: null },
-  edit: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["stream"],
-    member: ["team"],
-    observer: null,
-  },
-  status: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["no_team"],
-    member: ["team"],
-    observer: null,
-  },
-  assign: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["no_team"],
-    member: ["team"],
-    observer: null,
-  },
-  dates: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["no_team"],
-    member: ["team"],
-    observer: null,
-  },
-  move: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["stream"],
-    member: ["team"],
-    observer: null,
-  },
-  trash: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["stream"],
-    member: ["own_queued"],
-    observer: null,
-  },
-  visibility: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  bulk: { superadmin: ALL, space_admin: ALL, team_pm: ["team"], guild_lead: ["stream"], member: null, observer: null },
-  assistant: { superadmin: ALL, space_admin: ALL, team_pm: ALL, guild_lead: ALL, member: null, observer: null },
-  boards_space: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["own"],
-    member: null,
-    observer: null,
-  },
-  boards_personal: { superadmin: ALL, space_admin: ALL, team_pm: ALL, guild_lead: ALL, member: ALL, observer: ALL },
-  configure: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  automation: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  wip_override: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  // Админ пространства выдаёт права «в своём пространстве»: его выдача и так ограничена местом.
-  grant: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  org: { superadmin: ALL, space_admin: null, team_pm: null, guild_lead: null, member: null, observer: null },
-  purge: { superadmin: ALL, space_admin: null, team_pm: null, guild_lead: null, member: null, observer: null },
-  restore: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["own_deleted"],
-    member: ["own_deleted"],
-    observer: null,
-  },
-  export: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  directory: {
-    superadmin: ALL,
-    space_admin: null,
-    team_pm: ["team"],
-    guild_lead: ["stream"],
-    member: ["own"],
-    observer: null,
-  },
-  tags: { superadmin: ALL, space_admin: ALL, team_pm: null, guild_lead: null, member: null, observer: null },
-  frozen: {
-    superadmin: ALL,
-    space_admin: ALL,
-    team_pm: ["team"],
-    guild_lead: ["stream"],
-    member: null,
-    observer: null,
-  },
+> & {
+  bulk?: boolean;
+  attach?: boolean;
+  archive?: boolean;
+  frozen?: boolean;
+  editTeam?: boolean;
+  firstTeam?: "all" | string[];
 };
 
-/** Права готового профиля из матрицы R-5.2. */
+// Rights describe actions. Rank only controls who may assign or edit roles.
+export const STARTER_PROFILE_KEYS = [
+  "superadmin",
+  "administrator",
+  "space_admin",
+  "guild_lead",
+  "team_pm",
+  "member",
+  "observer",
+  "reader",
+] as const;
+export type StarterProfileKey = (typeof STARTER_PROFILE_KEYS)[number];
+export const WORKING_RIGHTS = ["view", "comment", "attach", "status", "create", "edit", "assign", "dates"] as const;
+const projectRights: Right[] = [
+  ...WORKING_RIGHTS,
+  "move",
+  "trash",
+  "bulk",
+  "boards_space",
+  "boards_personal",
+  "restore",
+  "export",
+  "tags",
+  "frozen",
+  "directory",
+  "automation",
+  "wip_override",
+  "plan",
+];
+const leadRights: Right[] = [...projectRights, "visibility", "configure", "delegate", "manage_roles", "manage_types"];
+const ROLE_ACTIONS: Record<StarterProfileKey, readonly Right[]> = {
+  reader: ["view"],
+  observer: ["view", "comment"],
+  member: ["view", "comment", "attach", "status", "create", "edit"],
+  team_pm: [...projectRights, "delegate", "manage_types"],
+  guild_lead: leadRights,
+  // Pre-existing space owners retain their scope, without global catalogue or system access.
+  space_admin: [
+    ...projectRights,
+    "view_absence_reason",
+    "grant",
+    "visibility",
+    "configure",
+    "assistant",
+    "manage_roles",
+  ],
+  administrator: [...leadRights, "view_absence_reason", "grant", "org", "purge", "assistant", "administer"],
+  superadmin: RIGHTS,
+};
+const managedTicketActions = new Set<Right>([
+  "comment",
+  "attach",
+  "status",
+  "create",
+  "edit",
+  "assign",
+  "dates",
+  "move",
+  "trash",
+  "bulk",
+  "restore",
+  "export",
+  "frozen",
+  "wip_override",
+]);
 export function starterRights(key: StarterProfileKey): ProfileRights {
-  const rights: ProfileRights = {};
-  for (const right of RIGHTS) {
-    const scopes = R52_MATRIX[right][key];
-    if (scopes) rights[right] = [...scopes];
+  return Object.fromEntries(
+    ROLE_ACTIONS[key].map((right) => [
+      right,
+      [key === "team_pm" && managedTicketActions.has(right) ? "managed_team" : "all"],
+    ]),
+  ) as ProfileRights;
+}
+
+/** Each explicit permission covers a named scope, independently of the role's label or identifier. */
+export function roleRank(rights: ProfileRights, baseRank = 30): number {
+  if (baseRank === 90) return 90;
+  if (rights.administer?.includes("all")) return 80;
+  if (rights.manage_roles?.includes("all") || rights.grant?.includes("all")) return 70;
+  if (rights.delegate?.includes("all") || rights.manage_types?.includes("all")) return 60;
+  return baseRank;
+}
+
+/** Management grants must not follow changes to the head of a group. */
+export function hasManagementAuthority(rights: ProfileRights, baseRank = 30): boolean {
+  return (
+    roleRank(rights, baseRank) >= 60 ||
+    (["grant", "delegate", "manage_roles", "manage_types", "administer"] as const).some((right) =>
+      Boolean(rights[right]?.length),
+    )
+  );
+}
+
+/** Legacy space administrators must receive one unfiltered space. */
+export function requiresWholeSpace(rights: ProfileRights): boolean {
+  return Boolean(rights.grant?.length && rights.manage_roles?.length && !rights.administer?.length);
+}
+
+export function mergeRights(entries: Iterable<ProfileRights>): ProfileRights {
+  const result: ProfileRights = {};
+  for (const entry of entries) {
+    for (const right of RIGHTS) {
+      const scopes = entry[right];
+      if (!scopes?.length) continue;
+      const union = new Set([...(result[right] ?? []), ...scopes]);
+      result[right] = union.has("all") ? ["all"] : [...union];
+    }
   }
-  return rights;
+  return result;
 }
 
 // ---- Проверка области ----
@@ -290,6 +364,7 @@ export interface ScopeTicket {
 export interface ScopeContext {
   userId: string;
   teams: ReadonlySet<string>;
+  pmTeams?: ReadonlySet<string>;
   guilds: ReadonlySet<string>;
 }
 
@@ -299,6 +374,8 @@ export function scopeMatches(scope: RightScope, context: ScopeContext, ticket: S
       return true;
     case "team":
       return ticket.team !== null && context.teams.has(ticket.team);
+    case "managed_team":
+      return ticket.team !== null && context.teams.has(ticket.team) && context.pmTeams?.has(ticket.team) === true;
     case "stream":
       return ticket.streams.some((stream) => context.guilds.has(stream));
     case "no_team":

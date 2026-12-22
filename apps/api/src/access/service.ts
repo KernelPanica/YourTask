@@ -1,15 +1,27 @@
-import { jsonEach, jsonExtract } from "../db/product-sql.js";
+import { maskedFieldsFor } from "./field-masks.js";
+import { sqlReadScope } from "./sql-read-scope.js";
+import type { PermissionExplanation } from "@yourtask/contracts";
+import { assignments, memberships, subjectGrants, type AppliedGrant } from "./assignments.js";
+import {
+  applies,
+  effectiveSpaceRights,
+  isApplicationAdministrator,
+  managesCatalogue,
+  managementFor,
+  policyFor,
+  readPolicies,
+  wholeSpace,
+  type Policies,
+} from "./policy.js";
+import { jsonEach } from "../db/product-sql.js";
 import {
   accessLevel,
   RIGHTS,
   rightAllows,
   type AccessLevel,
-  type ProfileRights,
   type Right,
-  type ScopeContext,
   type ScopeTicket,
   type StatusCategory,
-  type SubjectKind,
   type Visibility,
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
@@ -24,41 +36,16 @@ import { json, placeholders } from "../ticket-types/common.js";
  * следующие карточки обязаны проверять доступ только через этот сервис.
  */
 
-export const SUPERADMIN_PROFILE = "profile-superadmin";
-
-interface GrantRow {
-  id: string;
-  subject_kind: SubjectKind;
-  subject_id: string | null;
-  space_id: string | null;
-  branch_id: string | null;
-  field_key: string | null;
-  field_value: string | null;
-  profile_id: string;
-  rights: string;
-}
-
-interface AppliedGrant {
-  grantId: string;
-  profileId: string;
-  rights: ProfileRights;
-  spaceId: string | null;
-  branchId: string | null;
-  fieldKey: string | null;
-  fieldValue: string | null;
-  scope: ScopeContext;
-}
-
 export interface ViewerContext {
   userId: string;
   isTest: boolean;
-  /** Суперадмин вне «Смотреть как»: видит и может всё. */
   superadmin: boolean;
+  policies: Policies;
+  claimDisabled: ReadonlySet<string>;
   grants: AppliedGrant[];
+  pmTeams: Set<string>;
   /** Чем человек допускается к содержимому ограниченного тикета: person:id, team:id, guild:id. */
   allowKeys: Set<string>;
-  coordinated: Set<string>;
-  coordinatorRights: Set<Right>;
 }
 
 /** Факты о тикете, нужные правилам. */
@@ -78,6 +65,8 @@ export interface TicketAccess {
   rights: Set<Right>;
   /** Профили зрителя у этого тикета (для маски полей). */
   profiles: Set<string>;
+  editTeam?: boolean;
+  firstTeam?: "all" | string[];
 }
 
 const NONE: TicketAccess = { level: "none", rights: new Set(), profiles: new Set() };
@@ -87,14 +76,21 @@ const ALL_RIGHTS = new Set<Right>(RIGHTS);
 const RIGHT_TEXT: Record<Right, string> = {
   view: "You cannot see this ticket",
   comment: "You cannot comment on this ticket",
+  attach: "You cannot attach files to this ticket",
+  delegate: "You cannot assign roles in this space",
+  manage_roles: "You cannot manage roles in this space",
+  manage_types: "You cannot manage the shared ticket type catalogue",
+  administer: "You cannot administer the application",
+  plan: "You cannot manage milestones and sprints",
+  view_absence_reason: "This absence reason is private",
   create: "You cannot create tickets here",
-  edit: "You can edit the description and fields only in tickets of your team or stream",
-  status: "Only the team (or the guild lead for tickets without a team) changes the status of this ticket",
-  assign: "Only the team (or the guild lead for tickets without a team) assigns this ticket",
-  dates: "Only the team (or the guild lead for tickets without a team) changes the dates of this ticket",
+  edit: "You cannot edit the description or fields of this ticket",
+  status: "You cannot change the status of this ticket",
+  assign: "You cannot change assignments on this ticket",
+  dates: "You cannot change dates on this ticket",
   move: "You cannot move this ticket in the tree",
   trash: "You cannot delete this ticket",
-  visibility: "Only a superadmin or a space admin changes the visibility",
+  visibility: "You cannot change the visibility of this ticket",
   bulk: "You cannot run bulk operations here",
   assistant: "You cannot run the assistant here",
   boards_space: "You cannot configure the boards of this space",
@@ -103,10 +99,10 @@ const RIGHT_TEXT: Record<Right, string> = {
   automation: "You cannot manage automation rules",
   wip_override: "You cannot override the WIP limit",
   grant: "You cannot grant rights here",
-  org: "Only a superadmin creates spaces and manages the team structure",
-  purge: "Only a superadmin deletes for good",
+  org: "An application administrator manages spaces and team structure",
+  purge: "An application administrator is required for permanent deletion",
   restore: "You cannot restore this ticket",
-  export: "You cannot export here: ask an admin of the space for the «Export» right",
+  export: "You do not have export permission here",
   directory: "You cannot see the people directory",
   tags: "You cannot merge or rename tags",
   frozen: "You cannot change frozen requirements",
@@ -116,99 +112,44 @@ export function forbidden(right: Right): AppError {
   return new AppError(403, "forbidden", RIGHT_TEXT[right]);
 }
 
-export function accessService(db: Database) {
-  const ids = (sql: string, ...params: unknown[]) =>
-    new Set((db.prepare(sql).all(...params) as { id: string }[]).map((row) => row.id));
+// A GET gets its own fresh user row from SessionStore. Reuse its resolved permissions
+// within that one response, never for a write, a live event stream or another request.
+const readContext = new WeakMap<UserRow, ViewerContext>();
 
-  function context(viewer: UserRow): ViewerContext {
-    const lens = viewer.lensProfileId ?? null;
-    const superadmin = viewer.role === "superadmin" && !lens;
-    const memberTeams = ids("SELECT team_id AS id FROM feature_team_members WHERE user_id = ?", viewer.id);
-    const memberGuilds = ids("SELECT guild_id AS id FROM guild_members WHERE user_id = ?", viewer.id);
-    // ПМ и лид берутся из карточки группы: сменили лида — права переехали сами (R-2.15).
-    const pmTeams = ids("SELECT id FROM feature_teams WHERE pm_id = ?", viewer.id);
-    const leadGuilds = ids("SELECT id FROM guilds WHERE lead_id = ?", viewer.id);
-    const teams = new Set([...memberTeams, ...pmTeams]);
-    const guilds = new Set([...memberGuilds, ...leadGuilds]);
-    const rows = db
-      .prepare(
-        `SELECT g.id, g.subject_kind, g.subject_id, g.space_id, g.branch_id, g.field_key, g.field_value, g.profile_id, p.rights
-         FROM access_grants g JOIN access_profiles p ON p.id = g.profile_id
-         WHERE ${viewer.isTest ? "1 = 1" : "g.is_test = 0"} ${lens ? "AND g.profile_id = ? AND g.subject_kind = 'everyone'" : ""}`,
-      )
-      .all(...(lens ? [lens] : [])) as GrantRow[];
-    const grants: AppliedGrant[] = [];
-    for (const row of rows) {
-      let scope: ScopeContext | null = null;
-      const one = (id: string | null, from: Set<string>) => (id ? (from.has(id) ? new Set([id]) : null) : from);
-      switch (row.subject_kind) {
-        case "everyone":
-          scope = { userId: viewer.id, teams, guilds };
-          break;
-        case "person":
-          if (row.subject_id === viewer.id) scope = { userId: viewer.id, teams, guilds };
-          break;
-        case "team": {
-          const set = one(row.subject_id, teams);
-          if (set?.size) scope = { userId: viewer.id, teams: set, guilds };
-          break;
-        }
-        case "guild": {
-          const set = one(row.subject_id, guilds);
-          if (set?.size) scope = { userId: viewer.id, teams, guilds: set };
-          break;
-        }
-        case "team_pm": {
-          const set = one(row.subject_id, pmTeams);
-          if (set?.size) scope = { userId: viewer.id, teams: set, guilds };
-          break;
-        }
-        case "guild_lead": {
-          const set = one(row.subject_id, leadGuilds);
-          if (set?.size) scope = { userId: viewer.id, teams, guilds: set };
-          break;
-        }
-      }
-      if (!scope) continue;
-      grants.push({
-        grantId: row.id,
-        profileId: row.profile_id,
-        rights: json<ProfileRights>(row.rights, {}),
-        spaceId: row.space_id,
-        branchId: row.branch_id,
-        fieldKey: row.field_key,
-        fieldValue: row.field_value,
-        scope,
-      });
-    }
-    // Под линзой роли зритель — «типичный носитель роли»: личных допусков к скрытым тикетам у него нет.
-    const allowKeys = lens
-      ? new Set<string>()
-      : new Set([
-          `person:${viewer.id}`,
-          ...[...teams].map((id) => `team:${id}`),
-          ...[...guilds].map((id) => `guild:${id}`),
-        ]);
-    const coordinated = lens
-      ? new Set<string>()
-      : ids(
-          `SELECT id FROM tickets WHERE deleted_at IS NULL AND ${jsonExtract(db)}(field_values, '$.team') IS NULL AND ${jsonExtract(db)}(field_values, '$.coordinator') = ?`,
-          viewer.id,
-        );
-    const pmProfile = db.prepare("SELECT rights FROM access_profiles WHERE id = 'profile-team-pm'").get() as
-      | { rights: string }
-      | undefined;
-    const pmRights = json<ProfileRights>(pmProfile?.rights ?? "{}", {});
-    const coordinatorRights = new Set<Right>(RIGHTS.filter((right) => (pmRights[right]?.length ?? 0) > 0));
-    return { userId: viewer.id, isTest: viewer.isTest, superadmin, grants, allowKeys, coordinated, coordinatorRights };
+export function accessService(db: Database) {
+  const ids = async (sql: string, ...params: unknown[]) =>
+    new Set(((await db.prepare(sql).all(...params)) as { id: string }[]).map((row) => row.id));
+
+  async function context(viewer: UserRow): Promise<ViewerContext> {
+    const snapshot = readContext.get(viewer);
+    if (snapshot) return snapshot;
+    const membership = (await memberships(db, viewer.id))(viewer.id);
+    const grants = subjectGrants(await assignments(db, viewer.isTest, viewer.id), viewer.id, membership);
+    return {
+      userId: viewer.id,
+      isTest: viewer.isTest,
+      superadmin: viewer.role === "superadmin",
+      grants,
+      ...(await readPolicies(db)),
+      pmTeams: membership.pmTeams,
+      allowKeys: new Set([
+        "person:" + viewer.id,
+        ...[...membership.teams].map((id) => "team:" + id),
+        ...[...membership.guilds].map((id) => "guild:" + id),
+      ]),
+    };
   }
 
-  function facts(ticketIds: readonly string[]): Map<string, TicketFacts> {
+  function management(ctx: ViewerContext, spaceId: string) {
+    return managementFor(ctx.grants, ctx.superadmin, spaceId, ctx.policies.get(spaceId));
+  }
+
+  async function facts(ticketIds: readonly string[]): Promise<Map<string, TicketFacts>> {
     const result = new Map<string, TicketFacts>();
     const unique = [...new Set(ticketIds)];
     for (let index = 0; index < unique.length; index += 500) {
       const chunk = unique.slice(index, index + 500);
-      const rows = db
+      const rows = (await db
         .prepare(
           `SELECT t.id, t.space_id, t.field_values, t.created_by, t.deleted_by, s.category,
                   CASE WHEN t.type_id = '${ABSENCE_TYPE_ID}' THEN
@@ -218,7 +159,7 @@ export function accessService(db: Database) {
            FROM tickets t JOIN scheme_statuses s ON s.id = t.status_id
            WHERE t.id IN (${placeholders(chunk)})`,
         )
-        .all(...chunk) as {
+        .all(...chunk)) as {
         id: string;
         space_id: string;
         field_values: string;
@@ -245,14 +186,14 @@ export function accessService(db: Database) {
           restrictions: [],
         });
       }
-      for (const link of db
+      for (const link of (await db
         .prepare(
           `SELECT descendant_id AS d, ancestor_id AS a FROM ticket_closure WHERE descendant_id IN (${placeholders(chunk)})`,
         )
-        .all(...chunk) as { d: string; a: string }[]) {
+        .all(...chunk)) as { d: string; a: string }[]) {
         result.get(link.d)?.lineage.add(link.a);
       }
-      for (const item of db
+      for (const item of (await db
         .prepare(
           `WITH requested AS (SELECT value AS id FROM ${jsonEach(db)}(?))
            SELECT r.ticket_id AS t, r.source_id AS s, src.visibility AS v FROM requested
@@ -264,15 +205,15 @@ export function accessService(db: Database) {
            JOIN ticket_restrictions r ON r.ticket_id = rw.feature_id
            JOIN tickets src ON src.id = r.source_id`,
         )
-        .all(JSON.stringify(chunk)) as { t: string; s: string; v: Exclude<Visibility, "open"> }[]) {
+        .all(JSON.stringify(chunk))) as { t: string; s: string; v: Exclude<Visibility, "open"> }[]) {
         result.get(item.t)?.restrictions.push({ sourceId: item.s, visibility: item.v });
       }
     }
     return result;
   }
 
-  function placeMatches(grant: AppliedGrant, ticket: TicketFacts) {
-    if (grant.spaceId && grant.spaceId !== ticket.spaceId) return false;
+  function placeMatches(ctx: ViewerContext, grant: AppliedGrant, ticket: TicketFacts) {
+    if (!applies(grant, ticket.spaceId, ctx.policies.get(ticket.spaceId))) return false;
     if (grant.branchId && !ticket.lineage.has(grant.branchId)) return false;
     if (grant.fieldKey) {
       const value = ticket.values[grant.fieldKey];
@@ -282,54 +223,72 @@ export function accessService(db: Database) {
     return true;
   }
 
-  /** Whole-space operations cannot be authorized by a ticket-scoped place. */
-  function coversWholeSpace(grant: AppliedGrant, spaceId: string) {
-    return (
-      (grant.spaceId === null || grant.spaceId === spaceId) &&
-      grant.branchId === null &&
-      grant.fieldKey === null &&
-      grant.fieldValue === null
-    );
-  }
-
   /** Права по выдачам, без учёта видимости. */
   function grantRights(ctx: ViewerContext, ticket: TicketFacts) {
     const rights = new Set<Right>();
     const profiles = new Set<string>();
+    const targets = new Set<string>();
+    let anyTeam = false;
+    let editTeam = false;
     for (const grant of ctx.grants) {
-      if (!placeMatches(grant, ticket)) continue;
+      if (!placeMatches(ctx, grant, ticket)) continue;
       profiles.add(grant.profileId);
+      // Editing text alone must never reassign a card, including for a PM who is also a member.
+      if (
+        rightAllows(grant.rights, "edit", grant.scope, ticket.scope) &&
+        rightAllows(grant.rights, "assign", grant.scope, ticket.scope) &&
+        !grant.rights.edit?.includes("managed_team")
+      )
+        editTeam = true;
+      // A first team is a field-only change. Never derive edit access from the proposed team.
+      if (
+        !ticket.scope.team &&
+        ticket.absentPerson === undefined &&
+        rightAllows(grant.rights, "view", grant.scope, ticket.scope)
+      ) {
+        if (
+          !ctx.claimDisabled.has(ticket.spaceId) &&
+          grant.rights.delegate?.includes("all") &&
+          (grant.rights.edit?.includes("managed_team") || grant.rights.edit?.includes("team"))
+        ) {
+          for (const id of ctx.pmTeams) if (grant.scope.teams.has(id)) targets.add(id);
+        }
+        if (
+          grant.rights.manage_roles?.includes("all") &&
+          !ticket.scope.streams.length &&
+          grant.rights.edit?.includes("stream")
+        )
+          anyTeam = true;
+      }
       for (const right of RIGHTS) {
         if (!rights.has(right) && rightAllows(grant.rights, right, grant.scope, ticket.scope)) rights.add(right);
       }
     }
-    if (!ticket.scope.team && [...ctx.coordinated].some((id) => ticket.lineage.has(id))) {
-      ctx.coordinatorRights.forEach((right) => rights.add(right));
-      profiles.add("profile-team-pm");
-    }
-    return { rights, profiles };
+    const firstTeam = anyTeam ? ("all" as const) : targets.size ? [...targets] : undefined;
+    return { rights, profiles, firstTeam, editTeam };
   }
 
-  function evaluateMany(viewer: UserRow, ticketIds: readonly string[], ctx = context(viewer)) {
+  async function evaluateMany(viewer: UserRow, ticketIds: readonly string[], provided?: ViewerContext) {
+    const ctx = provided ?? (await context(viewer));
     const result = new Map<string, TicketAccess>();
-    const all = facts(ticketIds);
+    const all = await facts(ticketIds);
     if (ctx.superadmin) {
       for (const id of all.keys())
-        result.set(id, { level: "full", rights: ALL_RIGHTS, profiles: new Set([SUPERADMIN_PROFILE]) });
+        result.set(id, { level: "full", rights: ALL_RIGHTS, profiles: new Set(), editTeam: true });
       return result;
     }
     // Источники ограничений: допуск по списку или по праву «менять видимость» в источнике.
     const sourceIds = new Set<string>();
     for (const item of all.values()) for (const restriction of item.restrictions) sourceIds.add(restriction.sourceId);
-    const sources = facts([...sourceIds].filter((id) => !all.has(id)));
+    const sources = await facts([...sourceIds].filter((id) => !all.has(id)));
     for (const [id, item] of all) sources.set(id, item);
     const allowed = new Map<string, Set<string>>();
     if (sourceIds.size) {
-      for (const row of db
+      for (const row of (await db
         .prepare(
           `SELECT ticket_id AS t, subject_kind || ':' || subject_id AS k FROM ticket_visibility_allow WHERE ticket_id IN (${placeholders([...sourceIds])})`,
         )
-        .all(...sourceIds) as { t: string; k: string }[]) {
+        .all(...sourceIds)) as { t: string; k: string }[]) {
         allowed.set(row.t, (allowed.get(row.t) ?? new Set()).add(row.k));
       }
     }
@@ -346,7 +305,7 @@ export function accessService(db: Database) {
       return value;
     };
     for (const [id, item] of all) {
-      const { rights, profiles } = grantRights(ctx, item);
+      const { rights, profiles, firstTeam, editTeam } = grantRights(ctx, item);
       if (!rights.has("view")) {
         result.set(id, NONE);
         continue;
@@ -356,47 +315,93 @@ export function accessService(db: Database) {
         item.restrictions.map((restriction) => ({ ...restriction, exempt: exempt(restriction.sourceId) })),
       );
       if (level === "full" && item.absentPerson !== undefined) {
-        const managed = item.absentPerson && canManageAbsence(db, viewer, item.absentPerson);
+        const managed = item.absentPerson && (await canManageAbsence(db, viewer, item.absentPerson));
         rights.delete("assign");
-        for (const right of ["edit", "dates", "status"] as const) {
-          if (managed) rights.add(right);
-          else rights.delete(right);
-        }
+        // Being the subject or manager narrows the available actions. It never grants
+        // access the person's roles do not carry (in particular, a reader stays read-only).
         if (!managed) {
+          rights.delete("edit");
+          rights.delete("dates");
+          rights.delete("status");
           rights.delete("move");
           rights.delete("trash");
         }
       }
-      result.set(id, level === "full" ? { level, rights, profiles } : { level, rights: new Set(), profiles });
+      result.set(
+        id,
+        level === "full"
+          ? {
+              level,
+              rights,
+              profiles,
+              editTeam: editTeam && item.absentPerson === undefined,
+              ...(firstTeam ? { firstTeam } : {}),
+            }
+          : { level, rights: new Set(), profiles },
+      );
     }
     return result;
   }
 
   const service = {
+    isPmOnlySpace: async (id: string) => (await policyFor(db, id)) === "pm",
+    isRestrictedSpace: async (id: string) => (await policyFor(db, id)) !== "open",
+    management,
+    isAdmin(ctx: ViewerContext) {
+      return ctx.superadmin || ctx.grants.some(isApplicationAdministrator);
+    },
+    managesTypes(ctx: ViewerContext) {
+      return (
+        ctx.superadmin ||
+        ctx.grants.some(
+          (g) => managesCatalogue(g) && (g.spaceId === null || applies(g, g.spaceId, ctx.policies.get(g.spaceId))),
+        )
+      );
+    },
     context,
+    async checkWorkspace(viewer: UserRow, cacheForRead: boolean, hideResource: boolean) {
+      const ctx = await context(viewer);
+      if (!(await service.hasWorkspaceAccess(viewer, ctx))) {
+        if (hideResource) throw new AppError(404, "not_found", "Resource not found");
+        throw forbidden("view");
+      }
+      if (cacheForRead) readContext.set(viewer, ctx);
+    },
     facts,
     evaluateMany,
-    explain(viewer: UserRow, id: string, right: Right) {
-      const ctx = context(viewer);
-      const effective = service.evaluate(viewer, id, ctx);
-      const ticket = facts([id]).get(id);
+    async explain(viewer: UserRow, id: string, right: Right, archived = false) {
+      const ctx = await context(viewer);
+      const effective = await service.evaluate(viewer, id, ctx);
+      const ticket = (await facts([id])).get(id);
       const allowed = effective.rights.has(right);
-      const result = { allowed, level: effective.level, grantIds: [] as string[], reasons: [] as string[] };
+      const result: Omit<PermissionExplanation, "grants"> & { grantIds: string[] } = {
+        allowed,
+        level: effective.level,
+        grantIds: [],
+        roleNames: [],
+        reasons: [],
+        suggestRole: false,
+      };
       if (!ticket) return result;
+      if (archived && right === "status" && effective.level === "full") {
+        result.allowed = false;
+        result.reasons.push("archived");
+        return result;
+      }
       if (ctx.superadmin) {
         result.reasons.push("superadmin");
         return result;
       }
       for (const grant of ctx.grants) {
-        if (placeMatches(grant, ticket) && rightAllows(grant.rights, right, grant.scope, ticket.scope))
+        if (
+          allowed &&
+          placeMatches(ctx, grant, ticket) &&
+          rightAllows(grant.rights, right, grant.scope, ticket.scope)
+        ) {
           result.grantIds.push(grant.grantId);
+          if (!result.roleNames.includes(grant.profileName)) result.roleNames.push(grant.profileName);
+        }
       }
-      if (
-        !ticket.scope.team &&
-        ctx.coordinatorRights.has(right) &&
-        [...ctx.coordinated].some((key) => ticket.lineage.has(key))
-      )
-        result.reasons.push("coordinator");
       if (effective.level !== "full")
         result.reasons.push(grantRights(ctx, ticket).rights.has("view") ? "visibility" : "noView");
       else if (
@@ -405,30 +410,52 @@ export function accessService(db: Database) {
       )
         result.reasons.push("absence");
       else if (!allowed) result.reasons.push("noGrant");
+      result.suggestRole =
+        !archived &&
+        !ticket.restrictions.length &&
+        ticket.absentPerson === undefined &&
+        !allowed &&
+        (result.reasons.includes("noGrant") || result.reasons.includes("noView"));
       return result;
     },
-    /** Milestone changes require the PM profile in the source ticket's effective scope. */
-    canManageMilestone(viewer: UserRow, ticketId: string, ctx = context(viewer)): boolean {
+    canPlan(ctx: ViewerContext, spaceId?: string): boolean {
+      return (
+        ctx.superadmin ||
+        ctx.grants.some(
+          (g) =>
+            g.rights.plan?.includes("all") &&
+            !g.fieldKey &&
+            !g.branchId &&
+            (spaceId ? wholeSpace(g, spaceId, ctx.policies.get(spaceId)) : g.spaceId === null),
+        )
+      );
+    },
+    /** Milestone changes require planning access in the source ticket's effective scope. */
+    async canManageMilestone(viewer: UserRow, ticketId: string, provided?: ViewerContext): Promise<boolean> {
+      const ctx = provided ?? (await context(viewer));
       if (ctx.superadmin) return true;
-      const ticket = facts([ticketId]).get(ticketId);
-      if (!ticket || evaluateMany(viewer, [ticketId], ctx).get(ticketId)?.level !== "full") return false;
+      const ticket = (await facts([ticketId])).get(ticketId);
+      if (!ticket || (await evaluateMany(viewer, [ticketId], ctx)).get(ticketId)?.level !== "full") return false;
       return ctx.grants.some(
         (grant) =>
-          grant.profileId === "profile-team-pm" &&
-          placeMatches(grant, ticket) &&
+          grant.rights.plan?.includes("all") &&
+          placeMatches(ctx, grant, ticket) &&
           rightAllows(grant.rights, "edit", grant.scope, ticket.scope),
       );
     },
+    sqlReadScope: (ctx: ViewerContext, queriedFields: ReadonlySet<string>, fullOnly: boolean, coalesce = false) =>
+      sqlReadScope(db, ctx, queriedFields, fullOnly, coalesce),
     /** A conservative proof for SQL pagination; page items still use evaluateMany for their rights. */
-    canReadAll(ctx: ViewerContext, queriedFields: ReadonlySet<string>): boolean {
+    async canReadAll(ctx: ViewerContext, queriedFields: ReadonlySet<string>): Promise<boolean> {
       if (ctx.superadmin) return true;
+      if (ctx.policies.size) return false;
       const universal = ctx.grants.filter(
         (grant) => !grant.branchId && !grant.fieldKey && grant.rights.view?.includes("all"),
       );
       if (!universal.some((grant) => !grant.spaceId)) {
         const spaces = universal.map((grant) => grant.spaceId);
         if (
-          db
+          await db
             .prepare(
               `SELECT 1 FROM spaces s WHERE s.id NOT IN (SELECT value FROM ${jsonEach(db)}(?))
           AND EXISTS (SELECT 1 FROM tickets t WHERE t.space_id = s.id) LIMIT 1`,
@@ -438,65 +465,73 @@ export function accessService(db: Database) {
           return false;
       }
       // Rework restrictions refer to these same sources. Any restriction disables the shortcut.
-      if (db.prepare("SELECT 1 FROM ticket_restrictions LIMIT 1").get()) return false;
+      if (await db.prepare("SELECT 1 FROM ticket_restrictions LIMIT 1").get()) return false;
       if (queriedFields.size) {
         const profiles = [...new Set(ctx.grants.map((grant) => grant.profileId))];
-        const masks = db
+        const masks = (await db
           .prepare(
             `SELECT f.key FROM field_masks m JOIN ticket_fields f ON f.id = m.field_id
            WHERE m.profile_id IN (SELECT value FROM ${jsonEach(db)}(?))`,
           )
-          .all(JSON.stringify(profiles)) as { key: string }[];
+          .all(JSON.stringify(profiles))) as { key: string }[];
         if (masks.some(({ key }) => queriedFields.has(key))) return false;
       }
       return true;
     },
-    evaluate(viewer: UserRow, ticketId: string, ctx?: ViewerContext): TicketAccess {
-      return evaluateMany(viewer, [ticketId], ctx).get(ticketId) ?? NONE;
+    async evaluate(viewer: UserRow, ticketId: string, ctx?: ViewerContext): Promise<TicketAccess> {
+      return (await evaluateMany(viewer, [ticketId], ctx)).get(ticketId) ?? NONE;
     },
 
-    /** Only unrestricted grants can authorize delegation throughout a space. */
-    delegationRights(viewer: UserRow, spaceId: string): ProfileRights {
-      const rights: ProfileRights = {};
-      for (const grant of context(viewer).grants) {
-        if (!coversWholeSpace(grant, spaceId)) continue;
-        for (const right of RIGHTS) {
-          rights[right] = [...new Set([...(rights[right] ?? []), ...(grant.rights[right] ?? [])])];
-        }
-      }
-      return rights;
+    canDelegate(ctx: ViewerContext, spaceId: string): boolean {
+      return !ctx.superadmin && management(ctx, spaceId).canManage;
     },
-
-    /** Rights for operations over an entire space, from grants covering that whole space or all spaces. */
-    spaceRights(viewer: UserRow, spaceId: string, ctx = context(viewer)): Set<Right> {
-      if (ctx.superadmin) return ALL_RIGHTS;
-      const rights = new Set<Right>();
+    /** A null result means an independent role permits ordinary creation in the space. */
+    creationTeams(ctx: ViewerContext, spaceId: string): string[] | null {
+      if (ctx.superadmin) return null;
+      const managed = new Set<string>();
       for (const grant of ctx.grants) {
-        if (!coversWholeSpace(grant, spaceId)) continue;
-        for (const right of RIGHTS) {
-          // Grant administration and owner status also require an unrestricted right scope.
-          if (right === "grant" && !grant.rights.grant?.includes("all")) continue;
-          if (grant.rights[right]?.length) rights.add(right);
-        }
+        if (!wholeSpace(grant, spaceId, ctx.policies.get(spaceId)) || !grant.rights.create?.length) continue;
+        if (!grant.rights.create.every((scope) => scope === "managed_team")) return null;
+        for (const id of ctx.pmTeams) if (grant.scope.teams.has(id)) managed.add(id);
       }
-      return rights;
+      return [...managed];
+    },
+    async spaceRights(viewer: UserRow, spaceId: string, provided?: ViewerContext): Promise<Set<Right>> {
+      const ctx = provided ?? (await context(viewer));
+      const rights = effectiveSpaceRights(ctx.grants, ctx.superadmin, spaceId, ctx.policies.get(spaceId));
+      if (rights.create?.includes("managed_team") && service.creationTeams(ctx, spaceId)?.length === 0)
+        delete rights.create;
+      return new Set(RIGHTS.filter((right) => rights[right]?.length));
+    },
+
+    async hasWorkspaceAccess(viewer: UserRow, ctx: ViewerContext) {
+      if (service.isAdmin(ctx)) return true;
+      const visible = await service.visibleSpaceIds(viewer, ctx);
+      return visible === "all" || visible.size > 0;
     },
 
     /** Пространства, где зритель видит хотя бы часть тикетов. */
-    visibleSpaceIds(viewer: UserRow, ctx = context(viewer)): Set<string> | "all" {
+    async visibleSpaceIds(viewer: UserRow, provided?: ViewerContext): Promise<Set<string> | "all"> {
+      const ctx = provided ?? (await context(viewer));
       if (ctx.superadmin) return "all";
       const result = new Set<string>();
       for (const grant of ctx.grants) {
         if (!grant.rights.view?.length) continue;
-        if (!grant.spaceId && !grant.branchId) return "all";
+        if (!grant.spaceId && !grant.branchId) {
+          if (!ctx.policies.size) return "all";
+          for (const id of await ids("SELECT id FROM spaces")) if (!ctx.policies.has(id)) result.add(id);
+          continue;
+        }
         if (grant.spaceId) result.add(grant.spaceId);
         else if (grant.branchId) {
-          const branch = db.prepare("SELECT space_id FROM tickets WHERE id = ?").get(grant.branchId) as
+          const branch = (await db.prepare("SELECT space_id FROM tickets WHERE id = ?").get(grant.branchId)) as
             | { space_id: string }
             | undefined;
           if (branch) result.add(branch.space_id);
         }
       }
+      for (const id of ctx.policies.keys())
+        if (!ctx.grants.some((g) => applies(g, id, ctx.policies.get(id)) && g.rights.view?.length)) result.delete(id);
       return result;
     },
 
@@ -504,33 +539,25 @@ export function accessService(db: Database) {
      * Скрытые маской поля (R-2.20): поле скрыто, если его скрывают все профили зрителя у тикета.
      * Суперадмин видит всё.
      */
-    maskedFields(profiles: Set<string>): Set<string> {
-      if (profiles.has(SUPERADMIN_PROFILE) || profiles.size === 0) return new Set();
-      const rows = db
-        .prepare(
-          `SELECT f.key, m.profile_id AS profile FROM field_masks m JOIN ticket_fields f ON f.id = m.field_id
-           WHERE m.profile_id IN (${placeholders([...profiles])})`,
-        )
-        .all(...profiles) as { key: string; profile: string }[];
-      const byField = new Map<string, Set<string>>();
-      for (const row of rows) byField.set(row.key, (byField.get(row.key) ?? new Set()).add(row.profile));
-      return new Set([...byField].filter(([, hidden]) => hidden.size === profiles.size).map(([key]) => key));
+    maskedFieldsFor: (profilesByKey: Map<string, Set<string>>) => maskedFieldsFor(db, profilesByKey),
+    async maskedFields(profiles: Set<string>): Promise<Set<string>> {
+      return (await maskedFieldsFor(db, new Map([["single", profiles]]))).get("single")!;
     },
 
     /**
      * Пересчитывает действующие ограничения видимости для тикетов и всех их потомков:
      * явная своя видимость важнее унаследованной, иначе — ограничения всех родителей.
      */
-    refreshRestrictions(rootIds: readonly string[], topo: (ids: string[]) => string[]) {
+    async refreshRestrictions(rootIds: readonly string[], topo: (ids: string[]) => Promise<string[]>) {
       if (rootIds.length === 0) return;
       const subtree = [
         ...new Set(
           (
-            db
+            (await db
               .prepare(
                 `SELECT DISTINCT descendant_id AS id FROM ticket_closure WHERE ancestor_id IN (${placeholders([...rootIds])})`,
               )
-              .all(...rootIds) as { id: string }[]
+              .all(...rootIds)) as { id: string }[]
           ).map((row) => row.id),
         ),
         ...rootIds,
@@ -538,7 +565,9 @@ export function accessService(db: Database) {
       const inSet = new Set(subtree);
       const own = new Map(
         (
-          db.prepare(`SELECT id, visibility FROM tickets WHERE id IN (${placeholders(subtree)})`).all(...subtree) as {
+          (await db
+            .prepare(`SELECT id, visibility FROM tickets WHERE id IN (${placeholders(subtree)})`)
+            .all(...subtree)) as {
             id: string;
             visibility: Visibility | null;
           }[]
@@ -551,30 +580,30 @@ export function accessService(db: Database) {
       const insert = db.prepare(
         `INSERT INTO ticket_restrictions (ticket_id, source_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
       );
-      for (const id of topo(subtree)) {
+      for (const id of await topo(subtree)) {
         const visibility = own.get(id) ?? null;
         let list: string[];
         if (visibility === "open") list = [];
         else if (visibility) list = [id];
         else {
           const set = new Set<string>();
-          for (const parent of parentsOf.all(id) as { id: string }[]) {
+          for (const parent of (await parentsOf.all(id)) as { id: string }[]) {
             const fromParent = inSet.has(parent.id)
               ? (computed.get(parent.id) ?? [])
-              : (existing.all(parent.id) as { id: string }[]).map((row) => row.id);
+              : ((await existing.all(parent.id)) as { id: string }[]).map((row) => row.id);
             for (const source of fromParent) set.add(source);
           }
           list = [...set];
         }
         computed.set(id, list);
-        remove.run(id);
-        for (const source of list) insert.run(id, source);
+        await remove.run(id);
+        for (const source of list) await insert.run(id, source);
       }
     },
 
     /** Журнал безопасности (R-3.2): только дописывается. */
-    log(actor: UserRow, action: string, detail: Record<string, unknown>) {
-      recordSecurityEvent(db, actor, action, detail);
+    async log(actor: UserRow, action: string, detail: Record<string, unknown>) {
+      await recordSecurityEvent(db, actor, action, detail);
     },
   };
   return service;

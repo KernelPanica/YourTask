@@ -1,3 +1,4 @@
+import { makeReader } from "./scenario-rights.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Board, BoardView, Space, StatusScheme, Ticket } from "@yourtask/contracts";
@@ -31,11 +32,12 @@ async function search(user: Client, q = "aged()") {
     total: number;
   };
 }
-function age(ticket: Ticket, at: number) {
-  app.db.prepare("UPDATE tickets SET status_changed_at = ? WHERE id = ?").run(at, ticket.id);
+async function age(ticket: Ticket, at: number) {
+  await app.db.prepare("UPDATE tickets SET status_changed_at = ? WHERE id = ?").run(at, ticket.id);
 }
-const stamp = (ticket: Ticket) =>
-  (app.db.prepare("SELECT status_changed_at AS at FROM tickets WHERE id = ?").get(ticket.id) as { at: number }).at;
+const stamp = async (ticket: Ticket) =>
+  ((await app.db.prepare("SELECT status_changed_at AS at FROM tickets WHERE id = ?").get(ticket.id)) as { at: number })
+    .at;
 
 test("space aging defaults, validation, explicit disabling and existing superadmin ACL", async () => {
   const space = (await admin.request("GET", "/api/v1/spaces/production")).json() as Space;
@@ -72,19 +74,19 @@ test("inclusive thresholds, waiting exclusion, ticket-own-space and board/search
   const scheme = (
     await admin.request("GET", "/api/v1/ticket-types/type-task/scheme?spaceId=space-production")
   ).json() as StatusScheme;
-  app.db
+  await app.db
     .prepare("UPDATE tickets SET status_id = ?, outcome = 'done' WHERE id = ?")
     .run(scheme.statuses.find(({ category }) => category === "done")!.id, done.id);
-  age(done, now - 2 * DAY);
+  await age(done, now - 2 * DAY);
   const waitingStatus = scheme.statuses.find((status) => status.id !== old.statusId)!;
-  app.db.prepare("UPDATE scheme_statuses SET waiting = 1 WHERE id = ?").run(waitingStatus.id);
+  await app.db.prepare("UPDATE scheme_statuses SET waiting = 1 WHERE id = ?").run(waitingStatus.id);
   for (const ticket of [waiting, waitingYoung])
-    app.db.prepare("UPDATE tickets SET status_id = ? WHERE id = ?").run(waitingStatus.id, ticket.id);
-  age(old, now - 2 * DAY);
-  age(young, now - 2 * DAY + 1);
-  age(waiting, now - 5 * DAY);
-  age(waitingYoung, now - 5 * DAY + 1);
-  age(otherSpace, now - 20 * DAY);
+    await app.db.prepare("UPDATE tickets SET status_id = ? WHERE id = ?").run(waitingStatus.id, ticket.id);
+  await age(old, now - 2 * DAY);
+  await age(young, now - 2 * DAY + 1);
+  await age(waiting, now - 5 * DAY);
+  await age(waitingYoung, now - 5 * DAY + 1);
+  await age(otherSpace, now - 20 * DAY);
   const ids = (await search(admin)).items.map(({ id }) => id);
   expect(ids.sort()).toEqual([old.id, done.id, waiting.id].sort());
   const board = await send<Board>(admin, "POST", "/api/v1/boards", {
@@ -112,18 +114,18 @@ test("description and comments preserve age, real transitions reset it, repeated
   await send(admin, "PATCH", "/api/v1/spaces/space-production", { agingDays: 1 });
   let ticket = await create("reset age");
   const old = now - 3 * DAY;
-  age(ticket, old);
+  await age(ticket, old);
   ticket = (
     await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
       version: ticket.version,
       description: "Updated content",
     })
   ).body;
-  expect(stamp(ticket)).toBe(old);
+  expect(await stamp(ticket)).toBe(old);
   expect((await send(admin, "POST", `/api/v1/tickets/${ticket.key}/comments`, { body: "A new comment" })).status).toBe(
     201,
   );
-  expect(stamp(ticket)).toBe(old);
+  expect(await stamp(ticket)).toBe(old);
   const scheme = (
     await admin.request("GET", "/api/v1/ticket-types/type-task/scheme?spaceId=space-production")
   ).json() as StatusScheme;
@@ -133,14 +135,14 @@ test("description and comments preserve age, real transitions reset it, repeated
     statusId: target.id,
   });
   expect(moved.status).toBe(200);
-  expect(stamp(ticket)).toBe(now);
+  expect(await stamp(ticket)).toBe(now);
   expect((await search(admin)).total).toBe(0);
-  age(ticket, old);
+  await age(ticket, old);
   await send(admin, "POST", `/api/v1/tickets/${ticket.key}/transition`, {
     version: moved.body.version,
     statusId: target.id,
   });
-  expect(stamp(ticket)).toBe(old);
+  expect(await stamp(ticket)).toBe(old);
 });
 
 test("aged and its negation cannot infer hidden/title-only tickets; test fixtures stay isolated", async () => {
@@ -150,7 +152,7 @@ test("aged and its negation cannot infer hidden/title-only tickets; test fixture
   const open = await create("open aged");
   const hidden = await create("hidden aged");
   const title = await create("title aged");
-  for (const ticket of [open, hidden, title]) age(ticket, now - 2 * DAY);
+  for (const ticket of [open, hidden, title]) await age(ticket, now - 2 * DAY);
   for (const [ticket, visibility] of [
     [hidden, "hidden"],
     [title, "title_only"],
@@ -164,6 +166,7 @@ test("aged and its negation cannot infer hidden/title-only tickets; test fixture
   const forbidden = new Set([hidden.id, title.id]);
   expect((await search(anna, "not aged()")).items.some(({ id }) => forbidden.has(id))).toBe(false);
   const vera = (await signIn(app, { login: "vera" })).user;
+  await makeReader(app, vera);
   expect((await search(vera)).total).toBe(0);
 });
 
@@ -172,7 +175,7 @@ test("scheme cloning preserves current-status age; remapping to a different stat
   vi.spyOn(Date, "now").mockReturnValue(now);
   const ticket = await create("scheme remapping age");
   const old = now - 7 * DAY;
-  age(ticket, old);
+  await age(ticket, old);
   const scheme = (await admin.request("GET", "/api/v1/ticket-types/type-task/scheme")).json() as StatusScheme;
   const saved = await send<StatusScheme>(admin, "PUT", "/api/v1/ticket-types/type-task/scheme", {
     spaceId: "space-production",
@@ -180,7 +183,7 @@ test("scheme cloning preserves current-status age; remapping to a different stat
     statuses: scheme.statuses,
   });
   expect(saved.status).toBe(200);
-  expect(stamp(ticket)).toBe(old);
+  expect(await stamp(ticket)).toBe(old);
   const current = (await admin.request("GET", `/api/v1/tickets/${ticket.key}`)).json() as Ticket;
   expect(current.statusId).not.toBe(ticket.statusId);
   const remapped = await send<StatusScheme>(admin, "PUT", "/api/v1/ticket-types/type-task/scheme", {
@@ -189,5 +192,5 @@ test("scheme cloning preserves current-status age; remapping to a different stat
     statuses: saved.body.statuses.filter(({ id }) => id !== current.statusId),
   });
   expect(remapped.status).toBe(200);
-  expect(stamp(ticket)).toBe(now);
+  expect(await stamp(ticket)).toBe(now);
 });

@@ -1,8 +1,12 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { I18nProvider } from "../i18n";
+import { TicketPage } from "../features/tickets/TicketPage";
+import { render, act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { startCompletion } from "@codemirror/autocomplete";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { meFixture, mockApi, renderApp, SPACE_RIGHTS, ticketExtras } from "./utils";
 
 function replaceMarkdown(field: HTMLElement, text: string) {
@@ -133,6 +137,54 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket card", () => {
+  test("changes ticket type from the header with edit permission", async () => {
+    const task = { ...story, id: "type-task", key: "task", name: "Задача" };
+    const editable = { ...ticket, typeId: task.id, permissions: { ...ticket.permissions, status: false } };
+    let submitted: unknown;
+    api({
+      "GET /api/v1/tickets/AOS-7": () => ({ status: 200, body: editable }),
+      "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [task, story] } }),
+      "GET /api/v1/ticket-types/type-task/scheme?spaceId=space-core": () => ({
+        status: 200,
+        body: { ...scheme, typeId: task.id },
+      }),
+      "POST /api/v1/tickets/AOS-7/change-type": (init) => {
+        submitted = JSON.parse(String(init?.body));
+        return { status: 200, body: { ...editable, typeId: story.id, version: 4 } };
+      },
+    });
+    renderApp("/tickets/AOS-7");
+    await userEvent.click(await screen.findByRole("button", { name: "Сменить тип" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Сменить тип" }));
+    await userEvent.selectOptions(dialog.getByLabelText("Новый тип"), story.id);
+    await userEvent.click(dialog.getByRole("button", { name: "Сменить тип" }));
+    await waitFor(() => expect(submitted).toEqual({ version: 3, typeId: story.id }));
+  });
+
+  test("saving a deadline does not resubmit imported inactive watchers or unrelated properties", async () => {
+    const imported = {
+      ...ticket,
+      people: { ...ticket.people, watchers: [{ ...person("old", "Бывший участник"), deactivated: true }] },
+    };
+    let submitted: unknown;
+    api({
+      "GET /api/v1/tickets/AOS-7": () => ({ status: 200, body: imported }),
+      "PATCH /api/v1/tickets/AOS-7": (init) => {
+        submitted = JSON.parse(String(init?.body));
+        return { status: 200, body: { ...imported, version: 4, values: { due_date: "2027-01-15" } } };
+      },
+    });
+    renderApp("/tickets/AOS-7");
+    const panel = within(
+      (await screen.findByRole("heading", { name: "Свойства" }, { timeout: 3000 })).closest(
+        ".ticket-properties",
+      ) as HTMLElement,
+    );
+    await userEvent.click((await panel.findByText("Срок")).closest("summary")!);
+    fireEvent.change(await panel.findByLabelText("Срок"), { target: { value: "2027-01-15" } });
+    await userEvent.click(panel.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(submitted).toEqual({ version: 3, values: { due_date: "2027-01-15" } }));
+  });
   test("properties start as readable rows; searchable assignment saves a versioned change", async () => {
     let submitted: Record<string, unknown> | null = null;
     api({
@@ -254,7 +306,7 @@ describe("ticket card", () => {
     renderApp("/tickets/AOS-7");
     await userEvent.selectOptions(await screen.findByLabelText("Перевести в"), "s-todo");
     await userEvent.click(screen.getByRole("button", { name: "Перевести" }));
-    const alert = await screen.findByRole("alert");
+    const alert = await within(document.querySelector(".ticket-status-control") as HTMLElement).findByRole("alert");
     expect(alert).toHaveTextContent("Чтобы перейти в «To Do», заполните:");
     expect(within(alert).getByText("поле «Срок»")).toBeInTheDocument();
     expect(within(alert).getByText("исполнителя")).toBeInTheDocument();
@@ -461,12 +513,14 @@ describe("comments and actions (YT-07)", () => {
 });
 
 describe("rights, visibility, hierarchy and rollups in the card (YT-08…YT-10)", () => {
-  test("without the rights of the team the card is read-only: no edit buttons, status and CSV are not offered", async () => {
+  test("the message reflects comment and attachment rights without offering status changes or export", async () => {
     const readOnly = {
       ...ticket,
       permissions: {
         ...ticket.permissions,
         edit: false,
+        archive: false,
+        trash: false,
         status: false,
         assign: false,
         dates: false,
@@ -480,10 +534,10 @@ describe("rights, visibility, hierarchy and rollups in the card (YT-08…YT-10)"
       "GET /api/v1/tickets/AOS-7/history": () => ({ status: 200, body: { items: [] } }),
     });
     renderApp("/tickets/AOS-7");
-    expect(await screen.findByText(/Вы можете смотреть и комментировать/)).toBeInTheDocument();
+    expect(await screen.findByText(/просматривать карточку, комментировать и прикреплять файлы/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Изменить" })).toBeNull();
     expect(screen.queryByLabelText("Перевести в")).toBeNull();
-    expect(await screen.findByText(/Статус меняет команда тикета/)).toBeInTheDocument();
+    expect(await screen.findByText(/У вас нет права менять статус этой карточки/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull();
     await userEvent.click(screen.getByRole("tab", { name: "Действия" }));
     expect(screen.queryByRole("link", { name: "Последовательность статусов (CSV)" })).toBeNull();
@@ -513,6 +567,39 @@ describe("rights, visibility, hierarchy and rollups in the card (YT-08…YT-10)"
     expect(screen.getByText("Видно только название")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
     expect(screen.queryByText("Описание")).toBeNull();
+  });
+
+  test("hides linked creation when no space allows creating a card", async () => {
+    api({ "GET /api/v1/spaces": () => ({ status: 200, body: { items: [{ ...space, rights: ["view"] }] } }) });
+    renderApp("/tickets/AOS-7");
+    await userEvent.click(await screen.findByText("Связи", { selector: "summary" }));
+    expect(await screen.findByRole("heading", { name: "Связи" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "+ ребёнок" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ родитель" })).not.toBeInTheDocument();
+  });
+
+  test("cross-space child requires an explicit permitted destination before submit", async () => {
+    api({
+      "GET /api/v1/spaces": () => ({
+        status: 200,
+        body: {
+          items: [
+            { ...space, rights: ["view"] },
+            { ...space, id: "second", name: "Другая команда" },
+          ],
+        },
+      }),
+    });
+    renderApp("/tickets/AOS-7");
+    await userEvent.click(await screen.findByText("Связи", { selector: "summary" }));
+    await userEvent.click(await screen.findByRole("button", { name: "+ ребёнок" }));
+    const dialog = within(screen.getByRole("dialog", { name: /Дочерняя карточка/ }));
+    await userEvent.type(dialog.getByRole("textbox", { name: "Название" }), "Подготовить файл");
+    const submit = dialog.getByRole("button", { name: "Создать и связать" });
+    expect(submit).toBeDisabled();
+    await userEvent.click(dialog.getByRole("combobox", { name: "Пространство" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Другая команда" }));
+    expect(submit).toBeEnabled();
   });
 
   test("links: parents with coverage, an unavailable child without key or title, «+ child» in one line", async () => {
@@ -1042,4 +1129,136 @@ describe("trash and the parent trace (YT-14)", () => {
     expect(screen.getByText(/Бен Тестовый/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Восстановить" })).toBeInTheDocument();
   });
+});
+
+test("PM picks only a managed FT and submits no people or unrelated fields", async () => {
+  let submitted: unknown;
+  api({
+    "GET /api/v1/tickets/AOS-7": () => ({
+      status: 200,
+      body: { ...ticket, permissions: { ...ticket.permissions, assign: false, edit: false, firstTeam: ["my"] } },
+    }),
+    "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [{ ...story, fieldIds: ["ft"] }] } }),
+    "GET /api/v1/fields": () => ({
+      status: 200,
+      body: { items: [{ id: "ft", name: "Фичекоманда", key: "team", kind: "dimension" }] },
+    }),
+    "GET /api/v1/feature-teams": () => ({
+      status: 200,
+      body: {
+        items: [
+          { id: "my", name: "Своя" },
+          { id: "other", name: "Чужая" },
+        ],
+      },
+    }),
+    "PATCH /api/v1/tickets/AOS-7": (init) => {
+      submitted = JSON.parse(String(init?.body));
+      return { status: 200, body: { ...ticket, version: 4, values: { team: "my" } } };
+    },
+  });
+  renderApp("/tickets/AOS-7");
+  const properties = (await screen.findByRole("heading", { name: "Свойства" })).closest(
+    ".ticket-properties",
+  ) as HTMLElement;
+  await userEvent.click((await within(properties).findByText("Фичекоманда")).closest("summary")!);
+  const select = await within(properties).findByRole("combobox", { name: /Фичекоманда/ });
+  expect(within(select).queryByText("Чужая")).toBeNull();
+  await userEvent.selectOptions(select, "my");
+  await userEvent.click(within(properties).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(submitted).toEqual({ version: 3, values: { team: "my" } }));
+});
+
+describe("effective role controls on the ticket", () => {
+  test.each([
+    [false, false, "Карточка доступна только для чтения."],
+    [true, false, "Вы можете просматривать карточку и оставлять комментарии."],
+    [false, true, "Вы можете просматривать карточку и прикреплять файлы."],
+    [true, true, "Вы можете просматривать карточку, комментировать и прикреплять файлы."],
+  ] as const)("comment=%s and attach=%s match the granted actions", async (comment, attach, phrase) => {
+    const permissions = {
+      comment,
+      attach,
+      edit: false,
+      status: false,
+      assign: false,
+      dates: false,
+      move: false,
+      trash: false,
+      visibility: false,
+      create: false,
+      export: false,
+      archive: false,
+    };
+    api({
+      "GET /api/v1/tickets/AOS-7": () => ({ status: 200, body: { ...ticket, permissions } }),
+      "GET /api/v1/tickets/AOS-7/comments": () => ({
+        status: 200,
+        body: {
+          items: [
+            {
+              id: "old",
+              body: "Текст заметки",
+              authorName: "Анна",
+              deleted: false,
+              canEdit: false,
+              canDelete: false,
+              mentions: { people: [], tickets: [] },
+              createdAt: ticket.createdAt,
+            },
+          ],
+        },
+      }),
+      "GET /api/v1/tickets/AOS-7/attachments": () => ({ status: 200, body: { items: [] } }),
+    });
+    renderApp("/tickets/AOS-7");
+    expect(await screen.findByText(phrase)).toBeInTheDocument();
+    expect(await screen.findByText("Текст заметки")).toBeInTheDocument();
+    expect(!!screen.queryByText("Комментарий", { selector: "summary" })).toBe(comment);
+    expect(!!screen.queryByLabelText("Прикрепить файл")).toBe(attach);
+    expect(screen.queryByText("Сделать тикетом")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Перевести в")).not.toBeInTheDocument();
+  });
+  test("archived cards show restoration separately from status transitions", async () => {
+    api({
+      "GET /api/v1/tickets/AOS-7": () => ({
+        status: 200,
+        body: {
+          ...ticket,
+          archived: { reason: "postponed", at: ticket.updatedAt },
+          permissions: { ...ticket.permissions, status: false, archive: true },
+        },
+      }),
+    });
+    renderApp("/tickets/AOS-7");
+    expect(await screen.findByText("Вернуть из архива")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Перевести в")).not.toBeInTheDocument();
+  });
+});
+
+test("ticket drawer retains close and expand actions after a missing-ticket response", async () => {
+  api({
+    "GET /api/v1/tickets/AOS-7": () => ({
+      status: 404,
+      body: { status: 404, code: "not_found", title: "Not found", type: "x", requestId: "missing" },
+    }),
+  });
+  const onDismiss = vi.fn(),
+    onExpand = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <I18nProvider locale="ru">
+        <MemoryRouter initialEntries={["/tickets/AOS-7"]}>
+          <Routes>
+            <Route path="/tickets/:key" element={<TicketPage onDismiss={onDismiss} onExpand={onExpand} />} />
+          </Routes>
+        </MemoryRouter>
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("alert");
+  await userEvent.click(screen.getByRole("button", { name: "Закрыть задачу" }));
+  await userEvent.click(screen.getByRole("button", { name: "Открыть на всю страницу" }));
+  expect(onDismiss).toHaveBeenCalledOnce();
+  expect(onExpand).toHaveBeenCalledOnce();
 });

@@ -1,3 +1,4 @@
+import { StudioIcon } from "../../components/StudioIcon";
 import { FilterTemplates } from "./FilterTemplates";
 import { Command, FunnelSimple, MagnifyingGlass, SquaresFour, Ticket as TicketIcon } from "@phosphor-icons/react";
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
@@ -244,7 +245,9 @@ export function CommandPalette({ spaceId }: { spaceId?: string | undefined }) {
         title={`${t("palette.title")} (${openKeys})`}
         type="button"
       >
-        <Command aria-hidden="true" size={16} />
+        <StudioIcon name="MagnifyingGlass" size={18} />
+        <span>{t("shell.search")}</span>
+        <kbd>Ctrl K</kbd>
       </button>
       <Dialog
         className={

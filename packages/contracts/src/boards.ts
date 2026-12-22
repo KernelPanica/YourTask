@@ -43,6 +43,8 @@ export type DetailLevel = (typeof DETAIL_LEVELS)[number];
 
 /** Зона — колонка доски: один или несколько статусов разных типов (по имени статуса). */
 export interface BoardZone {
+  /** Optional #RRGGBB accent, shared with the board. Omitted for automatic colours. */
+  color?: string | null;
   id: string;
   name: string;
   parentId: string | null;
@@ -121,6 +123,8 @@ export interface BoardInput {
 export type BoardPatch = Partial<Omit<BoardInput, "spaceId">>;
 
 export interface BoardZoneInput {
+  /** Optional #RRGGBB accent, shared with the board. Omitted for automatic colours. */
+  color?: string | null;
   id: string;
   name: string;
   parentId: string | null;
@@ -173,6 +177,10 @@ export interface BoardStatusOption {
 
 /** Карточка доски (R-2.18): минимум — ключ, номер в потоке, название, тип, стрим, исполнитель, точный статус, срок. */
 export interface BoardCard {
+  /** Viewer rights evaluated on this ticket, including branch grants. */
+  permissions?: { bulk: boolean };
+  /** Direct ticket links, including only fully visible live targets. */
+  links?: { key: string; title: string; typeKey: string; direction: "in" | "out"; label: string }[];
   id: string;
   key: string;
   title: string;
@@ -214,7 +222,8 @@ export interface BoardCard {
   };
   streams: { id: string; name: string }[];
   /** Родители для дорожек; недоступный родитель — без ключа и названия (R-2.17). */
-  parents: { id: string; key: string | null; title: string | null }[];
+  parents: { id: string; key: string | null; title: string | null; titleOnly?: boolean }[];
+  children?: { key: string; title: string }[];
   /** Число охваченных целей; большее значение выше при сортировке по охвату. */
   coverage?: number;
   progress: Progress | null;
@@ -226,6 +235,8 @@ export interface BoardCard {
   rank: number | null;
   /** Может ли зритель менять статус. */
   canMove: boolean;
+  /** Статусы, недоступные из текущей позиции по схеме или типу. Условия входа проверяются при переносе. */
+  unavailableStatusIds?: string[];
   /** Только доступные зрителю баги из теста, в пределах фильтра доски. */
   rework?: {
     awaiting: number;
@@ -269,6 +280,12 @@ export interface BoardView {
   tookMs: number;
 }
 
+export interface BoardOrderInput {
+  order: string[];
+  /** Порядок и версии до перемещения. Клиенты без снимка сохраняют прежний контракт. */
+  expected?: { key: string; version: number }[];
+}
+
 export interface BoardMoveInput {
   wipOverride?: { reason: string };
   key: string;
@@ -281,7 +298,17 @@ export interface BoardMoveInput {
   order?: string[];
 }
 
+/** Stable reference to the displayed lane. A null value selects its "Without…" row.
+ * The server resolves saved filters by id and parents by ticket key. */
+export interface BoardCreationLane {
+  mode: BoardLanes | "filter" | "shared";
+  value: string | null;
+}
+
 export interface BoardCreateTicketInput {
+  lane?: BoardCreationLane;
+  /** Explicit primary feature team for creation in a board lane. */
+  teamId?: string;
   /** Omit to keep the selected template description. */
   description?: string;
   /** Required period for absence tickets; validated by the ticket service. */
@@ -392,7 +419,25 @@ export function boardLayout(
     const open = canExpand && !collapsed.has(zone.id) && (level < view.detail || expanded.has(zone.id));
     if (open && kids.length) {
       if (zone.statuses.length) {
-        columns.push({ id: `${zone.id}:own`, zoneId: zone.id, status: null, name: zone.name, statuses: zone.statuses });
+        // A group may also own statuses directly. Give its independent first
+        // column a leaf header so it can be reached by keyboard and touch.
+        const id = `${zone.id}:own`;
+        const name = zone.statuses.length === 1 ? zone.statuses[0]! : zone.name;
+        raw.push({
+          id,
+          zoneId: zone.id,
+          status: null,
+          name,
+          level: level + 1,
+          col: columns.length + 1,
+          colSpan: 1,
+          statuses: zone.statuses,
+          wipLimit: null,
+          expandable: false,
+          collapsed: false,
+          leaf: true,
+        });
+        columns.push({ id, zoneId: zone.id, status: null, name, statuses: zone.statuses });
       }
       for (const kid of kids) walk(kid, level + 1);
     } else if (open) {

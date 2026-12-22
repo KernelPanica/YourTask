@@ -1,3 +1,4 @@
+import { mapSeries } from "../src/db/series.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { performance } from "node:perf_hooks";
 import { parentSuggestionService } from "../src/tickets/parent-suggestions.js";
@@ -29,21 +30,43 @@ async function create(title: string, extra: Record<string, unknown> = {}) {
   return response.json();
 }
 const input = () => ({ spaceId, typeId: "type-task", title: "quantum inventory" });
+async function allowAnnaCreate() {
+  const id = (await anna.request("GET", "/api/v1/me")).json().user.id;
+  const profile = await admin.request(
+    "POST",
+    "/api/v1/access/profiles",
+    { name: "Suggest parents", rights: { view: ["all"], create: ["all"] } },
+    await csrf(admin),
+  );
+  expect(profile.statusCode).toBe(201);
+  const grant = await admin.request(
+    "POST",
+    "/api/v1/access/grants",
+    {
+      subject: { kind: "person", id },
+      place: { spaceId, branchKey: null, fieldKey: null, fieldValue: null },
+      profileId: profile.json().id,
+    },
+    await csrf(admin),
+  );
+  expect(grant.statusCode).toBe(201);
+}
 
 test("returns deterministic direct matches and parents of similar children, at most three without writes", async () => {
   const parent = await create("Inventory umbrella", { typeId: "type-epic" });
   await create("quantum inventory child", { parentKey: parent.key });
   for (let i = 0; i < 5; i++) await create(`quantum inventory ${i}`, { typeId: "type-epic" });
-  const before = app.db.prepare("SELECT count(*) AS n FROM ticket_history").get();
+  const before = await app.db.prepare("SELECT count(*) AS n FROM ticket_history").get();
   const first = await send(admin, path, input());
   expect(first.statusCode, first.body).toBe(200);
   expect(first.json().items).toHaveLength(3);
   expect((await send(admin, path, input())).json()).toEqual(first.json());
-  expect(app.db.prepare("SELECT count(*) AS n FROM ticket_history").get()).toEqual(before);
+  expect(await app.db.prepare("SELECT count(*) AS n FROM ticket_history").get()).toEqual(before);
   expect(first.json().items.every((item: { reasons: string[] }) => item.reasons.length > 0)).toBe(true);
 });
 
 test("hidden and title-only similar sources cannot influence parent suggestions", async () => {
+  await allowAnnaCreate();
   for (const visibility of ["hidden", "title_only"]) {
     const parent = await create(`Unrelated umbrella ${visibility}`, { typeId: "type-epic" });
     const child = await create("quantum inventory secret", { parentKey: parent.key });
@@ -62,8 +85,8 @@ test("rejects missing create permission and enforces CSRF, type rules and bounde
   await create("quantum inventory epic", { typeId: "type-epic" });
   expect((await admin.request("POST", path, input())).statusCode).toBe(403);
   expect((await send(admin, path, { ...input(), description: "x".repeat(2001) })).statusCode).toBe(400);
-  app.db.prepare("DELETE FROM access_grants").run();
-  app.db
+  await app.db.prepare("DELETE FROM access_grants").run();
+  await app.db
     .prepare(
       "INSERT INTO access_grants(id,profile_id,subject_kind,created_at) VALUES('suggest-reader','profile-observer','everyone',?)",
     )
@@ -74,11 +97,11 @@ test("rejects missing create permission and enforces CSRF, type rules and bounde
 
 test("requires CREATE even when the caller can view and edit the matching ticket", async () => {
   const parent = await create("quantum inventory", { typeId: "type-epic" });
-  app.db.prepare("DELETE FROM access_grants").run();
-  app.db
+  await app.db.prepare("DELETE FROM access_grants").run();
+  await app.db
     .prepare("UPDATE access_profiles SET rights = ? WHERE id = 'profile-observer'")
     .run(JSON.stringify({ view: ["all"], edit: ["all"] }));
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO access_grants(id,profile_id,subject_kind,created_at) VALUES('suggest-edit-only','profile-observer','everyone',?)",
     )
@@ -87,17 +110,20 @@ test("requires CREATE even when the caller can view and edit the matching ticket
   expect((await send(anna, path, input())).statusCode).toBe(403);
 });
 
-test("checks subordination, fully visible candidates and live mode-as restrictions", async () => {
+test("checks subordination, fully visible candidates", async () => {
+  await allowAnnaCreate();
   const parent = await create("quantum inventory", { typeId: "type-epic" });
   expect((await send(anna, path, input())).json().items.map((item: { key: string }) => item.key)).toContain(parent.key);
-  app.db.prepare("UPDATE spaces SET enforce_subordination = 1 WHERE id = ?").run(spaceId);
-  app.db.prepare("DELETE FROM ticket_type_parents WHERE type_id = 'type-task'").run();
-  app.db.prepare("INSERT INTO ticket_type_parents(type_id,parent_type_id) VALUES('type-task','type-story')").run();
+  await app.db.prepare("UPDATE spaces SET enforce_subordination = 1 WHERE id = ?").run(spaceId);
+  await app.db.prepare("DELETE FROM ticket_type_parents WHERE type_id = 'type-task'").run();
+  await app.db
+    .prepare("INSERT INTO ticket_type_parents(type_id,parent_type_id) VALUES('type-task','type-story')")
+    .run();
   expect((await send(anna, path, input())).json()).toEqual({
     items: [],
     similar: [{ key: parent.key, title: parent.title }],
   });
-  app.db.prepare("UPDATE spaces SET enforce_subordination = 0 WHERE id = ?").run(spaceId);
+  await app.db.prepare("UPDATE spaces SET enforce_subordination = 0 WHERE id = ?").run(spaceId);
   const changed = await admin.request(
     "PUT",
     `/api/v1/tickets/${parent.key}/visibility`,
@@ -106,21 +132,6 @@ test("checks subordination, fully visible candidates and live mode-as restrictio
   );
   expect(changed.statusCode).toBe(200);
   expect((await send(anna, path, input())).json()).toEqual({ items: [] });
-  expect(
-    (
-      await admin.request(
-        "PUT",
-        "/api/v1/me/lens",
-        {
-          kind: "person",
-          id: (app.db.prepare("SELECT id FROM users WHERE yourspace_subject = ?").get("ys-test-anna") as { id: string })
-            .id,
-        },
-        await csrf(admin),
-      )
-    ).statusCode,
-  ).toBe(204);
-  expect((await send(admin, path, input())).statusCode).toBe(403);
 });
 
 test("uses template description and team/stream context without leaking source details", async () => {
@@ -142,7 +153,7 @@ test("uses template description and team/stream context without leaking source d
 
 test("context strengthens text evidence but cannot produce a context-only suggestion", async () => {
   const parent = await create("quantum inventory", { typeId: "type-epic" });
-  app.db
+  await app.db
     .prepare("UPDATE tickets SET field_values = ? WHERE id = ?")
     .run(JSON.stringify({ team: "context-team", stream: ["context-stream"] }), parent.id);
   const context = { teamId: "context-team", streamIds: ["context-stream"] };
@@ -156,32 +167,59 @@ test("context strengthens text evidence but cannot produce a context-only sugges
 
 test("ignores legacy-number-only FTS hits, archived tickets and deleted tickets", async () => {
   const legacy = await create("Unrelated umbrella", { typeId: "type-epic" });
-  app.db.prepare("UPDATE tickets SET legacy_number = 'quantum inventory' WHERE id = ?").run(legacy.id);
+  await app.db.prepare("UPDATE tickets SET legacy_number = 'quantum inventory' WHERE id = ?").run(legacy.id);
   const archived = await create("quantum inventory archived", { typeId: "type-epic" });
-  app.db
+  await app.db
     .prepare("UPDATE tickets SET archived_at = ?, archive_reason = 'done' WHERE id = ?")
     .run(Date.now(), archived.id);
   const deleted = await create("quantum inventory deleted", { typeId: "type-epic" });
-  app.db.prepare("UPDATE tickets SET deleted_at = ? WHERE id = ?").run(Date.now(), deleted.id);
+  await app.db.prepare("UPDATE tickets SET deleted_at = ? WHERE id = ?").run(Date.now(), deleted.id);
   expect((await send(admin, path, input())).json()).toEqual({ items: [] });
+});
+
+test("ordinary parent suggestions keep database round trips bounded as candidates grow", async () => {
+  await allowAnnaCreate();
+  const service = parentSuggestionService(app.db, ticketService(app.db, "AOS"));
+  const viewer = (await app.db
+    .prepare('SELECT *, is_test AS "isTest" FROM users WHERE yourspace_subject = ?')
+    .get("ys-test-anna")) as UserRow;
+  const first = await create("quantum inventory", { typeId: "type-epic" });
+  const measure = async () => {
+    const queries = vi.spyOn(app.db, "prepare");
+    try {
+      const items = await service.suggest(viewer, input());
+      return { items, calls: queries.mock.calls.length };
+    } finally {
+      queries.mockRestore();
+    }
+  };
+  const small = await measure();
+  expect(small.items.map((item) => item.key)).toContain(first.key);
+  for (let i = 0; i < 20; i++) await create(`quantum inventory ${i}`, { typeId: "type-epic" });
+  const large = await measure();
+  expect(large.items).toHaveLength(3);
+  expect(large.items[0]?.key).toBe(first.key);
+  // More candidates must not add per-card cycle, type-policy or field-mask reads.
+  expect(large.calls).toBeLessThanOrEqual(small.calls + 2);
 });
 
 test("returns no partial suggestions after the work deadline", async () => {
   await create("quantum inventory", { typeId: "type-epic" });
   const service = parentSuggestionService(app.db, ticketService(app.db, "AOS"));
-  const viewer = app.db
+  const viewer = (await app.db
     .prepare("SELECT *, is_test AS \"isTest\" FROM users WHERE role = 'superadmin' AND is_test = 1 LIMIT 1")
-    .get() as UserRow;
-  expect(service.suggest(viewer, input())).toHaveLength(1);
+    .get()) as UserRow;
+  expect(await service.suggest(viewer, input())).toHaveLength(1);
   const timer = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(2001);
   try {
-    expect(service.suggest(viewer, input())).toEqual([]);
+    expect(await service.suggest(viewer, input())).toEqual([]);
   } finally {
     timer.mockRestore();
   }
 });
 
 test("similar titles are ranked, limited, and never leak restricted cards", async () => {
+  await allowAnnaCreate();
   const hidden = await create("quantum inventory");
   expect(
     (
@@ -206,14 +244,16 @@ test("similar titles are ranked, limited, and never leak restricted cards", asyn
 test("bulk command rolls back preview, separates missing cards and rejects replay", async () => {
   const cards = await Promise.all(Array.from({ length: 5 }, (_, i) => create("Bulk command " + i)));
   const keys = cards.map((c) => c.key);
-  const id = (app.db.prepare("SELECT id FROM users WHERE yourspace_subject = ?").get("ys-test-anna") as { id: string })
-    .id;
+  const id = (
+    (await app.db.prepare("SELECT id FROM users WHERE yourspace_subject = ?").get("ys-test-anna")) as { id: string }
+  ).id;
   const patch = { priority: "high", assigneeIds: [id] };
-  const count = () =>
-    ["ticket_history", "notifications", "automation_runs"].map((table) =>
-      app.db.prepare("SELECT count(*) AS n FROM " + table).get(),
+  const count = async () =>
+    await mapSeries(
+      ["ticket_history", "notifications", "automation_runs"],
+      async (table) => await app.db.prepare("SELECT count(*) AS n FROM " + table).get(),
     );
-  const before = count();
+  const before = await count();
   const path = "/api/v1/tickets/bulk";
   const preview = await send(admin, path + "/preview", { keys: [...keys, "AOS-99999"], ...patch });
   expect(preview.statusCode, preview.body).toBe(200);
@@ -224,12 +264,12 @@ test("bulk command rolls back preview, separates missing cards and rejects repla
     after: { priority: "high" },
   });
   expect(items[5]).toMatchObject({ error: "not_found" });
-  expect(count()).toEqual(before);
+  expect(await count()).toEqual(before);
   const payload = { keys, versions: Object.fromEntries(cards.map((c) => [c.key, c.version])), ...patch };
   const applied = await send(admin, path, payload);
   expect(applied.statusCode, applied.body).toBe(200);
   expect(applied.json().items).toHaveLength(5);
-  const after = count();
+  const after = await count();
   expect((await send(admin, path, payload)).statusCode).toBe(409);
-  expect(count()).toEqual(after);
+  expect(await count()).toEqual(after);
 });

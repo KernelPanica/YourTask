@@ -94,7 +94,8 @@ try {
   assert.equal(await memberPage.getByRole("button", { name: "Выдать ключ", exact: true }).count(), 0);
   await memberContext.close();
 
-  await page.getByLabel("Название", { exact: true }).fill("Browser fixture");
+  await page.locator('input[name="grant.space.space-production"]').check();
+  await page.locator('input[name="label"]').fill("Browser fixture");
   await page.getByLabel("Действует до (UTC)", { exact: true }).fill("2100-05-01T10:30");
   await Promise.all([
     page.waitForResponse(

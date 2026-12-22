@@ -1,3 +1,7 @@
+import { AsyncResource } from "node:async_hooks";
+import { activityReport, readActivityReport } from "@yourworkspace/client/activity-report";
+import { insertLoadTickets } from "./load-tickets.js";
+import { grantManagement } from "./role-fixtures.js";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { expect, test } from "vitest";
 import { createTestApp, csrf, signIn } from "./helpers.js";
@@ -42,7 +46,7 @@ test("the route is disabled without a pinned YourDash public key", async () => {
 test("only a valid short-lived assertion from YourDash selects the linked viewer", async () => {
   const app = await createTestApp({ yourDashDelegationPublicKey: publicKey });
   try {
-    app.db
+    await app.db
       .prepare(
         "INSERT INTO users (id,yourspace_subject,name,created_at,updated_at) VALUES ('dash-viewer','linked-dash-viewer','Viewer',0,0)",
       )
@@ -84,7 +88,7 @@ test("only a valid short-lived assertion from YourDash selects the linked viewer
       ],
     });
 
-    app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE id = 'dash-viewer'").run();
+    await app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE id = 'dash-viewer'").run();
     expect((await request(assertion())).statusCode).toBe(403);
   } finally {
     await app.close();
@@ -94,9 +98,14 @@ test("only a valid short-lived assertion from YourDash selects the linked viewer
 test("YourDash work delegation reuses viewer ACL for search and history", async () => {
   const app = await createTestApp({ yourDashDelegationPublicKey: publicKey });
   try {
-    app.db.prepare("UPDATE users SET is_test = 0 WHERE yourspace_subject IN ('ys-test-admin', 'ys-test-ben')").run();
+    await app.db
+      .prepare("UPDATE users SET is_test = 0 WHERE yourspace_subject IN ('ys-test-admin', 'ys-test-ben')")
+      .run();
     const { user: admin } = await signIn(app, { login: "admin" });
     const { user: ben } = await signIn(app, { login: "ben" });
+    // This fixture switches out of the test partition after boot. Its imported test-only grants stay isolated.
+    const id = (await ben.request("GET", "/api/v1/me")).json().user.id;
+    await grantManagement(admin, id, "profile-team-pm", "space-core");
     const create = async (title: string, spaceId: string, dates: { startDate?: string; endDate?: string } = {}) => {
       const result = await admin.request(
         "POST",
@@ -218,9 +227,236 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
     expect((await dash("activity-tickets?q=DashAudit", assertion({ sub: "ys-test-ben" }))).statusCode).toBe(401);
     expect((await dash("tickets?q=DashAudit", assertion({ sub: "ys-test-ben" }))).statusCode).toBe(401);
     expect((await app.inject({ url: endpoint, headers: { authorization: valid } })).statusCode).toBe(401);
-    app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE yourspace_subject = ?").run("ys-test-ben");
+    await app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE yourspace_subject = ?").run("ys-test-ben");
     expect((await dash("tickets?q=DashAudit")).statusCode).toBe(403);
   } finally {
     await app.close();
   }
 });
+
+test("activity reads one bounded ACL snapshot, excludes hidden aliases and refreshes grants on each page", async () => {
+  const app = await createTestApp({ yourDashDelegationPublicKey: publicKey });
+  try {
+    const db = app.db;
+    await db.prepare("UPDATE users SET is_test = 0 WHERE yourspace_subject IN ('ys-test-admin','ys-test-ben')").run();
+    const { user: admin } = await signIn(app, { login: "admin" });
+    const { user: ben } = await signIn(app, { login: "ben" });
+    const id = (await ben.request("GET", "/api/v1/me")).json().user.id;
+    const grant = await grantManagement(admin, id, "profile-team-pm", "space-core");
+    const headers = await csrf(admin);
+    const typeRes = await admin.request(
+      "POST",
+      "/api/v1/ticket-types",
+      { name: "Check projection", key: "projection", color: "#123456", icon: "flag" },
+      headers,
+    );
+    expect(typeRes.statusCode, typeRes.body).toBe(201);
+    const type = typeRes.json();
+    expect(type.activityCategory).toBe("task");
+    const create = async (i: number, spaceId = "space-core") => {
+      const res = await admin.request(
+        "POST",
+        "/api/v1/tickets",
+        { typeId: type.id, title: "DashProjection" + i, spaceId },
+        headers,
+      );
+      expect(res.statusCode, res.body).toBe(201);
+      return res.json<Ticket>();
+    };
+    const target = await create(1);
+    const hidden = await create(2, "space-direction");
+    for (let i = 3; i <= 21; i++) await create(i);
+    await db
+      .prepare("INSERT INTO ticket_redirects(source_id,target_id,created_by,created_at) VALUES(?,?,?,?)")
+      .run(hidden.id, target.id, id, Date.now());
+    await db
+      .prepare(
+        "INSERT INTO field_masks(field_id,profile_id) VALUES('field-team','profile-team-pm') ON CONFLICT DO NOTHING",
+      )
+      .run();
+    for (const [ticketId, field] of [
+      [hidden.id, "private.source"],
+      [target.id, "values.team"],
+      [target.id, "public.marker"],
+    ]) {
+      await db
+        .prepare("INSERT INTO ticket_history(ticket_id,at,source,field) VALUES(?,?,'system',?)")
+        .run(ticketId, Date.now() - 1, field);
+    }
+    const query = (limit: number, compact = false) =>
+      app.inject({
+        url: "/api/v1/integrations/yourdash/activity-tickets?q=&limit=" + limit,
+        headers: {
+          authorization: assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work", scope: "work:read" }),
+          ...(compact ? { "x-yourworkspace-activity": "2" } : {}),
+        },
+      });
+    let count = 0;
+    const original = db.prepare.bind(db);
+    db.prepare = (text: string) => {
+      count++;
+      return original(text);
+    };
+    const one = await query(1);
+    expect(one.statusCode, one.body).toBe(200);
+    const cost = count;
+    count = 0;
+    const legacy = await query(20);
+    const pageCost = count;
+    db.prepare = original;
+    expect(legacy.statusCode, legacy.body).toBe(200);
+    expect(legacy.json().items).toHaveLength(20);
+    expect(pageCost).toBeLessThanOrEqual(cost + 3);
+    expect(pageCost).toBeLessThan(35);
+    expect(legacy.body).not.toContain("private.source");
+    expect(legacy.body).not.toContain("values.team");
+    expect(legacy.body).toContain("public.marker");
+    expect(legacy.json().items.map((item: { key: string }) => item.key)).not.toContain(hidden.key);
+    const compact = await query(20, true);
+    expect(compact.statusCode, compact.body).toBe(200);
+    expect(compact.json()).toMatchObject({ total: 20, contractVersion: 2, maxPageSize: 100 });
+    expect((await query(100, true)).json().items).toHaveLength(20);
+    expect((await query(101, true)).statusCode).toBe(400);
+    expect((await query(21)).statusCode).toBe(400);
+    expect(compact.json().items[0].activity.category).toBe("task");
+    expect(compact.body).not.toContain("public.marker");
+    expect(compact.body).not.toContain("actorName");
+    const statuses = await app.inject({
+      url: "/api/v1/integrations/yourdash/activity-tickets?view=status&q=DashProjection&limit=500&offset=0",
+      headers: {
+        authorization: assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work", scope: "work:read" }),
+      },
+    });
+    expect(statuses.statusCode, statuses.body).toBe(200);
+    expect(statuses.json()).toMatchObject({ view: "status", total: 20 });
+    expect(statuses.json().items).toEqual(
+      legacy.json().items.map(({ key, titleOnly, status }: { key: string; titleOnly: boolean; status: unknown }) => ({
+        key,
+        titleOnly,
+        status,
+      })),
+    );
+    expect(statuses.body).not.toContain("public.marker");
+    expect(statuses.body).not.toContain("detail");
+    expect(statuses.json().items.map((item: { key: string }) => item.key)).not.toContain(hidden.key);
+    const update = await admin.request(
+      "PATCH",
+      "/api/v1/ticket-types/" + type.id,
+      { activityCategory: "bug" },
+      headers,
+    );
+    expect(update.statusCode, update.body).toBe(200);
+    expect((await query(20, true)).json().items[0].activity.category).toBe("bug");
+    expect(
+      (await admin.request("PATCH", "/api/v1/ticket-types/" + type.id, { activityCategory: "absence" }, headers))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (await admin.request("PATCH", "/api/v1/ticket-types/type-absence", { activityCategory: "task" }, headers))
+        .statusCode,
+    ).toBe(400);
+    await db.prepare("DELETE FROM access_grants WHERE id=?").run(grant);
+    expect((await query(20, true)).json()).toEqual({ contractVersion: 2, maxPageSize: 100, total: 0, items: [] });
+  } finally {
+    await app.close();
+  }
+}, 30000);
+
+test("a single authorized activity report keeps one snapshot across chunks, including a concurrent edit", async () => {
+  const app = await createTestApp({ yourDashDelegationPublicKey: publicKey });
+  const db = app.db;
+  const prepare = db.prepare.bind(db);
+  try {
+    await db.prepare("UPDATE users SET is_test=0 WHERE yourspace_subject IN ('ys-test-admin','ys-test-ben')").run();
+    const admin = (await signIn(app, { login: "admin" })).user;
+    const ben = (await signIn(app, { login: "ben" })).user;
+    const viewer = (await ben.request("GET", "/api/v1/me")).json().user.id;
+    const grant = await grantManagement(admin, viewer, "profile-team-pm", "space-core");
+    const status = (await db
+      .prepare(
+        "SELECT s.id FROM scheme_statuses s JOIN status_schemes sc ON sc.id=s.scheme_id WHERE sc.type_id='type-story' AND sc.space_id IS NULL ORDER BY s.position LIMIT 1",
+      )
+      .get()) as { id: string };
+    await insertLoadTickets(db, "space-core", 506, () => ({
+      statusId: status.id,
+      title: "Initial",
+      fields: {},
+      assignee: viewer,
+    }));
+    await insertLoadTickets(db, "space-direction", 1, () => ({
+      statusId: status.id,
+      title: "Not in scope",
+      fields: {},
+    }));
+    const query = (authorization: string) =>
+      app.inject({ url: "/api/v1/integrations/yourdash/" + activityReport.path, headers: { authorization } });
+    const authorized = () =>
+      assertion({ sub: "ys-test-ben", aud: activityReport.audience, scope: activityReport.scope });
+    for (const partial of [
+      assertion({ sub: "ys-test-ben" }),
+      assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work", scope: "work:read" }),
+      assertion({ sub: "ys-test-ben", aud: activityReport.audience, scope: "work:read" }),
+    ])
+      expect((await query(partial)).statusCode).toBe(401);
+
+    const read = async () => {
+      const res = await query(authorized());
+      expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(res.body).not.toContain("Not in scope");
+      const titles: string[] = [];
+      const keys = new Set<string>();
+      const total = await readActivityReport(
+        new Response(res.body, { headers: { "content-type": String(res.headers["content-type"]) } }),
+        {
+          people: (rows) => expect(rows.length).toBeGreaterThan(0),
+          tickets: (rows) => {
+            for (const row of rows) {
+              const entry = row as { key: string; activity: { title: string } };
+              keys.add(entry.key);
+              titles.push(entry.activity.title);
+            }
+          },
+        },
+      );
+      expect(total).toBe(keys.size);
+      return titles;
+    };
+    // Capture the outside context so that this update uses a separate PostgreSQL connection.
+    const edit = AsyncResource.bind(async () => {
+      await prepare("UPDATE tickets SET title='Edited' WHERE space_id='space-core'").run();
+    });
+    let batches = 0;
+    db.prepare = (sql: string) => {
+      const statement = prepare(sql);
+      if (sql.includes("tt.activity_category")) {
+        const all = statement.all.bind(statement);
+        statement.all = async (...args) => {
+          const rows = await all(...args);
+          if (++batches === 1 && db.dialect === "postgres") await edit();
+          return rows;
+        };
+      }
+      return statement;
+    };
+    const tooMany = await app.inject({
+      url: "/api/v1/integrations/yourdash/activity-tickets?view=status&limit=500",
+      headers: {
+        authorization: assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work", scope: "work:read" }),
+      },
+    });
+    expect(tooMany.statusCode).toBe(400);
+    expect(await read()).toEqual(Array(506).fill("Initial"));
+    expect(batches).toBeGreaterThan(5);
+    db.prepare = prepare;
+    if (db.dialect !== "postgres") await edit();
+    expect(await read()).toEqual(Array(506).fill("Edited"));
+    await db.prepare("DELETE FROM access_grants WHERE id=?").run(grant);
+    expect(await read()).toEqual([]);
+    await db.prepare("UPDATE users SET deactivated_at=1 WHERE id=?").run(viewer);
+    expect((await query(authorized())).statusCode).toBe(403);
+  } finally {
+    db.prepare = prepare;
+    await app.close();
+  }
+}, 30000);

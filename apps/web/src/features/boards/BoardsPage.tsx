@@ -56,7 +56,7 @@ export function BoardsPage() {
           ))}
         </section>
       </div>
-      {me.data && me.data.lens?.kind !== "person" ? <BoardCreationForms /> : null}
+      {me.data ? <BoardCreationForms /> : null}
     </section>
   );
 }

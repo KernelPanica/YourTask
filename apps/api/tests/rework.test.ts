@@ -1,3 +1,4 @@
+import { grantScenarioRights } from "./scenario-rights.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { AppNotification, Me, SearchResult, Ticket, TicketSummary } from "@yourtask/contracts";
@@ -33,6 +34,7 @@ const search = (query: string) =>
 const notes = (who: Client) => get<{ items: AppNotification[] }>(who, "/api/v1/notifications");
 
 async function createStory(inTest: boolean) {
+  await grantScenarioRights(admin, qa, "space-production", { create: ["all"] });
   const [owner, tester, assignee] = await Promise.all(
     [admin, qa, coder].map(async (who) => (await get<Me>(who, "/api/v1/me")).user.id),
   );
@@ -98,6 +100,55 @@ async function createStory(inTest: boolean) {
   );
   return { story, owner, tester, assignee, team, stream };
 }
+
+test("the explicit game-design designation survives renaming and drives rework and TQL together", async () => {
+  const { story, stream, owner } = await createStory(true);
+  const group = `/api/v1/guilds/${stream.id}`;
+  const ownerId = async () =>
+    (await get<{ owner: { id: string } | null }>(admin, `${url(story.key)}/rework`)).owner?.id;
+  const matched = async () => (await search("owner = me()")).items.some((t) => t.key === story.key);
+  await send(admin, "PATCH", url(story.key), { version: story.version, people: { customerId: null } }, 200);
+  // Neither a matching key nor a display name on a new guild is a grant.
+  expect(await ownerId()).toBeUndefined();
+  expect(await matched()).toBe(false);
+  await send(qa, "PATCH", group, { isGameDesign: true }, 403);
+  await send(admin, "PATCH", group, { isGameDesign: true }, 200);
+  const renamed = await send(admin, "PATCH", group, { name: "Дизайн уровней", key: "Design" }, 200);
+  expect(renamed).toMatchObject({ isGameDesign: true });
+  expect(await ownerId()).toBe(owner);
+  expect(await matched()).toBe(true);
+  await send(admin, "PATCH", group, { isGameDesign: false }, 200);
+  expect(await ownerId()).toBeUndefined();
+  expect(await matched()).toBe(false);
+});
+
+test.each([true, false])(
+  "game-design notifications follow the explicit designation after a rename (%s)",
+  async (enabled) => {
+    const { story, stream, tester } = await createStory(true);
+    await send(
+      admin,
+      "PATCH",
+      `/api/v1/guilds/${stream.id}`,
+      { leadId: tester, isGameDesign: enabled, name: "Дизайн уровней", key: "Design" },
+      200,
+    );
+    await app.db.prepare("UPDATE scheme_statuses SET responsible_roles=? WHERE id='status-story-done'").run('["gd"]');
+    await send(qa, "POST", `${url(story.key)}/comments`, { body: "Проверка пройдена." }, 201);
+    await send(
+      admin,
+      "POST",
+      `${url(story.key)}/transition`,
+      { version: (await ticket(story.key)).version, statusId: "status-story-done", outcome: "done" },
+      200,
+    );
+    expect(
+      (await notes(qa)).items.some(
+        (n) => n.kind === "status_action_required" && n.entries.some((entry) => entry.to === "Done"),
+      ),
+    ).toBe(enabled);
+  },
+);
 
 test("YT-23 reports, decides, rejects in Test, verifies and finishes without moving backwards", async () => {
   const { story, assignee, tester, team, stream } = await createStory(true);

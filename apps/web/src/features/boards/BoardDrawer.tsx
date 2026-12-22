@@ -38,8 +38,3 @@ export function BoardDrawer({ title, closeLabel, onClose, children }: DrawerProp
     </Drawer>
   );
 }
-
-export function BoardViewTools({ compact, open, ...props }: DrawerProps & { compact: boolean; open: boolean }) {
-  if (!compact) return <div className="board-view-tools">{props.children}</div>;
-  return open ? <BoardDrawer {...props} /> : null;
-}

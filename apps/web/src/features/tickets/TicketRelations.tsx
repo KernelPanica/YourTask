@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   type Progress,
+  type Space,
   type RelatedTicket,
   type Ticket,
   type TitleOnlyTicket,
@@ -25,11 +26,11 @@ import {
   useQuickCreate,
   useRemoveParent,
   useSetVisibility,
-  useSpaces,
   useTicketTypes,
 } from "../../api/hooks";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
 import { Badge, Button, Card, Dialog, Input, Select } from "../../components/ui";
+import { ticketLinkLabel } from "./link-label";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
@@ -147,11 +148,13 @@ function RelatedRow({
  */
 export function QuickLinkCreate({
   ticket,
+  allowed,
   relation,
   onDone,
   onClose,
   siblings = [],
 }: {
+  allowed: readonly Space[];
   ticket: Pick<Ticket, "key" | "spaceId" | "typeId">;
   relation: "child" | "parent";
   onDone?: () => void;
@@ -161,15 +164,14 @@ export function QuickLinkCreate({
 }) {
   const { t } = useI18n();
   const types = useTicketTypes();
-  const spaces = useSpaces();
   const create = useQuickCreate();
   const errorText = useErrorText();
-  const allowed = (spaces.data?.items ?? []).filter((space) => space.rights.includes("create"));
   const defaultType =
     types.data?.items.find((type) => type.key === (relation === "child" ? "task" : "epic"))?.id ?? ticket.typeId;
   const [title, setTitle] = useState("");
   const [typeId, setTypeId] = useState("");
   const [spaceId, setSpaceId] = useState(ticket.spaceId);
+  const canSubmit = Boolean(title.trim()) && allowed.some((space) => space.id === spaceId);
   const [beforeKey, setBeforeKey] = useState("");
   const label = t(relation === "child" ? "relations.childDialog" : "relations.parentDialog", { key: ticket.key });
   const close = () => {
@@ -196,7 +198,7 @@ export function QuickLinkCreate({
             </Button>
             <Button
               aria-label={t("relations.create")}
-              disabled={!title.trim()}
+              disabled={!canSubmit}
               loading={create.isPending}
               type="submit"
               variant="secondary"
@@ -208,7 +210,7 @@ export function QuickLinkCreate({
         className="form-stack"
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
-          if (!title.trim() || create.isPending || !allowed.some((space) => space.id === spaceId)) return;
+          if (!canSubmit || create.isPending) return;
           create.mutate(
             {
               title: title.trim(),
@@ -272,17 +274,12 @@ export function QuickLinkCreate({
 function useLinkOptions() {
   const { t } = useI18n();
   const types = useLinkTypes();
-  const label = (key: string, fallback: string) => {
-    const message = `links.type.${key}` as MessageKey;
-    const text = t(message);
-    return text === message ? fallback : text;
-  };
   return (types.data?.items ?? []).flatMap((type) =>
     type.symmetric
-      ? [{ value: `${type.id}:out`, label: label(`${type.key}.out`, type.name) }]
+      ? [{ value: `${type.id}:out`, label: ticketLinkLabel(t, type.key, "out", type.name) }]
       : [
-          { value: `${type.id}:out`, label: label(`${type.key}.out`, type.name) },
-          { value: `${type.id}:in`, label: label(`${type.key}.in`, type.inverseName) },
+          { value: `${type.id}:out`, label: ticketLinkLabel(t, type.key, "out", type.name) },
+          { value: `${type.id}:in`, label: ticketLinkLabel(t, type.key, "in", type.inverseName) },
         ],
   );
 }
@@ -291,7 +288,15 @@ function useLinkOptions() {
  * Блок «Связи» (R-2.8, R-2.13, R-2.17): родители с охватом, дети, связи с обеих сторон, «+ ребёнок», «+ родитель»
  * и одна форма «Добавить связь или родителя». Недоступный связанный тикет — строка без ключа и названия.
  */
-export function RelationsCard({ ticket, spaceSlug }: { ticket: Ticket; spaceSlug?: string | undefined }) {
+export function RelationsCard({
+  ticket,
+  spaceSlug,
+  allowed,
+}: {
+  ticket: Ticket;
+  spaceSlug?: string | undefined;
+  allowed: readonly Space[];
+}) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const addParent = useAddParent(ticket.key);
@@ -398,18 +403,21 @@ export function RelationsCard({ ticket, spaceSlug }: { ticket: Ticket; spaceSlug
         );
       })}
       <ParentTraces spaceSlug={spaceSlug} ticket={ticket} />
-      <div className="page-actions">
-        <Button onClick={() => setAdding(adding === "child" ? null : "child")} variant="secondary">
-          {t("relations.newChild")}
-        </Button>
-        {canMove ? (
-          <Button onClick={() => setAdding(adding === "parent" ? null : "parent")} variant="secondary">
-            {t("relations.newParent")}
+      {allowed.length > 0 && (
+        <div className="page-actions">
+          <Button onClick={() => setAdding(adding === "child" ? null : "child")} variant="secondary">
+            {t("relations.newChild")}
           </Button>
-        ) : null}
-      </div>
-      {adding ? (
+          {canMove ? (
+            <Button onClick={() => setAdding(adding === "parent" ? null : "parent")} variant="secondary">
+              {t("relations.newParent")}
+            </Button>
+          ) : null}
+        </div>
+      )}
+      {allowed.length > 0 && adding && (adding === "child" || canMove) ? (
         <QuickLinkCreate
+          allowed={allowed}
           onClose={() => setAdding(null)}
           relation={adding}
           siblings={children.flatMap((item) =>

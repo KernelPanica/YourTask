@@ -1,4 +1,4 @@
-import { mountDialog } from "../../sdk/interactions";
+import { mountDialog } from "@yourworkspace/client/interactions";
 import { X } from "@phosphor-icons/react";
 import { useEffect, useId, useRef } from "react";
 import type { ReactNode, RefObject } from "react";

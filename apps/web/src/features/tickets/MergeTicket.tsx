@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { Ticket } from "@yourtask/contracts";
 import { api } from "../../api/client";
-import { ticketKeys, useSpaces } from "../../api/hooks";
+import { ticketKeys } from "../../api/hooks";
 import { Button } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
@@ -24,7 +24,6 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const client = useQueryClient();
-  const spaces = useSpaces();
   const id = useId();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
@@ -43,12 +42,7 @@ export function MergeTicket({ ticket }: { ticket: Ticket }) {
   const allowed =
     duplicates.length > 0 &&
     distinct &&
-    [ticket, ...duplicates].every(
-      (item) =>
-        mergeable(item) &&
-        (duplicates.length === 1 ||
-          spaces.data?.items.find((space) => space.id === item.spaceId)?.rights.includes("bulk")),
-    );
+    [ticket, ...duplicates].every((item) => mergeable(item) && (duplicates.length === 1 || item.permissions.bulk));
   const merge = useMutation({
     mutationFn: (recover: boolean) =>
       retry.send<Ticket>(

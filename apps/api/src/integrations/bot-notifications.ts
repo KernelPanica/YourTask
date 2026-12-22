@@ -28,13 +28,10 @@ function linked(viewer: UserRow | undefined): viewer is LinkedViewer {
 
 function credentialOwner(request: FastifyRequest): LinkedViewer {
   const auth = requireAuth(request);
-  if (auth.session.lensKind) {
-    throw new AppError(403, "view_as_read_only", "Leave View as before managing a bot credential");
-  }
-  if (!linked(auth.realUser)) {
+  if (!linked(auth.user)) {
     throw new AppError(403, "yourspace_link_required", "Sign in with your linked YourSpace account");
   }
-  return auth.realUser;
+  return auth.user;
 }
 
 const credentialSchema = {
@@ -117,34 +114,36 @@ export const botNotificationRoutes: FastifyPluginAsync<{ db: Database; orm: Orm;
     return revision;
   }
 
-  const issue = db.transaction((viewer: LinkedViewer): BotNotificationCredential => {
+  const issue = db.transaction(async (viewer: LinkedViewer): Promise<BotNotificationCredential> => {
     const token = `ytn_${randomBytes(32).toString("base64url")}`;
     const now = Date.now();
     const expiry = now + CREDENTIAL_TTL_MS;
-    db.prepare(
-      `INSERT INTO bot_notification_credentials (user_id, subject, token_hash, created_at, expires_at)
+    await db
+      .prepare(
+        `INSERT INTO bot_notification_credentials (user_id, subject, token_hash, created_at, expires_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET subject = excluded.subject, token_hash = excluded.token_hash,
          created_at = excluded.created_at, expires_at = excluded.expires_at`,
-    ).run(viewer.id, viewer.yourspaceSubject, hashToken(token), now, expiry);
-    recordSecurityEvent(db, viewer, "integration.bot_notifications.issue", { scope: BOT_NOTIFICATION_SCOPE });
+      )
+      .run(viewer.id, viewer.yourspaceSubject, hashToken(token), now, expiry);
+    await recordSecurityEvent(db, viewer, "integration.bot_notifications.issue", { scope: BOT_NOTIFICATION_SCOPE });
     return { token, scope: BOT_NOTIFICATION_SCOPE, expiresAt: new Date(expiry).toISOString() };
   });
 
-  const revoke = db.transaction((viewer: LinkedViewer) => {
-    if (db.prepare("DELETE FROM bot_notification_credentials WHERE user_id = ?").run(viewer.id).changes) {
-      recordSecurityEvent(db, viewer, "integration.bot_notifications.revoke", { scope: BOT_NOTIFICATION_SCOPE });
+  const revoke = db.transaction(async (viewer: LinkedViewer) => {
+    if ((await db.prepare("DELETE FROM bot_notification_credentials WHERE user_id = ?").run(viewer.id)).changes) {
+      await recordSecurityEvent(db, viewer, "integration.bot_notifications.revoke", { scope: BOT_NOTIFICATION_SCOPE });
     }
   });
 
-  function readViewer(authorization: string | undefined): LinkedViewer | undefined {
+  async function readViewer(authorization: string | undefined): Promise<LinkedViewer | undefined> {
     const token = /^Bearer (ytn_[\w-]{43})$/i.exec(authorization ?? "")?.[1];
     if (!token) return undefined;
-    const key = db
+    const key = (await db
       .prepare("SELECT user_id, subject FROM bot_notification_credentials WHERE token_hash = ? AND expires_at > ?")
-      .get(hashToken(token), Date.now()) as { user_id: string; subject: string } | undefined;
+      .get(hashToken(token), Date.now())) as { user_id: string; subject: string } | undefined;
     if (!key) return undefined;
-    const viewer = orm.select().from(users).where(eq(users.id, key.user_id)).get();
+    const viewer = await orm.select().from(users).where(eq(users.id, key.user_id)).get();
     if (linked(viewer) && viewer.yourspaceSubject === key.subject) return viewer;
     return undefined;
   }
@@ -158,7 +157,7 @@ export const botNotificationRoutes: FastifyPluginAsync<{ db: Database; orm: Orm;
         response: { 201: credentialSchema, ...problemResponses },
       },
     },
-    async (request, reply) => reply.code(201).send(issue(credentialOwner(request))),
+    async (request, reply) => reply.code(201).send(await issue(credentialOwner(request))),
   );
 
   app.delete(
@@ -171,7 +170,7 @@ export const botNotificationRoutes: FastifyPluginAsync<{ db: Database; orm: Orm;
       },
     },
     async (request, reply) => {
-      revoke(credentialOwner(request));
+      await revoke(credentialOwner(request));
       return reply.code(204).send();
     },
   );
@@ -212,13 +211,18 @@ export const botNotificationRoutes: FastifyPluginAsync<{ db: Database; orm: Orm;
       },
     },
     async (request, reply) => {
-      const viewer = readViewer(request.headers.authorization);
+      const viewer = await readViewer(request.headers.authorization);
       if (!viewer) {
         reply.header("WWW-Authenticate", 'Bearer realm="YourTask notifications"');
         throw new AppError(401, "unauthenticated", "A valid personal notification credential is required");
       }
       const { cursor, limit } = request.query;
-      const { items, revision, hasMore } = service.listChanges(viewer.id, viewer, parseCursor(viewer, cursor), limit);
+      const { items, revision, hasMore } = await service.listChanges(
+        viewer.id,
+        viewer,
+        parseCursor(viewer, cursor),
+        limit,
+      );
       const page: BotNotificationPage = {
         subject: viewer.yourspaceSubject,
         items,

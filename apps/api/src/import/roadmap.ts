@@ -253,8 +253,13 @@ interface RoadmapTicket {
 }
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-export function importRoadmap(db: Database, input: unknown, report: ReportImport, options: RoadmapOptions): void {
-  if (options.actor.role !== "superadmin" || options.actor.lensProfileId)
+export async function importRoadmap(
+  db: Database,
+  input: unknown,
+  report: ReportImport,
+  options: RoadmapOptions,
+): Promise<void> {
+  if (options.actor.role !== "superadmin")
     throw new AppError(403, "forbidden", "Only administrators can import roadmap exports");
   const parsed = parseRoadmap(readRoadmapInput(input, options.namespace));
   if (input && typeof input === "object" && "losses" in input && Array.isArray(input.losses)) {
@@ -283,14 +288,16 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
       state: "loss",
       message: `${issue.code}: ${issue.message}`,
     });
-  const tickets = db
+  const tickets = (await db
     .prepare(
       `SELECT id, key, legacy_number, version, type_id, deleted_at FROM tickets WHERE ${visibleSql(options.actor)}`,
     )
-    .all() as RoadmapTicket[];
+    .all()) as RoadmapTicket[];
   for (const ticket of tickets)
     ticket.aliases = (
-      db.prepare("SELECT alias FROM import_ticket_aliases WHERE ticket_id = ?").all(ticket.id) as { alias: string }[]
+      (await db.prepare("SELECT alias FROM import_ticket_aliases WHERE ticket_id = ?").all(ticket.id)) as {
+        alias: string;
+      }[]
     ).map(({ alias }) => normalize(alias));
   const lookup = db.prepare(
     "SELECT target_id, fingerprint, target_version, metadata FROM import_records WHERE kind = ? AND source_key = ?",
@@ -328,7 +335,7 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
       project,
       person: row.person ? options.peopleMap?.[row.person] : undefined,
     });
-    const previous = lookup.get(kind, sourceKey) as ImportRecord | undefined;
+    const previous = (await lookup.get(kind, sourceKey)) as ImportRecord | undefined;
     if (previous?.fingerprint === fingerprint) {
       emit("unchanged", "Source row already imported", previous.target_id);
       continue;
@@ -337,38 +344,42 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
       let targetId = "",
         created = false,
         previousVersion: number | null = null;
-      db.transaction(() => {
+      await db.transaction(async () => {
         if (row.kind === "absence") {
           const personId = row.person ? options.peopleMap?.[row.person] : undefined;
           if (!personId || !row.startDate || !row.endDate) throw new Error("unmapped_absence");
           const values = row.reason ? { absence_reason: row.reason } : {};
           if (previous) {
-            const existing = service.get(options.actor, previous.target_id);
+            const existing = await service.get(options.actor, previous.target_id);
             if (
               existing.typeId !== "type-absence" ||
               existing.people.assignees[0]?.id !== personId ||
               existing.version !== previous.target_version
             )
               throw new Error("local_changes");
-            targetId = service.update(options.actor, existing.id, {
-              version: existing.version,
-              startDate: row.startDate,
-              endDate: row.endDate,
-              values,
-            }).id;
-          } else {
-            targetId = service.create(
-              options.actor,
-              {
-                spaceId: options.absenceSpaceId ?? "space-production",
-                typeId: "type-absence",
-                title: "Отсутствие",
+            targetId = (
+              await service.update(options.actor, existing.id, {
+                version: existing.version,
                 startDate: row.startDate,
                 endDate: row.endDate,
-                people: { assigneeIds: [personId] },
                 values,
-              },
-              "roadmap import",
+              })
+            ).id;
+          } else {
+            targetId = (
+              await service.create(
+                options.actor,
+                {
+                  spaceId: options.absenceSpaceId ?? "space-production",
+                  typeId: "type-absence",
+                  title: "Отсутствие",
+                  startDate: row.startDate,
+                  endDate: row.endDate,
+                  people: { assigneeIds: [personId] },
+                  values,
+                },
+                "roadmap import",
+              )
             ).id;
             created = true;
           }
@@ -398,36 +409,36 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
           const match = matches[0]!;
           if (match.deleted_at !== null || (previous && previous.target_id !== match.id))
             throw new Error("target_changed");
-          const existing = service.get(options.actor, match.id);
+          const existing = await service.get(options.actor, match.id);
           previousVersion = existing.version;
           if (previous && previous.target_version !== existing.version) throw new Error("local_changes");
           if (
             !previous &&
-            db
+            (await db
               .prepare(
                 "SELECT 1 FROM import_records WHERE kind = 'ticket' AND target_id = ? AND target_version IS NOT NULL AND target_version <> ? LIMIT 1",
               )
-              .get(existing.id, existing.version)
+              .get(existing.id, existing.version))
           )
             throw new Error("local_changes");
           const patch: TicketPatch = { version: existing.version };
           if (row.startDate) patch.startDate = row.startDate;
           if (row.endDate) patch.endDate = row.endDate;
           if (row.size) {
-            const option = db
+            const option = (await db
               .prepare(
                 `SELECT v.id FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
               JOIN estimate_scale_values v ON v.scale_id = f.scale_id WHERE tf.type_id = ? AND f.key = 'size' AND v.label = ?`,
               )
-              .get(existing.typeId, row.size) as { id: string } | undefined;
+              .get(existing.typeId, row.size)) as { id: string } | undefined;
             if (option) patch.values = { size: option.id } satisfies Record<string, FieldValue>;
             else emit("loss", "Source size retained for review; ticket type has no compatible size scale", existing.id);
           }
-          const updated = service.update(options.actor, existing.id, patch);
+          const updated = await service.update(options.actor, existing.id, patch);
           targetId = updated.id;
-          const before = db
+          const before = (await db
             .prepare("SELECT roadmap_group, imported_size, imported_estimate_review FROM tickets WHERE id = ?")
-            .get(targetId) as {
+            .get(targetId)) as {
             roadmap_group: string | null;
             imported_size: string | null;
             imported_estimate_review: number;
@@ -440,10 +451,12 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
             size !== before.imported_size ||
             review !== before.imported_estimate_review
           ) {
-            db.prepare(
-              "UPDATE tickets SET roadmap_group = ?, imported_size = ?, imported_estimate_review = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
-            ).run(group, size, review, options.actor.id, Date.now(), targetId);
-            historyService(db).record(
+            await db
+              .prepare(
+                "UPDATE tickets SET roadmap_group = ?, imported_size = ?, imported_estimate_review = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
+              )
+              .run(group, size, review, options.actor.id, Date.now(), targetId);
+            await historyService(db).record(
               targetId,
               { id: options.actor.id, name: options.actor.name, source: "system", detail: "roadmap import" },
               [
@@ -459,13 +472,17 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
             );
           }
         }
-        const current = db.prepare("SELECT version FROM tickets WHERE id = ?").get(targetId) as { version: number };
+        const current = (await db.prepare("SELECT version FROM tickets WHERE id = ?").get(targetId)) as {
+          version: number;
+        };
         // An importer-owned enrichment is not a human edit to the original Taiga import.
         // Only advance a record which still exactly matched the pre-enrichment version.
         if (previousVersion !== null)
-          db.prepare(
-            "UPDATE import_records SET target_version = ? WHERE kind = 'ticket' AND target_id = ? AND target_version = ?",
-          ).run(current.version, targetId, previousVersion);
+          await db
+            .prepare(
+              "UPDATE import_records SET target_version = ? WHERE kind = 'ticket' AND target_id = ? AND target_version = ?",
+            )
+            .run(current.version, targetId, previousVersion);
         const previousMetadata = previous?.metadata
           ? (JSON.parse(previous.metadata) as { startDate?: string | null; endDate?: string | null })
           : {};
@@ -476,7 +493,7 @@ export function importRoadmap(db: Database, input: unknown, report: ReportImport
                 endDate: row.endDate ?? previousMetadata.endDate ?? null,
               })
             : null;
-        remember.run(kind, sourceKey, targetId, fingerprint, current.version, Date.now(), metadata);
+        await remember.run(kind, sourceKey, targetId, fingerprint, current.version, Date.now(), metadata);
       })();
       emit(
         created ? "created" : "updated",

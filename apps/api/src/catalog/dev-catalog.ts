@@ -94,8 +94,9 @@ export class DevCatalog implements Catalog {
   readonly kind = "dev" as const;
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly db: Database) {
-    db.exec(`
+  private constructor(private readonly db: Database) {}
+  static async create(db: Database) {
+    await db.exec(`
       CREATE TABLE IF NOT EXISTS dev_yourspace_accounts (
         id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, email TEXT, full_name TEXT NOT NULL,
         locale TEXT NOT NULL DEFAULT 'ru', role TEXT NOT NULL DEFAULT 'member', active INTEGER NOT NULL DEFAULT 1,
@@ -106,18 +107,20 @@ export class DevCatalog implements Catalog {
         id ${isPostgresDatabase(db) ? "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT"}, user_id TEXT NOT NULL, type TEXT NOT NULL, created_at BIGINT NOT NULL
       );
     `);
-    this.seed();
+    const instance = new DevCatalog(db);
+    await instance.seed();
+    return instance;
   }
 
-  private seed() {
+  private async seed() {
     const insert = this.db.prepare(
       `INSERT INTO dev_yourspace_accounts (id, login, email, full_name, locale, role, telegram, phone, birth_date, google, otp, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
     );
     const now = Date.now();
-    this.db.transaction(() => {
+    await this.db.transaction(async () => {
       for (const account of [...testAccounts, ...testCatalogPeople]) {
-        const added = insert.run(
+        const added = await insert.run(
           account.subject,
           account.login,
           account.email,
@@ -131,13 +134,13 @@ export class DevCatalog implements Catalog {
           account.otp,
           now,
         );
-        if (added.changes) this.event(account.subject, "created", now);
+        if (added.changes) await this.event(account.subject, "created", now);
       }
     })();
   }
 
-  private event(userId: string, type: CatalogEventType, now = Date.now()) {
-    this.db
+  private async event(userId: string, type: CatalogEventType, now = Date.now()) {
+    await this.db
       .prepare("INSERT INTO dev_yourspace_events (user_id, type, created_at) VALUES (?, ?, ?)")
       .run(userId, type, now);
   }
@@ -152,45 +155,47 @@ export class DevCatalog implements Catalog {
     return () => this.listeners.delete(listener);
   }
 
-  accounts(): DevAccount[] {
+  async accounts(): Promise<DevAccount[]> {
     return (
-      this.db.prepare(`SELECT * FROM dev_yourspace_accounts ORDER BY lower(full_name)`).all() as AccountRow[]
+      (await this.db.prepare(`SELECT * FROM dev_yourspace_accounts ORDER BY lower(full_name)`).all()) as AccountRow[]
     ).map(toAccount);
   }
 
-  account(id: string): DevAccount | undefined {
-    const row = this.db.prepare("SELECT * FROM dev_yourspace_accounts WHERE id = ?").get(id) as AccountRow | undefined;
-    return row ? toAccount(row) : undefined;
-  }
-
-  findByLogin(login: string) {
-    const row = this.db
-      .prepare("SELECT * FROM dev_yourspace_accounts WHERE login = ? AND active = 1")
-      .get(login.trim().toLowerCase()) as AccountRow | undefined;
-    return row ? toAccount(row) : undefined;
-  }
-
-  findByGoogle(google: string) {
-    const row = this.db.prepare("SELECT * FROM dev_yourspace_accounts WHERE google = ? AND active = 1").get(google) as
+  async account(id: string): Promise<DevAccount | undefined> {
+    const row = (await this.db.prepare("SELECT * FROM dev_yourspace_accounts WHERE id = ?").get(id)) as
       | AccountRow
       | undefined;
     return row ? toAccount(row) : undefined;
   }
 
-  linkedGoogleAccounts() {
-    return this.accounts().filter((account) => account.active && account.google !== null);
+  async findByLogin(login: string) {
+    const row = (await this.db
+      .prepare("SELECT * FROM dev_yourspace_accounts WHERE login = ? AND active = 1")
+      .get(login.trim().toLowerCase())) as AccountRow | undefined;
+    return row ? toAccount(row) : undefined;
   }
 
-  create(input: DevAccountInput): DevAccount {
+  async findByGoogle(google: string) {
+    const row = (await this.db
+      .prepare("SELECT * FROM dev_yourspace_accounts WHERE google = ? AND active = 1")
+      .get(google)) as AccountRow | undefined;
+    return row ? toAccount(row) : undefined;
+  }
+
+  async linkedGoogleAccounts() {
+    return (await this.accounts()).filter((account) => account.active && account.google !== null);
+  }
+
+  async create(input: DevAccountInput): Promise<DevAccount> {
     const login = input.login.trim().toLowerCase();
     if (!/^[a-z0-9._-]{2,40}$/.test(login)) throw new DevCatalogError("Логин: латиница, цифры, точка, дефис");
     if (!input.fullName.trim()) throw new DevCatalogError("Укажите ФИО");
-    if (this.db.prepare("SELECT 1 FROM dev_yourspace_accounts WHERE login = ?").get(login)) {
+    if (await this.db.prepare("SELECT 1 FROM dev_yourspace_accounts WHERE login = ?").get(login)) {
       throw new DevCatalogError("Такой логин уже есть");
     }
     const id = randomUUID();
     const now = Date.now();
-    this.db
+    await this.db
       .prepare(
         `INSERT INTO dev_yourspace_accounts (id, login, email, full_name, telegram, phone, birth_date, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -205,13 +210,13 @@ export class DevCatalog implements Catalog {
         clean(input.birthDate),
         now,
       );
-    this.event(id, "created", now);
+    await this.event(id, "created", now);
     this.changed();
-    return this.account(id) as DevAccount;
+    return (await this.account(id)) as DevAccount;
   }
 
-  update(id: string, patch: Partial<Omit<DevAccountInput, "login">>) {
-    const current = this.account(id);
+  async update(id: string, patch: Partial<Omit<DevAccountInput, "login">>) {
+    const current = await this.account(id);
     if (!current) throw new DevCatalogError("Нет такого человека");
     const next = {
       full_name: patch.fullName !== undefined ? patch.fullName.trim() || current.fullName : current.fullName,
@@ -220,24 +225,24 @@ export class DevCatalog implements Catalog {
       phone: patch.phone !== undefined ? clean(patch.phone) : current.phone,
       birth_date: patch.birthDate !== undefined ? clean(patch.birthDate) : current.birthDate,
     };
-    this.db
+    await this.db
       .prepare(
         `UPDATE dev_yourspace_accounts SET full_name = ?, email = ?, telegram = ?, phone = ?,
          birth_date = ?, revision = revision + 1 WHERE id = ?`,
       )
       .run(next.full_name, next.email, next.telegram, next.phone, next.birth_date, id);
-    this.event(id, "updated");
+    await this.event(id, "updated");
     this.changed();
   }
 
-  setActive(id: string, active: boolean) {
-    const current = this.account(id);
+  async setActive(id: string, active: boolean) {
+    const current = await this.account(id);
     if (!current) throw new DevCatalogError("Нет такого человека");
     if (current.active === active) return;
-    this.db
+    await this.db
       .prepare("UPDATE dev_yourspace_accounts SET active = ?, deactivated_at = ?, revision = revision + 1 WHERE id = ?")
       .run(active ? 1 : 0, active ? null : Date.now(), id);
-    this.event(id, active ? "reactivated" : "deactivated");
+    await this.event(id, active ? "reactivated" : "deactivated");
     this.changed();
   }
 
@@ -269,11 +274,11 @@ export class DevCatalog implements Catalog {
   }
 
   async list() {
-    return this.accounts().map((account) => this.summary(account));
+    return (await this.accounts()).map((account) => this.summary(account));
   }
 
   async profile(id: string): Promise<CatalogProfileData | null> {
-    const account = this.account(id);
+    const account = await this.account(id);
     if (!account) return null;
     const sensitive = { phone: account.phone, birthDate: account.birthDate };
     return {
@@ -290,11 +295,11 @@ export class DevCatalog implements Catalog {
   }
 
   async events(after: number) {
-    const items = this.db
+    const items = (await this.db
       .prepare(
         `SELECT id, user_id AS "userId", type, created_at AS "createdAt" FROM dev_yourspace_events WHERE id > ? ORDER BY id LIMIT 500`,
       )
-      .all(after) as CatalogEvent[];
+      .all(after)) as CatalogEvent[];
     return { items, next: items.at(-1)?.id ?? after };
   }
 

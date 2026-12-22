@@ -38,9 +38,12 @@ test("chooses a theme in the profile and restores it on startup", async () => {
   mockApi({ "GET /api/v1/me": () => ({ status: 200, body: meFixture() }) });
   initializeTheme();
   renderApp("/people/u1");
-  const theme = await screen.findByRole("combobox", { name: "Тема" });
-  expect(theme).toHaveValue("system");
-  await userEvent.selectOptions(theme, "dark");
+  const theme = await screen.findByRole("group", { name: "Тема" });
+  expect(theme).toContainElement(screen.getByRole("radio", { name: "Системная" }));
+  expect(screen.getByRole("radio", { name: "Системная" })).toBeChecked();
+  const dark = screen.getByRole("radio", { name: "Тёмная" });
+  await userEvent.click(dark);
+  expect(dark).toBeChecked();
   expect(document.documentElement).toHaveAttribute("data-theme", "dark");
   expect(localStorage.getItem("yourtask.theme")).toBe("dark");
   delete document.documentElement.dataset.theme;

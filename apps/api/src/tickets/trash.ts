@@ -1,3 +1,6 @@
+import { filterSeries, flatMapSeries, mapSeries } from "../db/series.js";
+import { accessService } from "../access/service.js";
+import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -56,17 +59,20 @@ const ref = (row: Pick<TicketRow, "key" | "title">): TrashTicketRef => ({ key: r
 
 export function trashService(db: Database, tickets: TicketService, attachmentsRoot: string) {
   const { tree, access, rollups, numbering, history } = tickets;
-  const byIds = (ids: readonly string[]) =>
+  const byIds = async (ids: readonly string[]) =>
     ids.length
-      ? (db.prepare(`SELECT * FROM tickets WHERE id IN (${placeholders(ids)})`).all(...ids) as TicketRow[])
+      ? ((await db.prepare(`SELECT * FROM tickets WHERE id IN (${placeholders(ids)})`).all(...ids)) as TicketRow[])
       : [];
-  const isDeleted = (id: string) =>
-    (db.prepare("SELECT deleted_at FROM tickets WHERE id = ?").get(id) as { deleted_at: number | null } | undefined)
-      ?.deleted_at !== null;
-  const isRoot = (id: string) => tree.parents(id).length === 0;
+  const isDeleted = async (id: string) =>
+    (
+      (await db.prepare("SELECT deleted_at FROM tickets WHERE id = ?").get(id)) as
+        | { deleted_at: number | null }
+        | undefined
+    )?.deleted_at !== null;
+  const isRoot = async (id: string) => (await tree.parents(id)).length === 0;
 
-  function settings(): TrashSettings & { retentionDays: number } {
-    const row = db.prepare("SELECT retention_days, last_purge_at FROM trash_settings WHERE id = 1").get() as {
+  async function settings(): Promise<TrashSettings & { retentionDays: number }> {
+    const row = (await db.prepare("SELECT retention_days, last_purge_at FROM trash_settings WHERE id = 1").get()) as {
       retention_days: number;
       last_purge_at: number | null;
     };
@@ -78,18 +84,20 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
   }
 
   /** Подпись связи R-2.13 со стороны тикета: «блокирует AOS-1 …» / «заблокирован AOS-1 …». */
-  function linkText(typeId: string, outgoing: boolean, other: TicketRow) {
-    const type = db.prepare("SELECT name, inverse_name, symmetric FROM link_types WHERE id = ?").get(typeId) as
-      | { name: string; inverse_name: string; symmetric: number }
-      | undefined;
+  async function linkText(typeId: string, outgoing: boolean, other: TicketRow) {
+    const type = (await db
+      .prepare('SELECT name, inverse_name, "symmetric" FROM link_types WHERE id = ?')
+      .get(typeId)) as { name: string; inverse_name: string; symmetric: number } | undefined;
     const label = !type ? "" : outgoing || type.symmetric === 1 ? type.name : type.inverse_name;
     return { raw: { typeId, ticketId: other.id }, text: `${label} ${other.key} ${other.title}`.trim() };
   }
 
   /** Уведомление ПМу, если тикет его команды удалил лид колодца (R-2.27, R-5.2): одно сообщение на пакет. */
-  function notifyPms(viewer: UserRow, batchId: string, deleted: readonly TicketRow[]): PersonRef[] {
+  async function notifyPms(viewer: UserRow, batchId: string, deleted: readonly TicketRow[]): Promise<PersonRef[]> {
     const led = new Set(
-      (db.prepare("SELECT id FROM guilds WHERE lead_id = ?").all(viewer.id) as { id: string }[]).map((row) => row.id),
+      ((await db.prepare("SELECT id FROM guilds WHERE lead_id = ?").all(viewer.id)) as { id: string }[]).map(
+        (row) => row.id,
+      ),
     );
     if (!led.size) return [];
     const byPm = new Map<string, TicketRow[]>();
@@ -98,22 +106,23 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
       const team = typeof values.team === "string" ? values.team : null;
       const streams = Array.isArray(values.stream) ? values.stream : values.stream ? [values.stream] : [];
       if (!team || !streams.some((stream) => typeof stream === "string" && led.has(stream))) continue;
-      const pm = (db.prepare("SELECT pm_id FROM feature_teams WHERE id = ?").get(team) as { pm_id: string | null })
-        ?.pm_id;
+      const pm = (
+        (await db.prepare("SELECT pm_id FROM feature_teams WHERE id = ?").get(team)) as { pm_id: string | null }
+      )?.pm_id;
       if (!pm || pm === viewer.id) continue;
       byPm.set(pm, [...(byPm.get(pm) ?? []), row]);
     }
     // Через общую очередь (YT-18): колокольчик и другие каналы получают одно сообщение на пакет.
     const notified: PersonRef[] = [];
     for (const [pm, rows] of byPm) {
-      notifier(db).publish({
+      await notifier(db).publish({
         kind: "team_ticket_trashed",
         actorId: viewer.id,
         recipients: [pm],
         entries: rows.map((row) => ({ ticketId: row.id })),
         batchId,
       });
-      const person = tickets.personRef(pm);
+      const person = await tickets.personRef(pm);
       if (person) notified.push(person);
     }
     return notified;
@@ -141,18 +150,18 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
      * В корзину (R-2.22): без подтверждения для одного тикета, с подтверждением для нескольких.
      * Если у удаляемых есть дети вне выделения — спрашиваем, что с ними (R-2.8). У детей остаётся след.
      */
-    trash(viewer: UserRow, realUser: UserRow, input: TrashInput): TrashResult {
-      const ctx = access.context(viewer);
+    async trash(viewer: UserRow, input: TrashInput): Promise<TrashResult> {
+      const ctx = await access.context(viewer);
       const keys = [...new Set(input.keys.map((key) => key.trim().toUpperCase()).filter(Boolean))];
       if (!keys.length) throw new AppError(400, "validation_failed", "Choose tickets to delete");
-      const selected = keys.map((key) => tickets.load(viewer, key, ctx));
+      const selected = await mapSeries(keys, async (key) => await tickets.load(viewer, key, ctx));
       for (const item of selected) tickets.requireRight(item.acc, "trash");
       if (selected.length > 1 && selected.some((item) => !item.acc.rights.has("bulk"))) throw forbidden("bulk");
       const mode: ChildrenMode | undefined = input.children;
       const ids = new Set(selected.map((item) => item.row.id));
-      if (mode === "delete") for (const id of tree.subtree([...ids])) ids.add(id);
-      const doomed = byIds([...ids]).filter((row) => row.deleted_at === null);
-      const accs = access.evaluateMany(viewer, [...ids], ctx);
+      if (mode === "delete") for (const id of await tree.subtree([...ids])) ids.add(id);
+      const doomed = (await byIds([...ids])).filter((row) => row.deleted_at === null);
+      const accs = await access.evaluateMany(viewer, [...ids], ctx);
       requireOn(accs, doomed, "trash");
       if (doomed.length > 1 && !input.confirm) {
         throw new AppError(409, "bulk_confirm_required", `Confirm deleting ${doomed.length} tickets`, undefined, {
@@ -162,12 +171,21 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
 
       // Дети вне удаляемого набора — о них спрашиваем.
       const orphanIds = [
-        ...new Set(doomed.flatMap((row) => tree.children(row.id)).filter((id) => !ids.has(id) && !isDeleted(id))),
+        ...new Set(
+          await filterSeries(
+            await flatMapSeries(doomed, async (row) => await tree.children(row.id)),
+            async (id) => !ids.has(id) && !(await isDeleted(id)),
+          ),
+        ),
       ];
-      const orphans = byIds(orphanIds);
-      const grandparents = [...new Set(doomed.flatMap((row) => tree.parents(row.id)).filter((id) => !ids.has(id)))];
+      const orphans = await byIds(orphanIds);
+      const grandparents = [
+        ...new Set(
+          (await flatMapSeries(doomed, async (row) => await tree.parents(row.id))).filter((id) => !ids.has(id)),
+        ),
+      ];
       if (orphans.length && !mode) {
-        const orphanAccs = access.evaluateMany(viewer, orphanIds, ctx);
+        const orphanAccs = await access.evaluateMany(viewer, orphanIds, ctx);
         throw new AppError(409, "children_choice_required", "Choose what happens to the children", undefined, {
           choice: {
             children: orphans.filter((row) => (orphanAccs.get(row.id)?.level ?? "none") !== "none").map(ref),
@@ -178,11 +196,11 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
       const effective: ChildrenMode = orphans.length ? (mode as ChildrenMode) : "keep";
       let target: TicketRow | null = null;
       if (orphans.length && (effective === "relink" || effective === "grandparent")) {
-        requireOn(access.evaluateMany(viewer, orphanIds, ctx), orphans, "move");
+        requireOn(await access.evaluateMany(viewer, orphanIds, ctx), orphans, "move");
       }
       if (orphans.length && effective === "relink") {
         if (input.targetKey) {
-          target = tickets.load(viewer, input.targetKey, ctx).row;
+          target = (await tickets.load(viewer, input.targetKey, ctx)).row;
           if (ids.has(target.id)) {
             throw new AppError(400, "validation_failed", "The new parent is being deleted too", [
               { field: "targetKey", message: "choose a ticket that stays" },
@@ -203,21 +221,27 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
       const batchId = randomUUID();
       let notified: PersonRef[] = [];
       const first = selected[0]?.row as TicketRow;
-      db.transaction(() => {
+      await db.transaction(async () => {
         const now = Date.now();
         if (orphans.length && effective === "relink" && !target) {
-          tickets.requireCreate(viewer, first.space_id, ctx);
-          target = tickets.insertTicket(
+          await tickets.requireCreate(viewer, first.space_id, ctx);
+          target = await tickets.insertTicket(
             viewer,
             { spaceId: first.space_id, typeId: first.type_id, title: (input.newParentTitle as string).trim() },
             first.space_id,
+            tickets.access.creationTeams(ctx, first.space_id),
             "trash",
           );
-          numbering.renumber({ tickets: [target.id], spaces: [first.space_id] }, { kind: "inserted", key: target.key });
+          await numbering.renumber(
+            { tickets: [target.id], spaces: [first.space_id] },
+            { kind: "inserted", key: target.key },
+          );
         }
-        db.prepare(
-          "INSERT INTO trash_batches (id, deleted_by, deleted_at, children_mode, target_id) VALUES (?, ?, ?, ?, ?)",
-        ).run(batchId, viewer.id, now, effective, target?.id ?? null);
+        await db
+          .prepare(
+            "INSERT INTO trash_batches (id, deleted_by, deleted_at, children_mode, target_id) VALUES (?, ?, ?, ?, ?)",
+          )
+          .run(batchId, viewer.id, now, effective, target?.id ?? null);
 
         // 1. Что было связано — запоминаем для восстановления.
         const remember = db.prepare(
@@ -228,11 +252,11 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
         const links: { id: string; type_id: string; from_id: string; to_id: string }[] = [];
         const checklists = new Map<string, Set<string>>();
         for (const row of doomed) {
-          for (const edge of db
+          for (const edge of (await db
             .prepare("SELECT parent_id, child_id, position FROM ticket_parents WHERE child_id = ? OR parent_id = ?")
-            .all(row.id, row.id) as { parent_id: string; child_id: string; position: number }[]) {
+            .all(row.id, row.id)) as { parent_id: string; child_id: string; position: number }[]) {
             const asChild = edge.child_id === row.id;
-            remember.run(
+            await remember.run(
               row.id,
               batchId,
               asChild ? "parent" : "child",
@@ -247,19 +271,19 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
             }
             // Пункт-ребёнок у живого родителя: снимаем ссылку на удалённого и запоминаем пункт.
             if (asChild && !ids.has(edge.parent_id)) {
-              const parent = tickets.byId(edge.parent_id);
+              const parent = await tickets.byId(edge.parent_id);
               for (const item of json<ChecklistItem[]>(parent.checklist, [])) {
                 if (item.childKey !== row.key) continue;
-                remember.run(row.id, batchId, "checklist", parent.id, null, null, null, item.id);
+                await remember.run(row.id, batchId, "checklist", parent.id, null, null, null, item.id);
                 checklists.set(parent.id, (checklists.get(parent.id) ?? new Set()).add(row.key));
               }
             }
           }
-          for (const link of db
+          for (const link of (await db
             .prepare("SELECT id, type_id, from_id, to_id FROM ticket_links WHERE from_id = ? OR to_id = ?")
-            .all(row.id, row.id) as { id: string; type_id: string; from_id: string; to_id: string }[]) {
+            .all(row.id, row.id)) as { id: string; type_id: string; from_id: string; to_id: string }[]) {
             const outgoing = link.from_id === row.id;
-            remember.run(
+            await remember.run(
               row.id,
               batchId,
               "link",
@@ -282,14 +306,17 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
         for (const edge of parentEdges) {
           const parent = doomedById.get(edge.parent_id);
           if (parent && !ids.has(edge.child_id)) {
-            trace.run(randomUUID(), edge.child_id, parent.id, parent.key, parent.title, batchId, viewer.id, now);
+            await trace.run(randomUUID(), edge.child_id, parent.id, parent.key, parent.title, batchId, viewer.id, now);
           }
         }
 
         // 3. Снимаем связи (история обеих сторон с пометкой «trash»), затем — новый дом детям.
-        tickets.detach(
+        await tickets.detach(
           viewer,
-          parentEdges.map((edge) => ({ parent: tickets.byId(edge.parent_id), child: tickets.byId(edge.child_id) })),
+          await mapSeries(parentEdges, async (edge) => ({
+            parent: await tickets.byId(edge.parent_id),
+            child: await tickets.byId(edge.child_id),
+          })),
           "trash",
         );
         const addLink = db.prepare(
@@ -307,38 +334,43 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
                       .filter((item) => item.child_id === edge.parent_id && !ids.has(item.parent_id))
                       .map((item) => item.parent_id);
               for (const home of homes) {
-                if (tree.parents(child.id).includes(home)) continue;
-                tickets.attach(viewer, tickets.byId(home), tickets.byId(child.id), undefined, "trash");
-                addLink.run(batchId, home, child.id, edge.parent_id);
+                if ((await tree.parents(child.id)).includes(home)) continue;
+                await tickets.attach(
+                  viewer,
+                  await tickets.byId(home),
+                  await tickets.byId(child.id),
+                  undefined,
+                  "trash",
+                );
+                await addLink.run(batchId, home, child.id, edge.parent_id);
                 newParents.add(home);
               }
             }
           }
         }
         for (const link of links) {
-          db.prepare("DELETE FROM ticket_links WHERE id = ?").run(link.id);
+          await db.prepare("DELETE FROM ticket_links WHERE id = ?").run(link.id);
           for (const [self, other, outgoing] of [
             [link.from_id, link.to_id, true],
             [link.to_id, link.from_id, false],
           ] as const) {
             if (ids.has(self)) continue;
-            history.record(
+            await history.record(
               self,
               { ...tickets.actorOf(viewer, "trash") },
-              [{ field: "links", from: linkText(link.type_id, outgoing, tickets.byId(other)), to: null }],
+              [{ field: "links", from: await linkText(link.type_id, outgoing, await tickets.byId(other)), to: null }],
               now,
             );
           }
         }
         for (const [parentId, removedKeys] of checklists) {
-          const parent = tickets.byId(parentId);
+          const parent = await tickets.byId(parentId);
           const items = json<ChecklistItem[]>(parent.checklist, []).map((item) =>
             item.childKey && removedKeys.has(item.childKey) ? { id: item.id, text: item.text, done: item.done } : item,
           );
-          db.prepare("UPDATE tickets SET checklist = ?, version = version + 1 WHERE id = ?").run(
-            JSON.stringify(items),
-            parentId,
-          );
+          await db
+            .prepare("UPDATE tickets SET checklist = ?, version = version + 1 WHERE id = ?")
+            .run(JSON.stringify(items), parentId);
         }
 
         // 4. Сам признак удаления и запись в историю.
@@ -346,24 +378,23 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
           `UPDATE tickets SET deleted_at = ?, deleted_by = ?, trash_batch_id = ?, version = version + 1 WHERE id = ?`,
         );
         for (const row of doomed) {
-          mark.run(now, viewer.id, batchId, row.id);
-          db.prepare("DELETE FROM ticket_numbers WHERE ticket_id = ?").run(row.id);
-          history.record(row.id, tickets.actorOf(viewer), [
+          await mark.run(now, viewer.id, batchId, row.id);
+          await db.prepare("DELETE FROM ticket_numbers WHERE ticket_id = ?").run(row.id);
+          await history.record(row.id, tickets.actorOf(viewer), [
             { field: "trash", from: null, to: { raw: batchId, text: "trash" } },
           ]);
         }
         for (const child of orphans) {
-          if (isRoot(child.id)) {
-            db.prepare("UPDATE tickets SET root_position = ? WHERE id = ?").run(
-              numbering.rootPosition(child.space_id),
-              child.id,
-            );
+          if (await isRoot(child.id)) {
+            await db
+              .prepare("UPDATE tickets SET root_position = ? WHERE id = ?")
+              .run(await numbering.rootPosition(child.space_id), child.id);
           }
         }
 
         // 5. Номера и свёртки живых.
         const aliveParents = [...new Set([...grandparents, ...newParents])];
-        numbering.renumber(
+        await numbering.renumber(
           {
             tickets: orphanIds,
             parents: aliveParents,
@@ -371,9 +402,9 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
           },
           { kind: "removed", key: first.key },
         );
-        rollups.recompute([...aliveParents, ...orphanIds, ...checklists.keys()]);
-        notified = notifyPms(viewer, batchId, doomed);
-        access.log(realUser, "ticket.trash", { keys: doomed.map((row) => row.key), children: effective });
+        await rollups.recompute([...aliveParents, ...orphanIds, ...checklists.keys()]);
+        notified = await notifyPms(viewer, batchId, doomed);
+        await access.log(viewer, "ticket.trash", { keys: doomed.map((row) => row.key), children: effective });
       })();
 
       return { batchId, deleted: doomed.map(ref), children: orphans.map(ref), notified };
@@ -383,22 +414,22 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
      * Восстановление со связями (R-2.22): удаливший, ПМ команды и админы — в пределах своих прав.
      * Связи, которые создало удаление, снимаются: «Отменить» возвращает всё как было.
      */
-    restore(viewer: UserRow, realUser: UserRow, input: RestoreInput): RestoreResult {
-      const ctx = access.context(viewer);
+    async restore(viewer: UserRow, input: RestoreInput): Promise<RestoreResult> {
+      const ctx = await access.context(viewer);
       let rows: TicketRow[];
       if (input.batchId) {
-        rows = db
+        rows = (await db
           .prepare(
             `SELECT * FROM tickets WHERE trash_batch_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL
              AND ${visibleSql(viewer, "is_test")}`,
           )
-          .all(input.batchId) as TicketRow[];
+          .all(input.batchId)) as TicketRow[];
         if (!rows.length) throw new AppError(404, "not_found", "Nothing to restore from this deletion");
       } else {
         const keys = [...new Set((input.keys ?? []).map((key) => key.trim().toUpperCase()).filter(Boolean))];
         if (!keys.length) throw new AppError(400, "validation_failed", "Choose tickets to restore");
-        rows = keys.map((key) => {
-          const row = tickets.deletedRow(viewer, key);
+        rows = await mapSeries(keys, async (key) => {
+          const row = await tickets.deletedRow(viewer, key);
           if (!row) throw new AppError(404, "not_found", `${key} is not in the trash`);
           return row;
         });
@@ -407,7 +438,7 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
       if (purged.length) {
         throw new AppError(410, "ticket_purged", `${purged.map((row) => row.key).join(", ")} was deleted for good`);
       }
-      const accs = access.evaluateMany(
+      const accs = await access.evaluateMany(
         viewer,
         rows.map((row) => row.id),
         ctx,
@@ -427,37 +458,46 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
       const ids = new Set(rows.map((row) => row.id));
       const skipped: RestoreResult["skipped"] = [];
       const touched = new Set<string>();
-      db.transaction(() => {
+      await db.transaction(async () => {
         const now = Date.now();
         for (const row of rows) {
-          db.prepare(
-            `UPDATE tickets SET deleted_at = NULL, deleted_by = NULL, trash_batch_id = NULL, version = version + 1,
+          await db
+            .prepare(
+              `UPDATE tickets SET deleted_at = NULL, deleted_by = NULL, trash_batch_id = NULL, version = version + 1,
                root_position = ? WHERE id = ?`,
-          ).run(numbering.rootPosition(row.space_id), row.id);
-          history.record(row.id, tickets.actorOf(viewer, "restore"), [
+            )
+            .run(await numbering.rootPosition(row.space_id), row.id);
+          await history.record(row.id, tickets.actorOf(viewer, "restore"), [
             { field: "trash", from: { raw: row.trash_batch_id, text: "trash" }, to: null },
           ]);
         }
         // Связи, созданные удалением (дети у другого родителя), — снимаем.
-        const added = db
+        const added = (await db
           .prepare(`SELECT * FROM trash_added_links WHERE removed_parent_id IN (${placeholders([...ids])})`)
-          .all(...ids) as { batch_id: string; parent_id: string; child_id: string; removed_parent_id: string }[];
-        const undo = added.filter(
-          (item) => !isDeleted(item.child_id) && tree.parents(item.child_id).includes(item.parent_id),
+          .all(...ids)) as { batch_id: string; parent_id: string; child_id: string; removed_parent_id: string }[];
+        const undo = await filterSeries(
+          added,
+          async (item) =>
+            !(await isDeleted(item.child_id)) && (await tree.parents(item.child_id)).includes(item.parent_id),
         );
         if (undo.length) {
-          tickets.detach(
+          await tickets.detach(
             viewer,
-            undo.map((item) => ({ parent: tickets.byId(item.parent_id), child: tickets.byId(item.child_id) })),
+            await mapSeries(undo, async (item) => ({
+              parent: await tickets.byId(item.parent_id),
+              child: await tickets.byId(item.child_id),
+            })),
             "restore",
           );
           undo.forEach((item) => touched.add(item.parent_id));
         }
-        db.prepare(`DELETE FROM trash_added_links WHERE removed_parent_id IN (${placeholders([...ids])})`).run(...ids);
+        await db
+          .prepare(`DELETE FROM trash_added_links WHERE removed_parent_id IN (${placeholders([...ids])})`)
+          .run(...ids);
 
-        const relations = db
+        const relations = (await db
           .prepare(`SELECT * FROM trash_relations WHERE ticket_id IN (${placeholders([...ids])})`)
-          .all(...ids) as Relation[];
+          .all(...ids)) as Relation[];
         const reported = new Set<string>();
         const skip = (other: TicketRow, reason: RestoreResult["skipped"][number]["reason"]) => {
           const mark = `${other.key}:${reason}`;
@@ -465,10 +505,10 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
           reported.add(mark);
           skipped.push({ key: other.key, reason });
         };
-        const tryAttach = (parent: TicketRow, child: TicketRow, position: number | null, other: TicketRow) => {
-          if (tree.parents(child.id).includes(parent.id)) return;
+        const tryAttach = async (parent: TicketRow, child: TicketRow, position: number | null, other: TicketRow) => {
+          if ((await tree.parents(child.id)).includes(parent.id)) return;
           try {
-            tickets.attach(viewer, parent, child, position ?? undefined, "restore");
+            await tickets.attach(viewer, parent, child, position ?? undefined, "restore");
             touched.add(parent.id);
             touched.add(child.id);
           } catch (error) {
@@ -481,95 +521,101 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
         // Сначала дерево, потом пункты чеклиста (им нужен ребёнок).
         const order = { parent: 0, child: 0, link: 1, checklist: 2 } as const;
         for (const relation of relations.sort((a, b) => order[a.kind] - order[b.kind])) {
-          const self = tickets.byId(relation.ticket_id);
-          const other = tickets.byId(relation.other_id);
+          const self = await tickets.byId(relation.ticket_id);
+          const other = await tickets.byId(relation.other_id);
           if (!other) continue;
           if (other.deleted_at !== null) {
             skip(other, other.purged_at !== null ? "purged" : "deleted");
             continue;
           }
-          if (relation.kind === "parent") tryAttach(other, self, relation.position, other);
-          if (relation.kind === "child") tryAttach(self, other, relation.position, other);
+          if (relation.kind === "parent") await tryAttach(other, self, relation.position, other);
+          if (relation.kind === "child") await tryAttach(self, other, relation.position, other);
           if (relation.kind === "link" && relation.link_type_id) {
             const [from, to] = relation.from_side ? [self, other] : [other, self];
-            const exists = db
+            const exists = await db
               .prepare("SELECT 1 FROM ticket_links WHERE type_id = ? AND from_id = ? AND to_id = ?")
               .get(relation.link_type_id, from.id, to.id);
             if (!exists) {
-              db.prepare(
-                "INSERT INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-              ).run(randomUUID(), relation.link_type_id, from.id, to.id, viewer.id, now);
+              await db
+                .prepare(
+                  "INSERT INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .run(randomUUID(), relation.link_type_id, from.id, to.id, viewer.id, now);
               for (const [side, partner, outgoing] of [
                 [from, to, true],
                 [to, from, false],
               ] as const) {
-                history.record(
+                await history.record(
                   side.id,
                   tickets.actorOf(viewer, "restore"),
-                  [{ field: "links", from: null, to: linkText(relation.link_type_id, outgoing, partner) }],
+                  [{ field: "links", from: null, to: await linkText(relation.link_type_id, outgoing, partner) }],
                   now,
                 );
               }
               touched.add(from.id);
             }
           }
-          if (relation.kind === "checklist" && relation.item_id && tree.parents(self.id).includes(other.id)) {
+          if (relation.kind === "checklist" && relation.item_id && (await tree.parents(self.id)).includes(other.id)) {
             const items = json<ChecklistItem[]>(other.checklist, []);
             if (items.some((item) => item.id === relation.item_id)) {
-              db.prepare("UPDATE tickets SET checklist = ?, version = version + 1 WHERE id = ?").run(
-                JSON.stringify(
-                  items.map((item) => (item.id === relation.item_id ? { ...item, childKey: self.key } : item)),
-                ),
-                other.id,
-              );
+              await db
+                .prepare("UPDATE tickets SET checklist = ?, version = version + 1 WHERE id = ?")
+                .run(
+                  JSON.stringify(
+                    items.map((item) => (item.id === relation.item_id ? { ...item, childKey: self.key } : item)),
+                  ),
+                  other.id,
+                );
               touched.add(other.id);
             }
           }
         }
-        db.prepare(`DELETE FROM trash_relations WHERE ticket_id IN (${placeholders([...ids])})`).run(...ids);
+        await db.prepare(`DELETE FROM trash_relations WHERE ticket_id IN (${placeholders([...ids])})`).run(...ids);
         // Дети, снова привязанные к восстановленному родителю, — след закрыт.
-        db.prepare(
-          `UPDATE parent_traces SET relinked_at = ?, relinked_to = parent_id
+        await db
+          .prepare(
+            `UPDATE parent_traces SET relinked_at = ?, relinked_to = parent_id
            WHERE relinked_at IS NULL AND parent_id IN (${placeholders([...ids])})
              AND EXISTS (SELECT 1 FROM ticket_parents p WHERE p.parent_id = parent_traces.parent_id AND p.child_id = parent_traces.child_id)`,
-        ).run(now, ...ids);
+          )
+          .run(now, ...ids);
 
         const spaces = new Set(rows.map((row) => row.space_id));
-        for (const id of touched) spaces.add(tickets.byId(id).space_id);
-        numbering.renumber(
+        for (const id of touched) spaces.add((await tickets.byId(id)).space_id);
+        await numbering.renumber(
           { tickets: [...ids, ...touched], parents: [...touched], spaces: [...spaces] },
           { kind: "inserted", key: (rows[0] as TicketRow).key },
         );
-        rollups.recompute([...ids, ...touched]);
-        access.log(realUser, "ticket.restore", { keys: rows.map((row) => row.key) });
+        await rollups.recompute([...ids, ...touched]);
+        await access.log(viewer, "ticket.restore", { keys: rows.map((row) => row.key) });
       })();
       return { restored: rows.map(ref), skipped };
     },
 
     /** Корзина глазами зрителя: что он видит и что может вернуть или очистить. */
-    list(viewer: UserRow, query: { spaceId?: string }): TrashItem[] {
-      const ctx = access.context(viewer);
-      const rows = db
+    async list(viewer: UserRow, query: { spaceId?: string }): Promise<TrashItem[]> {
+      const ctx = await access.context(viewer);
+      const rows = (await db
         .prepare(
           `SELECT t.*, sp.name AS space_name FROM tickets t JOIN spaces sp ON sp.id = t.space_id
            WHERE t.deleted_at IS NOT NULL AND t.purged_at IS NULL AND ${visibleSql(viewer, "t.is_test")}
              ${query.spaceId ? "AND t.space_id = ?" : ""}
            ORDER BY t.deleted_at DESC LIMIT 1000`,
         )
-        .all(...(query.spaceId ? [query.spaceId] : [])) as (TicketRow & { space_name: string })[];
-      const accs = access.evaluateMany(
+        .all(...(query.spaceId ? [query.spaceId] : []))) as (TicketRow & { space_name: string })[];
+      const accs = await access.evaluateMany(
         viewer,
         rows.map((row) => row.id),
         ctx,
       );
-      const retention = settings().retentionDays * DAY;
+      const retention = (await settings()).retentionDays * DAY;
       const alive = db.prepare(
         `SELECT count(*) AS n FROM trash_relations r JOIN tickets o ON o.id = r.other_id
          WHERE r.ticket_id = ? AND r.kind <> 'checklist' AND o.deleted_at IS NULL`,
       );
-      return rows
-        .filter((row) => (accs.get(row.id)?.level ?? "none") !== "none" || row.deleted_by === viewer.id)
-        .map((row) => {
+      return await mapSeries(
+        rows.filter((row) => (accs.get(row.id)?.level ?? "none") !== "none" || row.deleted_by === viewer.id),
+        async (row) => {
           const rights = accs.get(row.id)?.rights ?? new Set();
           return {
             key: row.key,
@@ -578,38 +624,42 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
             spaceId: row.space_id,
             spaceName: row.space_name,
             deletedAt: new Date(row.deleted_at as number).toISOString(),
-            deletedBy: tickets.personRef(row.deleted_by),
+            deletedBy: await tickets.personRef(row.deleted_by),
             batchId: row.trash_batch_id ?? "",
             purgeAt: new Date((row.deleted_at as number) + retention).toISOString(),
-            relations: (alive.get(row.id) as { n: number }).n,
+            relations: ((await alive.get(row.id)) as { n: number }).n,
             canRestore: rights.has("restore"),
-            canPurge: ctx.superadmin && rights.has("purge"),
+            canPurge: access.isAdmin(ctx) && rights.has("purge"),
           };
-        });
+        },
+      );
     },
 
     /** Досрочная окончательная очистка — только суперадмин (R-5.2). */
-    async purge(viewer: UserRow, realUser: UserRow, keys: readonly string[]) {
-      if (viewer.role !== "superadmin" || viewer.lensProfileId || realUser.role !== "superadmin") {
+    async purge(viewer: UserRow, keys: readonly string[]) {
+      if (!access.isAdmin(await access.context(viewer))) {
         throw forbidden("purge");
       }
-      const ctx = access.context(viewer);
-      const rows = [...new Set(keys.map((key) => key.trim().toUpperCase()))].map((key) => {
-        const row = tickets.deletedRow(viewer, key);
+      const ctx = await access.context(viewer);
+      const rows = await mapSeries([...new Set(keys.map((key) => key.trim().toUpperCase()))], async (key) => {
+        const row = await tickets.deletedRow(viewer, key);
         if (!row || row.purged_at !== null) throw new AppError(404, "not_found", `${key} is not in the trash`);
         return row;
       });
-      const accs = access.evaluateMany(
+      const accs = await access.evaluateMany(
         viewer,
         rows.map((row) => row.id),
         ctx,
       );
       if (rows.some((row) => !accs.get(row.id)?.rights.has("purge"))) {
-        throw new AppError(403, "forbidden", "Only a superadmin can delete for good before the scheduled clean-up", [
-          { field: "keys", message: "the «purge» right is missing" },
-        ]);
+        throw new AppError(
+          403,
+          "forbidden",
+          "Only an administrator can delete for good before the scheduled clean-up",
+          [{ field: "keys", message: "the «purge» right is missing" }],
+        );
       }
-      await service.purgeRows(rows, tickets.actorOf(viewer, "purge"), realUser);
+      await service.purgeRows(rows, tickets.actorOf(viewer, "purge"), viewer);
       return { purged: rows.map(ref) };
     },
 
@@ -624,23 +674,29 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
     ) {
       const files: string[] = [];
       const uploads: string[] = [];
-      db.transaction(() => {
+      await db.transaction(async () => {
         const now = Date.now();
         for (const row of rows) {
           files.push(
             ...(
-              db.prepare("SELECT storage_key AS k FROM attachments WHERE ticket_id = ?").all(row.id) as { k: string }[]
+              (await db.prepare("SELECT storage_key AS k FROM attachments WHERE ticket_id = ?").all(row.id)) as {
+                k: string;
+              }[]
             ).map((item) => item.k),
           );
           uploads.push(
             ...(
-              db.prepare("SELECT id FROM attachment_uploads WHERE ticket_id = ?").all(row.id) as { id: string }[]
+              (await db.prepare("SELECT id FROM attachment_uploads WHERE ticket_id = ?").all(row.id)) as {
+                id: string;
+              }[]
             ).map((item) => item.id),
           );
-          db.prepare(
-            `UPDATE tickets SET purged_at = ?, description = '', checklist = '[]', field_values = '{}', tags = '[]',
+          await db
+            .prepare(
+              `UPDATE tickets SET purged_at = ?, description = '', checklist = '[]', field_values = '{}', tags = '[]',
                blocked_reason = NULL, cancel_reason = NULL, version = version + 1 WHERE id = ?`,
-          ).run(now, row.id);
+            )
+            .run(now, row.id);
           for (const table of [
             "ticket_people",
             "attachments",
@@ -649,13 +705,13 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
             "ticket_visibility_allow",
             "trash_relations",
           ]) {
-            db.prepare(`DELETE FROM ${table} WHERE ticket_id = ?`).run(row.id);
+            await db.prepare(`DELETE FROM ${table} WHERE ticket_id = ?`).run(row.id);
           }
-          db.prepare("DELETE FROM trash_added_links WHERE removed_parent_id = ?").run(row.id);
-          db.prepare(
-            "UPDATE ticket_comments SET body = '', deleted_at = coalesce(deleted_at, ?) WHERE ticket_id = ?",
-          ).run(now, row.id);
-          history.record(
+          await db.prepare("DELETE FROM trash_added_links WHERE removed_parent_id = ?").run(row.id);
+          await db
+            .prepare("UPDATE ticket_comments SET body = '', deleted_at = coalesce(deleted_at, ?) WHERE ticket_id = ?")
+            .run(now, row.id);
+          await history.record(
             row.id,
             actor,
             [{ field: "trash", from: { raw: null, text: "trash" }, to: { raw: null, text: "purged" } }],
@@ -663,7 +719,7 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
           );
         }
         if (rows.length)
-          recordSecurityEvent(db, auditActor, "ticket.purge", {
+          await recordSecurityEvent(db, auditActor, "ticket.purge", {
             keys: rows.map((row) => row.key),
             source: actor.source === "system" ? "scheduled" : "manual",
           });
@@ -676,55 +732,53 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
 
     /** Системное правило: всё, что пролежало дольше срока, очищается (R-2.22). */
     async purgeExpired(now = Date.now()) {
-      const cutoff = now - settings().retentionDays * DAY;
-      const rows = db
+      const cutoff = now - (await settings()).retentionDays * DAY;
+      const rows = (await db
         .prepare("SELECT * FROM tickets WHERE deleted_at IS NOT NULL AND purged_at IS NULL AND deleted_at <= ?")
-        .all(cutoff) as TicketRow[];
+        .all(cutoff)) as TicketRow[];
       if (rows.length) await service.purgeRows(rows, SYSTEM);
-      db.prepare("UPDATE trash_settings SET last_purge_at = ? WHERE id = 1").run(now);
+      await db.prepare("UPDATE trash_settings SET last_purge_at = ? WHERE id = 1").run(now);
       return rows.length;
     },
 
-    updateSettings(viewer: UserRow, retentionDays: number) {
-      db.transaction(() => {
-        db.prepare("UPDATE trash_settings SET retention_days = ?, updated_by = ?, updated_at = ? WHERE id = 1").run(
-          retentionDays,
-          viewer.id,
-          Date.now(),
-        );
-        access.log(viewer, "trash.settings", { retentionDays });
+    async updateSettings(viewer: UserRow, retentionDays: number) {
+      await db.transaction(async () => {
+        await db
+          .prepare("UPDATE trash_settings SET retention_days = ?, updated_by = ?, updated_at = ? WHERE id = 1")
+          .run(retentionDays, viewer.id, Date.now());
+        await access.log(viewer, "trash.settings", { retentionDays });
       })();
-      return settings();
+      return await settings();
     },
 
     /**
      * «Связать заново» (R-2.8): всех бывших детей по следу — к новому родителю или к восстановленному прежнему.
      * Каждому ребёнку нужно право «Перемещать»; кого нельзя — пропускаем и называем.
      */
-    relink(viewer: UserRow, input: RelinkInput): RelinkResult {
-      const ctx = access.context(viewer);
+    async relink(viewer: UserRow, input: RelinkInput): Promise<RelinkResult> {
+      const ctx = await access.context(viewer);
       const parentKey = input.parentKey.trim().toUpperCase();
-      const former = db
+      const former = (await db
         .prepare(`SELECT * FROM tickets WHERE key = ? AND ${visibleSql(viewer, "is_test")}`)
-        .get(parentKey) as TicketRow | undefined;
+        .get(parentKey)) as TicketRow | undefined;
       if (!former) throw new AppError(404, "not_found", "No such parent");
       const target = input.toKey
-        ? tickets.load(viewer, input.toKey, ctx).row
+        ? (await tickets.load(viewer, input.toKey, ctx)).row
         : former.deleted_at === null
-          ? tickets.load(viewer, former.key, ctx).row
+          ? (await tickets.load(viewer, former.key, ctx)).row
           : null;
       if (!target) {
         throw new AppError(400, "validation_failed", `${former.key} is not back from the trash: choose a new parent`, [
           { field: "toKey", message: "a ticket that will become the parent" },
         ]);
       }
-      const traces = db
+      const traces = (await db
         .prepare(
           `SELECT tr.id AS trace_id, c.* FROM parent_traces tr JOIN tickets c ON c.id = tr.child_id
            WHERE tr.parent_id = ? AND tr.relinked_at IS NULL AND c.deleted_at IS NULL AND ${visibleSql(viewer, "c.is_test")}`,
         )
-        .all(former.id) as (TicketRow & { trace_id: string })[];
-      const accs = access.evaluateMany(
+        .all(former.id)) as (TicketRow & { trace_id: string })[];
+      const accs = await access.evaluateMany(
         viewer,
         traces.map((row) => row.id),
         ctx,
@@ -732,7 +786,7 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
       const relinked: TrashTicketRef[] = [];
       const skipped: RelinkResult["skipped"] = [];
       const spaces = new Set<string>();
-      db.transaction(() => {
+      await db.transaction(async () => {
         const now = Date.now();
         const close = db.prepare("UPDATE parent_traces SET relinked_at = ?, relinked_to = ? WHERE id = ?");
         for (const child of traces) {
@@ -742,10 +796,10 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
             skipped.push({ key: child.key, reason: "forbidden" });
             continue;
           }
-          if (!tree.parents(child.id).includes(target.id)) {
+          if (!(await tree.parents(child.id)).includes(target.id)) {
             try {
-              if (isRoot(child.id)) spaces.add(child.space_id);
-              tickets.attach(viewer, target, tickets.byId(child.id), undefined, "trace");
+              if (await isRoot(child.id)) spaces.add(child.space_id);
+              await tickets.attach(viewer, target, await tickets.byId(child.id), undefined, "trace");
             } catch (error) {
               if (error instanceof AppError && error.code === "hierarchy_cycle")
                 skipped.push({ key: child.key, reason: "cycle" });
@@ -755,19 +809,19 @@ export function trashService(db: Database, tickets: TicketService, attachmentsRo
               continue;
             }
           }
-          close.run(now, target.id, child.trace_id);
+          await close.run(now, target.id, child.trace_id);
           relinked.push(ref(child));
         }
         if (relinked.length) {
           const ids = traces.filter((row) => relinked.some((item) => item.key === row.key)).map((row) => row.id);
-          numbering.renumber(
+          await numbering.renumber(
             { tickets: ids, parents: [target.id], spaces: [...spaces] },
             {
               kind: "moved",
               key: (relinked[0] as TrashTicketRef).key,
             },
           );
-          rollups.recompute([target.id, ...ids]);
+          await rollups.recompute([target.id, ...ids]);
         }
       })();
       return { relinked, skipped };
@@ -802,15 +856,27 @@ export const trashRoutes: FastifyPluginAsync<{
   /** Как часто проверять просроченное (мс); 0 — не запускать (тесты зовут purgeExpired сами). */
   sweepMs: number;
 }> = async (app, { service, sweepMs }) => {
+  const db = app.db;
+  const authority = accessService(db);
   if (sweepMs > 0) {
-    const sweep = () =>
-      maintenanceJob(app.db, () => service.purgeExpired()).catch((error: unknown) =>
-        app.log.error({ err: error }, "trash clean-up failed"),
-      );
+    let active: Promise<unknown> | undefined;
+    let stopped = false;
+    const sweep = () => {
+      if (stopped || active) return;
+      active = maintenanceJob(app.db, () => service.purgeExpired())
+        .catch((error: unknown) => app.log.error({ err: error }, "trash clean-up failed"))
+        .finally(() => {
+          active = undefined;
+        });
+    };
     const timer = setInterval(sweep, sweepMs);
     timer.unref();
     app.addHook("onReady", async () => void sweep());
-    app.addHook("onClose", async () => clearInterval(timer));
+    app.addHook("onClose", async () => {
+      stopped = true;
+      clearInterval(timer);
+      await active;
+    });
   }
 
   app.post(
@@ -848,7 +914,7 @@ export const trashRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       const auth = requireAuth(request);
-      return service.trash(auth.user, auth.realUser, request.body as TrashInput);
+      return await service.trash(auth.user, request.body as TrashInput);
     },
   );
 
@@ -898,8 +964,8 @@ export const trashRoutes: FastifyPluginAsync<{
     async (request) => {
       const { user } = requireAuth(request);
       return {
-        items: service.list(user, request.query as { spaceId?: string }),
-        settings: { ...service.settings(), canPurge: user.role === "superadmin" },
+        items: await service.list(user, request.query as { spaceId?: string }),
+        settings: { ...(await service.settings()), canPurge: authority.isAdmin(await authority.context(user)) },
       };
     },
   );
@@ -937,7 +1003,7 @@ export const trashRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       const auth = requireAuth(request);
-      return service.restore(auth.user, auth.realUser, request.body as RestoreInput);
+      return await service.restore(auth.user, request.body as RestoreInput);
     },
   );
 
@@ -960,8 +1026,8 @@ export const trashRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      const auth = requireSuperadmin(request);
-      return service.purge(auth.user, auth.realUser, (request.body as { keys: string[] }).keys);
+      const auth = await requireAdministrator(request, db);
+      return service.purge(auth.user, (request.body as { keys: string[] }).keys);
     },
   );
 
@@ -970,7 +1036,7 @@ export const trashRoutes: FastifyPluginAsync<{
     { schema: { tags, summary: "Trash clean-up rule", response: { 200: settingsSchema, ...problemResponses } } },
     async (request) => {
       const { user } = requireAuth(request);
-      return { ...service.settings(), canPurge: user.role === "superadmin" };
+      return { ...(await service.settings()), canPurge: authority.isAdmin(await authority.context(user)) };
     },
   );
 
@@ -990,9 +1056,9 @@ export const trashRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      const { realUser } = requireSuperadmin(request);
+      const { user } = requireSuperadmin(request);
       return {
-        ...service.updateSettings(realUser, (request.body as { retentionDays: number }).retentionDays),
+        ...(await service.updateSettings(user, (request.body as { retentionDays: number }).retentionDays)),
         canPurge: true,
       };
     },
@@ -1026,7 +1092,7 @@ export const trashRoutes: FastifyPluginAsync<{
         },
       },
     },
-    async (request) => service.relink(requireAuth(request).user, request.body as RelinkInput),
+    async (request) => await service.relink(requireAuth(request).user, request.body as RelinkInput),
   );
 };
 

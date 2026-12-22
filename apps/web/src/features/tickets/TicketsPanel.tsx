@@ -1,3 +1,5 @@
+import { StudioIcon } from "../../components/StudioIcon";
+import "./tickets-list.css";
 import { CreateTicketDescription, DESCRIPTION_LIMIT } from "./CreateTicketDescription";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "./TicketTypeSelect";
@@ -18,7 +20,7 @@ import { AbsenceFields, type AbsenceDraft } from "./AbsenceFields";
 
 /** Тикеты пространства (YT-06): компактный композер, создание по шаблону, список. */
 export function TicketsPanel({ space }: { space: Space }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [creating, setCreating] = useState(false);
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const canCreate = space.rights.includes("create");
@@ -100,11 +102,26 @@ export function TicketsPanel({ space }: { space: Space }) {
         </Card>
       ) : null}
       {tickets.data?.items.length ? (
-        <ul className="ticket-list">
-          {tickets.data.items.map((ticket) => (
-            <TicketCard key={ticket.id} space={space} ticket={ticket} type={typeById.get(ticket.typeId)} />
-          ))}
-        </ul>
+        <>
+          <div className="studio-ticket-list-head" aria-hidden="true">
+            <span>{locale === "ru" ? "Карточка" : "Card"}</span>
+            <span>{locale === "ru" ? "Название" : "Title"}</span>
+            <span>{locale === "ru" ? "Статус" : "Status"}</span>
+            <span>{locale === "ru" ? "Исполнитель" : "Assignee"}</span>
+            <span>{locale === "ru" ? "Обновлено" : "Updated"}</span>
+          </div>
+          <ul className="ticket-list studio-ticket-list">
+            {tickets.data.items.map((ticket) => (
+              <TicketCard
+                key={ticket.id}
+                showNumbers={sort === "flow"}
+                space={space}
+                ticket={ticket}
+                type={typeById.get(ticket.typeId)}
+              />
+            ))}
+          </ul>
+        </>
       ) : null}
     </section>
   );
@@ -113,8 +130,18 @@ export function TicketsPanel({ space }: { space: Space }) {
 const INTERACTIVE = "a, button, input, select, textarea, label";
 
 /** Карточка в списке открывается кликом по любой свободной части (R-3.3); с клавиатуры — по ссылке в названии. */
-function TicketCard({ ticket, type, space }: { ticket: TicketSummary; type: TicketType | undefined; space: Space }) {
-  const { t } = useI18n();
+function TicketCard({
+  ticket,
+  type,
+  space,
+  showNumbers,
+}: {
+  showNumbers: boolean;
+  ticket: TicketSummary;
+  type: TicketType | undefined;
+  space: Space;
+}) {
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const scheme = useScheme(ticket.typeId, space.id);
   const status = scheme.data?.statuses.find((item) => item.id === ticket.statusId);
@@ -128,18 +155,12 @@ function TicketCard({ ticket, type, space }: { ticket: TicketSummary; type: Tick
         <div className="ticket-card__top">
           {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} size={16} /> : null}
           <span className="ticket-key">{ticket.key}</span>
-          {ticket.numbers.length ? (
+          {showNumbers && ticket.numbers.length ? (
             <span className="flow-number" title={t("flow.hint")}>
-              {ticket.numbers.join(" · ")}
+              {t("flow.number", { number: ticket.numbers.join(" · ") })}
             </span>
           ) : null}
-          {status ? (
-            <Badge
-              variant={status.category === "done" ? "success" : status.category === "in_progress" ? "info" : "neutral"}
-            >
-              {status.name}
-            </Badge>
-          ) : null}
+
           {ticket.blocked ? (
             <Badge variant="danger">
               <Prohibit aria-hidden="true" size={12} /> {t("tickets.blockedBadge")}
@@ -161,11 +182,45 @@ function TicketCard({ ticket, type, space }: { ticket: TicketSummary; type: Tick
         <Link className="ticket-card__title" to={`/tickets/${ticket.key}`}>
           {ticket.title}
         </Link>
-        {!ticket.titleOnly ? (
-          <span className="data-table__sub">
-            {ticket.assignees.map((person) => person.name).join(", ") || t("tickets.unassigned")}
-          </span>
-        ) : null}
+        <span className="studio-ticket-status" data-category={status?.category}>
+          {status ? (
+            <>
+              <StudioIcon
+                name={
+                  status.category === "done" ? "CheckCircle" : status.category === "in_progress" ? "Clock" : "Files"
+                }
+                size={16}
+              />
+              {status.name}
+            </>
+          ) : (
+            "—"
+          )}
+        </span>
+        <span className="studio-ticket-assignees">
+          {!ticket.titleOnly
+            ? ticket.assignees.length
+              ? ticket.assignees.map((person) => (
+                  <span className="studio-ticket-person" key={person.id}>
+                    <span className="studio-ticket-avatar" aria-hidden="true">
+                      {person.name
+                        .trim()
+                        .split(/\s+/)
+                        .slice(0, 2)
+                        .map((part) => Array.from(part)[0])
+                        .join("")}
+                    </span>
+                    {person.name}
+                  </span>
+                ))
+              : t("tickets.unassigned")
+            : "—"}
+        </span>
+        <time className="studio-ticket-updated" dateTime={ticket.titleOnly ? undefined : ticket.updatedAt}>
+          {ticket.titleOnly
+            ? "—"
+            : new Date(ticket.updatedAt).toLocaleDateString(locale, { day: "numeric", month: "short" })}
+        </time>
       </article>
     </li>
   );
@@ -192,6 +247,7 @@ function CreateTicketDialog({
   const type = types.find((item) => item.id === typeId) ?? types.find((item) => item.key === "task") ?? types[0];
   const templates = type?.templates ?? [];
   const isAbsence = type?.key.toLowerCase() === "absence";
+  const initialScheme = useScheme(type?.id ?? "", space.id);
   const me = useMe();
   const absencePeople = useAbsencePeople(isAbsence);
   const [absence, setAbsence] = useState<AbsenceDraft>({
@@ -249,7 +305,7 @@ function CreateTicketDialog({
   }
 
   return (
-    <Dialog onClose={close} open title={t("tickets.create")}>
+    <Dialog className="ticket-create-dialog" onClose={close} open title={t("tickets.create")}>
       <CreateRecordForm
         label={t("tickets.create")}
         className="ticket-create-form"
@@ -294,6 +350,12 @@ function CreateTicketDialog({
                 setTemplateId("");
               }}
             />
+            {!isAbsence && initialScheme.data?.statuses[0] ? (
+              <div className="ticket-create-status">
+                <span className="ui-field__label">{t("ticket.status")}</span>
+                <span>{initialScheme.data.statuses[0].name}</span>
+              </div>
+            ) : null}
             {!isAbsence && templates.length ? (
               <OptionPicker
                 label={t("tickets.template")}
@@ -322,6 +384,7 @@ function CreateTicketDialog({
             </>
           ) : null}
         </fieldset>
+        <p className="ticket-create-space">{space.name}</p>
         <MechanicHint compact id="create" />
       </CreateRecordForm>
     </Dialog>

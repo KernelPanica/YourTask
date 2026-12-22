@@ -121,6 +121,8 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
     page.locator(".ticket-properties").getByRole("button", { name: "Сохранить", exact: true }),
   ).toBeInViewport();
   if (process.env.REVIEW) await page.screenshot({ path: "output/video-review/save.png" });
+  if (!(await page.locator(".ticket-more-properties").evaluate((el) => el.hasAttribute("open"))))
+    await page.locator(".ticket-more-properties > summary").click();
   await openProperty("Приоритет");
   await page.getByLabel("Приоритет").selectOption("high");
   await openProperty("Теги");
@@ -145,6 +147,8 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await openProperty("Исполнители");
   await expect(assignees.getByLabel("Анна Тестова")).toBeChecked();
   await expect(assignees.getByLabel("Ben Tester")).toBeChecked();
+  if (!(await page.locator(".ticket-more-properties").evaluate((el) => el.hasAttribute("open"))))
+    await page.locator(".ticket-more-properties > summary").click();
   await openProperty("Приоритет");
   await openProperty("Теги");
   await openProperty("Оценка в днях");
@@ -157,18 +161,18 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   // Discovery также требует связь с целью.
   await page.locator("summary", { hasText: "Связи" }).click();
   await page.getByRole("button", { name: "+ родитель" }).click();
-  const parent = page.getByRole("form", { name: "+ родитель" });
+  const parent = page.getByRole("form", { name: /^Родительская карточка для .+/ });
   await parent.getByRole("combobox", { name: "Тип", exact: true }).click();
   await parent.getByRole("option", { name: "Цель", exact: true }).click();
-  await parent.getByRole("textbox", { name: "+ родитель" }).fill("Цель жабы");
-  await parent.getByRole("textbox", { name: "+ родитель" }).press("Enter");
+  await parent.getByRole("textbox", { name: "Название", exact: true }).fill("Цель жабы");
+  await parent.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
   await expect(page.locator(".relation-list").getByText("Цель жабы")).toBeVisible();
 
-  // Статус: Discovery требует исполнителя, срок и связь с целью.
-  await page.locator("summary", { hasText: "Статус: Backlog" }).click();
+  // Для Discovery нет обязательных полей, дополнительные правила To Do задаёт администратор.
+  await page.locator(".ticket-status-control > summary", { hasText: "Backlog" }).click();
   await page.getByLabel("Перевести в").selectOption({ label: "Discovery" });
   await page.getByRole("button", { name: "Перевести" }).click();
-  await expect(page.locator(".ticket-header").getByText("Discovery", { exact: true })).toBeVisible();
+  await expect(page.locator(".ticket-status-control > summary").getByText("Discovery", { exact: true })).toBeVisible();
   // To Do требует ещё и стрим (его добавил админ) — понятная ошибка.
   await page.getByLabel("Перевести в").selectOption({ label: "To Do" });
   await page.getByRole("button", { name: "Перевести" }).click();
@@ -189,15 +193,21 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.getByRole("heading", { level: 1, name: "Лишняя стори" })).toBeVisible();
   const second = (await page.locator(".ticket-header .ticket-key").textContent()) ?? "";
   expect(Number(second.split("-")[1])).toBe(Number(key.split("-")[1]) + 2);
-  await page.locator("summary", { hasText: "Статус: Backlog" }).click();
+  await page.locator(".ticket-status-control > summary", { hasText: "Backlog" }).click();
+  await page.getByRole("button", { name: "Отменить тикет", exact: true }).click();
   await page.getByLabel("Причина отмены").fill("Дублирует жабу");
-  await page.getByRole("button", { name: "Отменить тикет" }).click();
+  await page.getByRole("button", { name: "Отменить", exact: true }).click();
   await expect(page.getByText("Отменён: Дублирует жабу")).toBeVisible();
   await expect(page.getByText("Исход: Отменено")).toBeVisible();
 
   // В архив и обратно — со статусом Done.
+  await page.getByRole("button", { name: "В архив", exact: true }).click();
   await page.getByLabel("Причина архивации").selectOption("done");
-  await page.getByRole("button", { name: "В архив" }).click();
+  await page
+    .locator("form")
+    .filter({ has: page.getByLabel("Причина архивации") })
+    .getByRole("button", { name: "В архив" })
+    .click();
   await expect(page.getByText(/В архиве: выполнено/)).toBeVisible();
   await page.locator(".back-link").click();
   await page
@@ -207,9 +217,9 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.getByRole("link", { name: "Лишняя стори" })).toHaveCount(0);
   await page.getByLabel("Показать архив").check();
   await page.getByRole("link", { name: "Лишняя стори" }).click();
-  await page.locator("summary", { hasText: "Статус:" }).click();
+  await page.locator(".ticket-status-control > summary").click();
   await page.getByRole("button", { name: "Вернуть из архива" }).click();
-  await expect(page.locator(".ticket-header").getByText("Done", { exact: true })).toBeVisible();
+  await expect(page.locator(".ticket-status-control > summary").getByText("Done", { exact: true })).toBeVisible();
 
   // Открытие кликом по свободной части карточки в списке.
   await page.locator(".back-link").click();

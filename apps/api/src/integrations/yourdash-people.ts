@@ -14,20 +14,20 @@ type MembershipRow = GroupRef & { userId: string };
  * Projects the current delegated viewer's directory scope. A verified YourSpace subject is
  * required; roles and assertion claims never widen PM/lead relationships here.
  */
-export function listYourDashPeople(db: Database, viewerSubject: string): YourDashPeopleResponse | null {
+export async function listYourDashPeople(db: Database, viewerSubject: string): Promise<YourDashPeopleResponse | null> {
   // Keep viewer resolution, membership visibility and projection in the same database snapshot.
-  return db.transaction(() => {
-    const viewer = db
+  return await db.transaction(async () => {
+    const viewer = (await db
       .prepare(
         `SELECT id FROM users
       WHERE yourspace_subject = ? AND trim(yourspace_subject) <> ''
       AND is_test = 0 AND deactivated_at IS NULL`,
       )
-      .get(viewerSubject) as { id: string } | undefined;
+      .get(viewerSubject)) as { id: string } | undefined;
     if (!viewer) return null;
     const viewerId = viewer.id;
 
-    const rows = db
+    const rows = (await db
       .prepare(
         `SELECT u.id, u.yourspace_subject AS subject, u.name, u.wip_limit AS "wipLimit"
       FROM users u
@@ -41,15 +41,15 @@ export function listYourDashPeople(db: Database, viewerSubject: string): YourDas
         WHERE m.user_id = u.id AND g.lead_id = ? AND g.is_test = 0
       )) ORDER BY lower(u.name), u.id`,
       )
-      .all(viewerId, viewerId, viewerId) as PersonRow[];
+      .all(viewerId, viewerId, viewerId)) as PersonRow[];
 
-    function groupsOf(
+    async function groupsOf(
       table: "feature_teams" | "guilds",
       members: "feature_team_members" | "guild_members",
       groupColumn: "team_id" | "guild_id",
       managerColumn: "pm_id" | "lead_id",
     ) {
-      const memberships = db
+      const memberships = (await db
         .prepare(
           `SELECT * FROM (
         SELECT m.user_id AS "userId", g.id, g.name
@@ -60,7 +60,7 @@ export function listYourDashPeople(db: Database, viewerSubject: string): YourDas
         FROM ${table} g WHERE g.is_test = 0 AND g.${managerColumn} = ?
         ) visible_groups ORDER BY lower(name), id`,
         )
-        .all(viewerId, viewerId, viewerId) as MembershipRow[];
+        .all(viewerId, viewerId, viewerId)) as MembershipRow[];
       const groups = new Map<string, GroupRef[]>();
       for (const { userId, id, name } of memberships) {
         const refs = groups.get(userId) ?? [];
@@ -70,8 +70,8 @@ export function listYourDashPeople(db: Database, viewerSubject: string): YourDas
       return groups;
     }
 
-    const teams = groupsOf("feature_teams", "feature_team_members", "team_id", "pm_id");
-    const guilds = groupsOf("guilds", "guild_members", "guild_id", "lead_id");
+    const teams = await groupsOf("feature_teams", "feature_team_members", "team_id", "pm_id");
+    const guilds = await groupsOf("guilds", "guild_members", "guild_id", "lead_id");
     // The catalog subject is unique, and EXISTS keeps multi-group membership to one person row.
     const items: YourDashPerson[] = rows.map((row) => ({
       ...row,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { setSessionExpired } from "../api/client";
-import { freezeSessionDrafts, startSessionHeartbeat } from "../sdk/session-heartbeat";
+import { freezeSessionDrafts, startSessionHeartbeat } from "@yourworkspace/client/session-heartbeat";
 
 const draftSelector = "[data-session-draft],form:not([role=search])";
 const editControl = "textarea,[contenteditable=true],input:not([type=hidden]):not([type=search])";

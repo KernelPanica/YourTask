@@ -39,7 +39,7 @@ test("frozen requirements require an authorized reasoned action, preserve histor
       people: { assigneeIds: [annaId] },
     })
   ).body;
-  app.db.prepare("UPDATE tickets SET status_id = 'status-story-discovery-done' WHERE id = ?").run(ticket.id);
+  await app.db.prepare("UPDATE tickets SET status_id = 'status-story-discovery-done' WHERE id = ?").run(ticket.id);
   const direct = await send(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
     version: ticket.version,
     description: "Bypass",
@@ -79,7 +79,7 @@ test("frozen requirements require an authorized reasoned action, preserve histor
   expect(changed.status).toBe(200);
   expect(changed.body.description).toBe("Changed");
   expect(
-    app.db
+    await app.db
       .prepare(
         "SELECT source_detail FROM ticket_history WHERE ticket_id = ? AND field = 'description' ORDER BY id DESC LIMIT 1",
       )

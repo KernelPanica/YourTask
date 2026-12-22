@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { BulkEditInput, FieldValue, Right, Ticket } from "@yourtask/contracts";
 import { api } from "../../api/client";
-import { useFields, usePeople, useSpaces, useTicketTypes, useVocabulary } from "../../api/hooks";
+import { ticketKeys, useFields, usePeople, useTicketTypes, useVocabulary } from "../../api/hooks";
 import { Button, Input, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
@@ -14,21 +14,27 @@ import { BulkCommand } from "./BulkCommand";
 import { usePendingRequest } from "./pendingRequest";
 
 export function useBulkSelection(keys: string[]) {
-  const spaces = useSpaces();
-  const tickets = useQuery({
-    queryKey: ["bulk-selection", ...[...keys].sort()],
-    queryFn: ({ signal }) =>
-      Promise.all(keys.map((key) => api<Ticket>(`/api/v1/tickets/${encodeURIComponent(key)}`, { signal }))),
-    enabled: keys.length > 0,
+  // Keep each ticket in the normal cache: growing or reordering a selection
+  // must not reload the tickets already selected. Normal ticket invalidation
+  // (including role/grant changes) refreshes these observers too.
+  const queries = useQueries({
+    queries: [...new Set(keys)].map((key) => ({
+      queryKey: ticketKeys.one(key),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api<Ticket>(`/api/v1/tickets/${encodeURIComponent(key)}`, { signal }),
+      staleTime: 30_000,
+      retry: false,
+    })),
   });
-  const items = tickets.data ?? [];
+  const ready = queries.length === keys.length && queries.every((query) => query.isSuccess && !query.isFetching);
+  const items = queries.flatMap((query) => (query.data ? [query.data] : []));
+  const tickets = { data: items, error: queries.find((query) => query.error)?.error };
   const can = (right: Right) =>
-    items.length === keys.length &&
+    ready &&
     items.length > 0 &&
     items.every(
       (item) =>
-        spaces.data?.items.find((space) => space.id === item.spaceId)?.rights.includes("bulk") &&
-        (right === "bulk" || Boolean(item.permissions[right as keyof Ticket["permissions"]])),
+        item.permissions.bulk && (right === "bulk" || Boolean(item.permissions[right as keyof Ticket["permissions"]])),
     );
   return { tickets, items, can };
 }
@@ -256,7 +262,7 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
           {t("tree.clear")}
         </Button>
       </form>
-      {action === "command" && (
+      {action === "command" && can("bulk") && (
         <BulkCommand
           key={JSON.stringify([...keys].sort())}
           keys={keys}

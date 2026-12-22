@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { maintenanceEvent, maintenanceKey, useMaintenanceStatus } from "../../api/maintenance";
 import { ErrorState, Loading } from "../../app/states";
-import { maintenanceMessage } from "../../sdk/maintenance";
+import { maintenanceMessage } from "@yourworkspace/client/maintenance";
 import "./maintenance.css";
 
 const LoginPage = lazy(() => import("../auth/LoginPage").then((m) => ({ default: m.LoginPage })));

@@ -15,3 +15,9 @@ After an abrupt termination, an operator must establish that all old application
 This fence covers cooperating application request handlers, registered background schedulers, and supported live-backup entrypoints. Offline import/migration scripts, arbitrary SQL clients, filesystem tools and older application builds do not participate. Stop those writers before maintenance backups or upgrades. Database migrations must run with application and backup writers stopped. `deploy/backup.sh` only encrypts an already staged directory; it is not a live database snapshot command.
 
 Verification: maintenance API authorization, persisted state and recovery; real Node peer-process drain; existing SSE closure; worker drain and backup failure; SQLite encrypted backup/restore; native PostgreSQL two-connection admission/drain; native PostgreSQL CLI encrypted backup, failure cleanup and restored manual state. Production load and cross-host failure recovery require installation-specific checks.
+
+Scheduled overload scans, filter scans, notification retries and email delivery
+run at most once per worker at a time. Triggers during a run coalesce into one
+follow-up. On orderly shutdown each timer stops, pending triggers are discarded
+and the running operation releases its admission before its database closes.
+This does not replace stale-operation recovery after a forced termination.

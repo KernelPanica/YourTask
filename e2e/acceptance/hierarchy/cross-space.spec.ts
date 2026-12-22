@@ -47,11 +47,11 @@ test("YT-09 · 8, 9 и 10. Core и Дирекция, видимость и вр�
   const originalURL = page.url();
   await test.step("Создание ребёнка в Дирекции", async () => {
     await page.getByRole("button", { name: "+ ребёнок" }).click();
-    const dialog = page.getByRole("dialog", { name: "+ ребёнок" });
+    const dialog = page.getByRole("dialog", { name: /^Дочерняя карточка для .+/ });
     await expect(dialog).toBeVisible(); // Current implementation uses a dialog, so acceptance criterion 8 is not fully met.
     await dialog.getByRole("combobox", { name: "Пространство", exact: true }).click();
     await dialog.getByRole("option", { name: "Дирекция", exact: true }).click();
-    await dialog.getByRole("textbox", { name: "+ ребёнок" }).fill("Договор");
+    await dialog.getByRole("textbox", { name: "Название", exact: true }).fill("Договор");
     await testInfo.attach("8. Создание открывает модальное окно", {
       body: await dialog.screenshot(),
       contentType: "image/png",
@@ -60,7 +60,7 @@ test("YT-09 · 8, 9 и 10. Core и Дирекция, видимость и вр�
     const createdResponse = page.waitForResponse(
       (response) => response.url().endsWith("/api/v1/tickets") && response.request().method() === "POST",
     );
-    await dialog.getByRole("textbox", { name: "+ ребёнок" }).press("Enter");
+    await dialog.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
     const response = await createdResponse;
     const apiTime = Math.round(performance.now() - started);
     expect(response.status()).toBe(201);

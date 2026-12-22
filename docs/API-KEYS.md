@@ -7,6 +7,14 @@ Management requires the existing superadmin session, MFA, and no active viewing
 lens. Issue/revoke forms require the session CSRF token and use same-origin
 referrer policy so native browser form submissions retain their Origin.
 
+## Выбор доступа
+
+На странице `/API` отметьте одно или несколько пространств. Номер карточки возвращается всегда. Название, тип и статус можно выключить по отдельности. Если оставить только статус, ответ содержит `key` и `statusId`. Список выданных ключей показывает выбранные пространства и поля. Для смены набора выпустите новый ключ и отзовите старый.
+
+При первом запуске после обновления YourTask фиксирует для старых ключей с единственным разрешением `tickets:read` перечень обычных пространств, доступных владельцу на этот момент. Сохраняются номер, название, тип и статус. Системные ограничения пространств применяются до этого шага. Ключи с явным выбором полей и пространств сохраняют свой набор.
+
+Новые пространства и пространства, открытые после обновления, в этот список автоматически не попадают. Даже если список оказался пустым, он останется пустым. Чтобы расширить доступ, выпустите новый ключ на странице `/API`. При каждом чтении проверяется текущее пространство карточки. Если его защитили или карточку перенесли за пределы выданного доступа, запрос вернёт 404. При удалении выбранного пространства перевыпустите ключ с актуальным набором разрешений.
+
 Each key has a label and an explicit future UTC expiry. There is no product TTL
 ceiling. The full `ytt_` secret appears only in the issuance response; subsequent
 GETs list metadata. SQLite migration `0045_local_api_keys` and PostgreSQL migration
@@ -27,7 +35,7 @@ curl --fail -H "Authorization: Bearer $YOURTASK_API_KEY" \
   https://task.example.test/api/v1/external/tickets/AOS-1
 ```
 
-This returns only `key`, `title`, `typeId`, and `statusId`. It respects the current
+The maximum response contains `key`, `title`, `typeId`, and `statusId`. It respects the current
 owner's superadmin eligibility and test-data isolation, and excludes deleted or
 purged tickets. A key cannot create a session, call other product endpoints, or
 modify tickets. Missing, revoked, expired, wrong-audience or wrong-scope keys

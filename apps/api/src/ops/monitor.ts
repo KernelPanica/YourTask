@@ -29,7 +29,7 @@ interface MonitorOptions {
   intervalMs?: number;
   readDisk?: (path: string) => Promise<{ blocks: number; bavail: number; bsize: number }>;
   request?: typeof fetch;
-  backupStale?: () => boolean;
+  backupStale?: () => boolean | Promise<boolean>;
 }
 
 const MINUTE = 60_000;
@@ -80,21 +80,21 @@ export function operationMonitor(options: MonitorOptions) {
       if (errors.client >= 10) issues.push("client-errors");
       let queue = { pending: 0, failed: 0, oldestSeconds: 0 };
       try {
-        const counts = options.db
+        const counts = (await options.db
           .prepare(
             `SELECT count(*) AS pending, count(CASE WHEN attempts >= 10 THEN 1 END) AS failed,
                     min(CASE WHEN channel = 'email' THEN coalesce(next_attempt_at, created_at)
                              ELSE created_at END) AS oldest
              FROM event_queue WHERE delivered_at IS NULL`,
           )
-          .get() as { pending: number; failed: number; oldest: number | null };
+          .get()) as { pending: number; failed: number; oldest: number | null };
         queue = {
           pending: counts.pending,
           failed: counts.failed,
           oldestSeconds: counts.oldest === null ? 0 : Math.max(0, Math.floor((now - counts.oldest) / 1000)),
         };
         if (queue.failed > 0 || queue.oldestSeconds > 300) issues.push("event-queue");
-        if (options.backupStale?.()) issues.push("backup-stale");
+        if (await options.backupStale?.()) issues.push("backup-stale");
       } catch {
         issues.push("database");
       }

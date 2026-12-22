@@ -1,3 +1,4 @@
+import { grantScenarioRights } from "./scenario-rights.js";
 import { recordLoadMeasurement } from "./load-measure.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -317,6 +318,7 @@ describe("hierarchy (YT-09, R-2.8)", () => {
     ).toBe(200);
 
     const anna = (await signIn(app, { login: "anna" })).user;
+    await grantScenarioRights(admin, anna, "space-production", { edit: ["all"], move: ["all"] });
     expect((await get<Ticket>(anna, `/api/v1/tickets/${directChild.key}`)).body.permissions.move).toBe(true);
 
     const direct = await send<Ticket>(anna, "DELETE", `/api/v1/tickets/${directChild.key}/parents/${parent.key}`);
@@ -475,6 +477,25 @@ describe("rollups (YT-10, R-2.12)", () => {
     expect((await fresh(epic.key)).rollup.estimates.estimate_days).toMatchObject({ min: 5, max: 5 });
   });
 
+  test("removing the last estimate clears rolled up values on every ancestor", async () => {
+    const { create, fresh } = await kit();
+    const epic = await create("Epic", "epic");
+    const story = await create("Story", "story", { parentKey: epic.key });
+    const task = await create("Task", "task", { parentKey: story.key });
+    for (const days of [3, null]) {
+      const patch = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${task.key}`, {
+        version: (await fresh(task.key)).version,
+        values: { estimate_days: days },
+      });
+      expect(patch.status, JSON.stringify(patch.body)).toBe(200);
+      for (const parent of [story, epic]) {
+        const values = (await fresh(parent.key)).rollup.estimates;
+        if (days === null) expect(values).toEqual({});
+        else expect(values.estimate_days).toMatchObject({ min: days, max: days });
+      }
+    }
+  });
+
   test("a child in another space moves the rollup; a viewer without access sees the progress but not the child", async () => {
     const { create, move, fresh, type } = await kit();
     const epic = await create("Эпик", "epic");
@@ -499,83 +520,101 @@ describe("rollups (YT-10, R-2.12)", () => {
     const root = await create("Корень", "epic");
     // 1 011 тикетов: корень → 10 эпиков → по 10 стори → по 9 задач; создаём прямо в базе ради скорости теста.
     const db = app.db;
-    const template = db.prepare("SELECT * FROM tickets WHERE key = ?").get(root.key) as Record<string, unknown>;
-    const statuses = db
+    const template = (await db.prepare("SELECT * FROM tickets WHERE key = ?").get(root.key)) as Record<string, unknown>;
+    const statuses = (await db
       .prepare(
         `SELECT ss.id, sc.type_id FROM scheme_statuses ss JOIN status_schemes sc ON sc.id = ss.scheme_id
          WHERE sc.space_id IS NULL ORDER BY ss.position`,
       )
-      .all() as { id: string; type_id: string }[];
-    const first = (typeKey: string) => {
-      const typeId = (db.prepare("SELECT id FROM ticket_types WHERE key = ?").get(typeKey) as { id: string }).id;
+      .all()) as { id: string; type_id: string }[];
+    const first = async (typeKey: string) => {
+      const typeId = ((await db.prepare("SELECT id FROM ticket_types WHERE key = ?").get(typeKey)) as { id: string })
+        .id;
       return { typeId, statusId: (statuses.find((status) => status.type_id === typeId) as { id: string }).id };
     };
     let number = 100_000;
-    const insert = (typeKey: string, parentId: string) => {
+    const insert = async (typeKey: string, parentId: string) => {
       number += 1;
       const id = `bulk-${number}`;
-      const { typeId, statusId } = first(typeKey);
-      db.prepare(
-        `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, is_test, created_at, updated_at, status_changed_at)
+      const { typeId, statusId } = await first(typeKey);
+      await db
+        .prepare(
+          `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, is_test, created_at, updated_at, status_changed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-      ).run(id, number, `AOS-${number}`, template.space_id, typeId, statusId, `Тикет ${number}`, 1, 1, 1);
-      db.prepare("INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)").run(id, id);
-      db.prepare("INSERT INTO ticket_parents (parent_id, child_id, position, created_at) VALUES (?, ?, ?, 1)").run(
-        parentId,
-        id,
-        number,
-      );
-      db.prepare(
-        `INSERT INTO ticket_closure (ancestor_id, descendant_id, depth)
+        )
+        .run(id, number, `AOS-${number}`, template.space_id, typeId, statusId, `Тикет ${number}`, 1, 1, 1);
+      await db.prepare("INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)").run(id, id);
+      await db
+        .prepare("INSERT INTO ticket_parents (parent_id, child_id, position, created_at) VALUES (?, ?, ?, 1)")
+        .run(parentId, id, number);
+      await db
+        .prepare(
+          `INSERT INTO ticket_closure (ancestor_id, descendant_id, depth)
          SELECT ancestor_id, ?, depth + 1 FROM ticket_closure WHERE descendant_id = ?`,
-      ).run(id, parentId);
+        )
+        .run(id, parentId);
       return id;
     };
     let leaf = "";
-    db.transaction(() => {
+    await db.transaction(async () => {
       for (let e = 0; e < 10; e += 1) {
-        const epic = insert("epic", root.id);
+        const epic = await insert("epic", root.id);
         for (let s = 0; s < 10; s += 1) {
-          const story = insert("story", epic);
-          for (let t = 0; t < 9; t += 1) leaf = insert("task", story);
+          const story = await insert("story", epic);
+          for (let t = 0; t < 9; t += 1) leaf = await insert("task", story);
         }
       }
     })();
     expect(
-      (db.prepare("SELECT count(*) AS n FROM ticket_closure WHERE ancestor_id = ?").get(root.id) as { n: number }).n,
+      (
+        (await db.prepare("SELECT count(*) AS n FROM ticket_closure WHERE ancestor_id = ?").get(root.id)) as {
+          n: number;
+        }
+      ).n,
     ).toBe(1011);
 
     // Перенос ветки внутри дерева и смена статуса листа: оба пересчёта укладываются в 2 с.
-    const leafKey = (db.prepare("SELECT key FROM tickets WHERE id = ?").get(leaf) as { key: string }).key;
+    const leafKey = ((await db.prepare("SELECT key FROM tickets WHERE id = ?").get(leaf)) as { key: string }).key;
     const target = await create("Новый эпик", "epic", { parentKey: root.key });
     const started = Date.now();
     const moved = await send(admin, "POST", "/api/v1/tickets/move", { keys: [leafKey], toParentKey: target.key });
     expect(moved.status).toBe(200);
     const moveMs = Date.now() - started;
     expect(moveMs).toBeLessThan(2000);
+    for (const row of (await db
+      .prepare("SELECT id, rollups FROM ticket_types WHERE key IN ('epic', 'story')")
+      .all()) as { id: string; rollups: string }[]) {
+      await db
+        .prepare("UPDATE ticket_types SET rollups = ? WHERE id = ?")
+        .run(JSON.stringify({ ...JSON.parse(row.rollups), dates: true }), row.id);
+    }
+    // A deep leaf must reach the root through freshly computed, not stale stored child rollups.
+    await db
+      .prepare("UPDATE tickets SET start_date = ?, end_date = ? WHERE id = ?")
+      .run("2026-11-03", "2026-11-21", "bulk-100003");
     const full = Date.now();
     // Полный пересчёт всего дерева (например, после смены настроек свёрток типа).
     const { rollupService } = await import("../src/tickets/rollups.js");
     const { treeStore } = await import("../src/tickets/tree.js");
     const { historyService } = await import("../src/tickets/history.js");
     const ids = (
-      db.prepare("SELECT descendant_id AS id FROM ticket_closure WHERE ancestor_id = ?").all(root.id) as {
+      (await db.prepare("SELECT descendant_id AS id FROM ticket_closure WHERE ancestor_id = ?").all(root.id)) as {
         id: string;
       }[]
     ).map((row) => row.id);
-    db.transaction(() => rollupService(db, treeStore(db), historyService(db)).recompute(ids))();
+    await db.transaction(async () => await rollupService(db, treeStore(db), historyService(db)).recompute(ids))();
     const recomputeMs = Date.now() - full;
     if (process.env.YT30_LOAD === "1")
       recordLoadMeasurement(`YT-30 TREE ${JSON.stringify({ tickets: ids.length, moveMs, recomputeMs })}\n`);
     expect(recomputeMs).toBeLessThan(2000);
-    expect((await fresh(root.key)).rollup.progress?.total).toBe(11);
+    const recalculated = await fresh(root.key);
+    expect(recalculated.rollup.progress?.total).toBe(11);
+    expect(recalculated.rollup).toMatchObject({ startDate: "2026-11-03", endDate: "2026-11-21" });
   });
 });
 
 describe("rollup settings of a type (YT-10)", () => {
   test("switching the progress source of a type recalculates its tickets at once", async () => {
-    app = await createTestApp();
-    admin = (await signIn(app, { login: "admin" })).user;
     const types = (await get<{ items: TicketType[] }>(admin, "/api/v1/ticket-types")).body.items;
     const epicType = types.find((item) => item.key === "epic") as TicketType;
     const taskType = types.find((item) => item.key === "task") as TicketType;

@@ -1,5 +1,6 @@
+import { grantScenarioRights } from "./scenario-rights.js";
 import { recordLoadMeasurement } from "./load-measure.js";
-import { randomUUID } from "node:crypto";
+import { insertLoadTickets } from "./load-tickets.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type {
@@ -44,12 +45,12 @@ beforeAll(async () => {
     (item) => item.slug === "production",
   ) as Space;
   const db = app.db;
-  const statuses = db
+  const statuses = (await db
     .prepare(
       `SELECT s.id, s.category FROM scheme_statuses s JOIN status_schemes sc ON sc.id = s.scheme_id
        WHERE sc.type_id = 'type-story' AND sc.space_id IS NULL ORDER BY s.position`,
     )
-    .all() as { id: string; category: string }[];
+    .all()) as { id: string; category: string }[];
   const words = [
     "камера",
     "переключение",
@@ -62,45 +63,23 @@ beforeAll(async () => {
     "босс",
     "уровень",
   ];
-  const insert = db.prepare(
-    `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, description, checklist, field_values,
-       priority, tags, is_test, created_by, updated_by, created_at, updated_at, status_changed_at, root_position, legacy_number)
-     VALUES (?, ?, ?, ?, 'type-story', ?, ?, ?, '[]', ?, ?, '[]', 0, NULL, NULL, ?, ?, ?, ?, ?)`,
-  );
-  const people2 = db.prepare(
-    "INSERT INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, 'assignee', 0)",
-  );
-  const closure = db.prepare("INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)");
-  const start = (db.prepare("SELECT last_number AS n FROM ticket_counter WHERE id = 1").get() as { n: number }).n;
-  const now = Date.now();
-  db.transaction(() => {
-    for (let index = 1; index <= COUNT; index += 1) {
-      const id = randomUUID();
-      const number = start + index;
-      const status = statuses[index % statuses.length] as { id: string };
-      const values =
-        index % 3 === 0 ? { team: team.id, stream: [guild.id] } : index % 3 === 1 ? { stream: [guild.id] } : {};
-      insert.run(
-        id,
-        number,
-        `AOS-${number}`,
-        space.id,
-        status.id,
-        `${process.env.YT30_LOAD === "1" && index <= 500 ? "yt30benchboard " : ""}${words[index % words.length]} ${words[(index * 7) % words.length]} №${index}`,
-        `Описание задачи ${index}: ${words[(index * 3) % words.length]}`,
-        JSON.stringify(values),
-        ["lowest", "low", "normal", "high", "highest"][index % 5],
-        now - index * 60_000,
-        now - index * 30_000,
-        now,
-        index,
-        index % 1000 === 0 ? `General #${index}` : null,
-      );
-      closure.run(id, id);
-      if (index % 10 === 0) people2.run(id, annaId);
-    }
-    db.prepare("UPDATE ticket_counter SET last_number = ? WHERE id = 1").run(start + COUNT);
-  })();
+  await insertLoadTickets(db, space.id, COUNT, (index, _id, now) => ({
+    statusId: statuses[index % statuses.length]!.id,
+    title:
+      (process.env.YT30_LOAD === "1" && index <= 500 ? "yt30benchboard " : "") +
+      words[index % words.length] +
+      " " +
+      words[(index * 7) % words.length] +
+      " №" +
+      index,
+    description: "Описание задачи " + index + ": " + words[(index * 3) % words.length],
+    fields: index % 3 === 0 ? { team: team.id, stream: [guild.id] } : index % 3 === 1 ? { stream: [guild.id] } : {},
+    priority: ["lowest", "low", "normal", "high", "highest"][index % 5],
+    createdAt: now - index * 60_000,
+    updatedAt: now - index * 30_000,
+    legacyNumber: index % 1000 === 0 ? "General #" + index : null,
+    assignee: index % 10 === 0 ? annaId : undefined,
+  }));
 }, 300_000);
 afterAll(async () => app?.close());
 
@@ -133,6 +112,7 @@ describe(`search over ${COUNT.toLocaleString("en")} tickets (R-3.4: ≤ 1 s)`, (
 });
 
 test("AI-06 suggests at most three parents before the deadline on 100,000 tickets", async () => {
+  await grantScenarioRights(admin, anna, "space-production", { create: ["all"] });
   const headers = await csrf(anna);
   const started = performance.now();
   const response = await anna.request(
@@ -176,16 +156,42 @@ test.runIf(process.env.YT30_LOAD === "1")(
     const config = testConfig();
     const sessions = new SessionStore(orm(app.db), config.secretKey, config.sessionTtlHours, config.sessionIdleMinutes);
     const createUser = app.db.prepare("INSERT INTO users(id,name,created_at,updated_at,is_test) VALUES (?,?,?,?,1)");
-    const participants = Array.from({ length: 120 }, (_, index) => {
-      const userId = `yt30-bench-${index}`;
-      const now = Date.now();
-      createUser.run(userId, `Load participant ${index + 1}`, now, now);
-      const { token } = sessions.create({ userId, method: "password", mfa: false });
-      return {
-        cookie: `${sessionCookieName(false)}=${token}`,
-        "x-yourtask-csrf": sessions.resolve(token, false)!.session.csrfToken,
-      };
-    });
+    const participants = await Promise.all(
+      Array.from({ length: 120 }, async (_, index) => {
+        const userId = `yt30-bench-${index}`;
+        const now = Date.now();
+        await createUser.run(userId, `Load participant ${index + 1}`, now, now);
+        const { token } = await sessions.create({ userId, method: "password", mfa: false });
+        return {
+          cookie: `${sessionCookieName(false)}=${token}`,
+          "x-yourtask-csrf": (await sessions.resolve(token, false))!.session.csrfToken,
+        };
+      }),
+    );
+    // All 120 synthetic users start without access. Only the 30 writers need creation.
+    const writer = await admin.request(
+      "POST",
+      "/api/v1/access/profiles",
+      {
+        name: "Load writer",
+        rights: { view: ["all"], create: ["all"] },
+      },
+      headers,
+    );
+    expect(writer.statusCode, writer.body).toBe(201);
+    for (let index = 0; index < participants.length; index++) {
+      const grant = await admin.request(
+        "POST",
+        "/api/v1/access/grants",
+        {
+          subject: { kind: "person", id: "yt30-bench-" + index },
+          place: { spaceId, branchKey: null, fieldKey: null, fieldValue: null },
+          profileId: index % 4 === 3 ? writer.json().id : "profile-reader",
+        },
+        headers,
+      );
+      expect(grant.statusCode, grant.body).toBe(201);
+    }
     const singleTicketStart = performance.now();
     const singleTicket = await app.inject({
       method: "GET",
@@ -198,7 +204,7 @@ test.runIf(process.env.YT30_LOAD === "1")(
     const singleCreate = await app.inject({
       method: "POST",
       url: "/api/v1/tickets",
-      headers: participants[0]!,
+      headers: participants[3]!,
       payload: { spaceId, typeId: "type-task", title: "Load baseline child", parentKey: parent.key },
     });
     const createChildMs = Math.round(performance.now() - singleCreateStart);
@@ -211,6 +217,7 @@ test.runIf(process.env.YT30_LOAD === "1")(
       "team = Frogs or involvedTeams = Frogs",
       "stream = GD or assignee.guild = GD",
     ];
+    const responses: { kind: keyof typeof timings; queryIndex: number; body: string }[] = [];
     const overall = performance.now();
     for (let start = 0; start < participants.length; start += 40) {
       await Promise.all(
@@ -236,6 +243,7 @@ test.runIf(process.env.YT30_LOAD === "1")(
           });
           timings[kind].push(performance.now() - began);
           expect(response.statusCode, response.body).toBe(kind === "create" ? 201 : 200);
+          responses.push({ kind, queryIndex: Math.floor(offset / 4) % query.length, body: response.body });
         }),
       );
     }
@@ -257,6 +265,23 @@ test.runIf(process.env.YT30_LOAD === "1")(
       `YT-30 LOAD ${JSON.stringify({ totalMs: Math.round(performance.now() - overall), tickets: COUNT, participants: participants.length, concurrency: 40, report })}\n`,
     );
     const createP95 = timings.create[Math.ceil(timings.create.length * 0.95) - 1]!;
+    // Validate outside the timed interval: fewer rows or duplicate writes
+    // must not turn a broken optimization into a faster benchmark.
+    const created = new Set<string>();
+    for (const { kind, queryIndex, body } of responses) {
+      if (kind === "board") {
+        const { cards } = JSON.parse(body) as BoardView;
+        expect(cards).toHaveLength(500);
+        expect(new Set(cards.map(({ id }) => id)).size).toBe(500);
+      } else if (kind === "search") {
+        const result = JSON.parse(body) as Found;
+        expect(result.total).toBe([1, 10000, 33333, 66667][queryIndex]);
+        expect(result.items).toHaveLength(Math.min(100, result.total));
+        expect(new Set(result.items.map(({ id }) => id)).size).toBe(result.items.length);
+      } else if (kind === "create") created.add((JSON.parse(body) as Ticket).key);
+      else expect((JSON.parse(body) as Ticket).key).toBe("AOS-50000");
+    }
+    expect(created.size).toBe(30);
     expect(createP95, "R-3.4 child ticket creation p95 under the mixed load").toBeLessThanOrEqual(500);
   },
   120_000,

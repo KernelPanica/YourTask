@@ -1,3 +1,4 @@
+import { grantManagement, revokeManagement } from "./role-fixtures.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type {
@@ -15,7 +16,7 @@ import type {
 } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 
-/** YT-08: права «кто × где × что», видимость, маска полей, «Смотреть как» и «Режим показа» через API. */
+/** YT-08: права «кто × где × что», видимость и ограничения полей через API. */
 let app: FastifyInstance;
 let admin: Client;
 let anna: Client;
@@ -42,6 +43,9 @@ const get = async <T>(user: Client, url: string) => {
 async function world() {
   const people = (await get<{ items: Person[] }>(admin, "/api/v1/people")).body.items;
   const person = (login: string) => people.find((item) => item.catalog?.username === login) as Person;
+  await app.db.prepare("UPDATE feature_teams SET pm_id=NULL WHERE pm_id=?").run(person("ben").id);
+  await revokeManagement(admin, person("ben").id, "profile-team-pm");
+  await grantManagement(admin, person("ben").id, "profile-guild-lead");
   const toads = (
     await send<FeatureTeam>(admin, "POST", "/api/v1/feature-teams", { name: "Жабы", memberIds: [person("anna").id] })
   ).body;
@@ -82,64 +86,63 @@ async function world() {
 }
 
 describe("rights «who × where × what» (R-2.20, R-5.2)", () => {
-  test("a Toads member edits a Toads ticket but neither changes visibility nor deletes someone else's ticket in work", async () => {
-    const { toads, create } = await world();
-    const ticket = await create(admin, "Переключение персонажа в бою", { team: toads.id });
-    expect(ticket.permissions).toMatchObject({ edit: true, visibility: true, trash: true });
-
+  test("members create, edit and archive, without assigning people or managing visibility", async () => {
+    const { toads, create, space, type } = await world();
+    const ticket = await create(admin, "Member permissions", { team: toads.id });
     const seen = await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`);
     expect(seen.body.permissions).toMatchObject({
       edit: true,
+      archive: true,
+      create: true,
+      editTeam: false,
       status: true,
-      assign: true,
+      assign: false,
       visibility: false,
       trash: false,
     });
-    const edited = await send<Ticket>(anna, "PATCH", `/api/v1/tickets/${ticket.key}`, {
-      version: seen.body.version,
-      description: "Без паузы",
-    });
-    expect(edited.status).toBe(200);
-    const hide = await send(anna, "PUT", `/api/v1/tickets/${ticket.key}/visibility`, {
-      version: edited.body.version,
-      visibility: "hidden",
-    });
-    expect(hide.status).toBe(403);
-    expect(hide.body.code).toBe("forbidden");
-
-    // Свой тикет, пока он в очереди, участник удалить может (R-5.2); в работе — уже нет.
-    const own = await create(anna, "Мой черновик");
-    expect(own.permissions.trash).toBe(true);
-    // Тикет чужой команды участник видит, но не правит.
-    const foreign = await create(admin, "Чужое", {});
-    const attempt = await send(anna, "PATCH", `/api/v1/tickets/${foreign.key}`, {
-      version: foreign.version,
-      title: "x",
-    });
-    expect(attempt.status).toBe(403);
-    expect(attempt.body.detail).toContain("team");
+    expect(
+      (await send(anna, "PATCH", `/api/v1/tickets/${ticket.key}`, { version: seen.body.version, title: "Edited" }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await send(anna, "PUT", `/api/v1/tickets/${ticket.key}/visibility`, {
+          version: seen.body.version + 1,
+          visibility: "hidden",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send(anna, "POST", "/api/v1/tickets", {
+          spaceId: space("production"),
+          typeId: type("story"),
+          title: "Created",
+        })
+      ).status,
+    ).toBe(201);
   });
 
-  test("the GD lead edits the description of a GD ticket in the Pigs team but cannot change its assignee", async () => {
+  test("the GD lead edits and assigns tickets in the space", async () => {
     const { pigs, gd, create, person } = await world();
     const ticket = await create(admin, "Сценарий боя", { team: pigs.id, stream: [gd.id] });
     const seen = (await get<Ticket>(ben, `/api/v1/tickets/${ticket.key}`)).body;
-    expect(seen.permissions).toMatchObject({ edit: true, assign: false, status: false, dates: false });
+    expect(seen.permissions).toMatchObject({ edit: true, assign: true, status: true, dates: true });
     const edited = await send<Ticket>(ben, "PATCH", `/api/v1/tickets/${ticket.key}`, {
       version: seen.version,
       description: "Правка лида ГД",
     });
     expect(edited.status).toBe(200);
-    const assign = await send(ben, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+    const assign = await send<Ticket>(ben, "PATCH", `/api/v1/tickets/${ticket.key}`, {
       version: edited.body.version,
       people: { assigneeIds: [person("ben").id] },
     });
-    expect(assign.status).toBe(403);
+    expect(assign.status).toBe(200);
     // Форма свойств целиком (люди не менялись): право нужно только на то, что меняется.
     const whole = await send<Ticket>(ben, "PATCH", `/api/v1/tickets/${ticket.key}`, {
-      version: edited.body.version,
+      version: assign.body.version,
       priority: "high",
-      people: { assigneeIds: [], customerId: null, testerId: null, watcherIds: [] },
+      people: { assigneeIds: [person("ben").id], customerId: null, testerId: null, watcherIds: [] },
       startDate: null,
       endDate: null,
     });
@@ -155,21 +158,27 @@ describe("rights «who × where × what» (R-2.20, R-5.2)", () => {
     });
   });
 
-  test("a new guild lead in the directory gets the rights at once; the old lead loses them", async () => {
+  test("directory changes leave personal lead grants in place until explicit reassignment", async () => {
     const { pigs, gd, create, person } = await world();
     const ticket = await create(admin, "Сценарий боя", { team: pigs.id, stream: [gd.id] });
-    expect((await get<Ticket>(ben, `/api/v1/tickets/${ticket.key}`)).body.permissions.edit).toBe(true);
-    expect((await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`)).body.permissions.edit).toBe(false);
+    expect((await get<Ticket>(ben, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(true);
+    expect((await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(false);
 
     const changed = await send<Guild>(admin, "PATCH", `/api/v1/guilds/${gd.id}`, { leadId: person("anna").id });
     expect(changed.status).toBe(200);
-    // Бен остался в колодце, но как участник стрима права лида не имеет.
-    expect((await get<Ticket>(ben, `/api/v1/tickets/${ticket.key}`)).body.permissions.edit).toBe(false);
-    expect((await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`)).body.permissions.edit).toBe(true);
+    expect((await get<Ticket>(ben, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(true);
+    expect((await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(false);
+    await revokeManagement(admin, person("ben").id, "profile-guild-lead");
+    await grantManagement(admin, person("anna").id, "profile-guild-lead");
+    expect((await get<Ticket>(ben, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(false);
+    expect((await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(true);
   });
 
   test("a profile built in the constructor and granted on a branch works there and only there", async () => {
     const { create } = await world();
+    await app.db
+      .prepare("UPDATE access_grants SET profile_id='profile-reader' WHERE id='grant-test-production-anna'")
+      .run();
     const epic = await create(admin, "Боевая система");
     const story = await create(admin, "Комбо", {}, { parentKey: epic.key });
     const outside = await create(admin, "Вне ветки");
@@ -180,31 +189,31 @@ describe("rights «who × where × what» (R-2.20, R-5.2)", () => {
     });
     expect(reviewer.status).toBe(201);
     expect(reviewer.body.rights).toEqual({ view: ["all"], comment: ["all"], edit: ["all"], status: ["all"] });
-    const benId = (await get<Me>(ben, "/api/v1/me")).body.user.id;
+    const annaId = (await get<Me>(anna, "/api/v1/me")).body.user.id;
     const grant = await send<AccessGrant>(admin, "POST", "/api/v1/access/grants", {
-      subject: { kind: "person", id: benId },
+      subject: { kind: "person", id: annaId },
       place: { spaceId: null, branchKey: epic.key, fieldKey: null, fieldValue: null },
       profileId: reviewer.body.id,
     });
     expect(grant.status).toBe(201);
     expect(grant.body.place).toMatchObject({ branchKey: epic.key, branchTitle: "Боевая система", spaceName: null });
 
-    const inBranch = (await get<Ticket>(ben, `/api/v1/tickets/${story.key}`)).body;
+    const inBranch = (await get<Ticket>(anna, `/api/v1/tickets/${story.key}`)).body;
     expect(inBranch.permissions).toMatchObject({ edit: true, status: true, assign: false });
     expect(
       (
-        await send(ben, "PATCH", `/api/v1/tickets/${story.key}`, {
+        await send(anna, "PATCH", `/api/v1/tickets/${story.key}`, {
           version: inBranch.version,
           title: "Комбо при смене",
         })
       ).status,
     ).toBe(200);
-    expect((await get<Ticket>(ben, `/api/v1/tickets/${outside.key}`)).body.permissions.edit).toBe(false);
+    expect((await get<Ticket>(anna, `/api/v1/tickets/${outside.key}`)).body.permissions.edit).toBe(false);
 
     // Профиль с выдачами не удаляется; выдачу забирают — права пропадают.
     expect((await send(admin, "DELETE", `/api/v1/access/profiles/${reviewer.body.id}`)).status).toBe(409);
     expect((await send(admin, "DELETE", `/api/v1/access/grants/${grant.body.id}`)).status).toBe(204);
-    expect((await get<Ticket>(ben, `/api/v1/tickets/${story.key}`)).body.permissions.edit).toBe(false);
+    expect((await get<Ticket>(anna, `/api/v1/tickets/${story.key}`)).body.permissions.edit).toBe(false);
   });
 
   test("only a superadmin builds profiles; members cannot grant", async () => {
@@ -327,57 +336,13 @@ describe("export is a separate right (R-2.20)", () => {
   });
 });
 
-describe("«View as» and «Show mode» (R-2.20)", () => {
-  test("a superadmin looks through Anna's eyes: the same spaces and rights, and nothing can be changed", async () => {
-    const { create, person } = await world();
-    const ticket = await create(admin, "Чужое для Анны");
-    expect((await send(admin, "PUT", "/api/v1/me/lens", { kind: "person", id: person("anna").id })).status).toBe(204);
-    const me = (await get<Me>(admin, "/api/v1/me")).body;
-    expect(me.lens).toEqual({ kind: "person", id: person("anna").id, name: "Анна Тестова", show: false });
-    expect(me.user.role).toBe("superadmin");
-    const asAnna = (await get<{ items: Space[] }>(admin, "/api/v1/spaces")).body.items.map((space) => space.slug);
-    const annaSees = (await get<{ items: Space[] }>(anna, "/api/v1/spaces")).body.items.map((space) => space.slug);
-    expect(asAnna).toEqual(annaSees);
-    expect((await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).body.permissions.edit).toBe(false);
-    const write = await send(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, { version: ticket.version, title: "x" });
-    expect(write.status).toBe(403);
-    expect(write.body.code).toBe("view_as_read_only");
-    expect((await send(admin, "DELETE", "/api/v1/me/lens")).status).toBe(204);
-    expect((await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).body.permissions.edit).toBe(true);
-    // Глазами человека смотрит только суперадмин.
-    expect((await send(anna, "PUT", "/api/v1/me/lens", { kind: "person", id: person("ben").id })).status).toBe(403);
-  });
-
-  test("show mode «Member»: the API gives no Direction tickets in any request; turning it off returns full access", async () => {
-    const { type } = await world();
-    const secret = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
-      spaceId: "space-direction",
-      typeId: type("task"),
-      title: "Бюджет студии",
-    });
-    expect(secret.status).toBe(201);
-
-    expect(
-      (await send(admin, "PUT", "/api/v1/me/lens", { kind: "profile", id: "profile-member", show: true })).status,
-    ).toBe(204);
-    const me = (await get<Me>(admin, "/api/v1/me")).body;
-    expect(me.lens).toEqual({ kind: "profile", id: "profile-member", name: "Участник", show: true });
-    expect(me.showProfileId).toBe("profile-member");
-
-    const spaces = (await get<{ items: Space[] }>(admin, "/api/v1/spaces")).body.items.map((space) => space.slug);
-    expect(spaces).not.toContain("direction");
-    expect((await get(admin, "/api/v1/tickets?spaceId=space-direction")).status).toBe(404);
-    expect((await get(admin, `/api/v1/tickets/${secret.body.key}`)).status).toBe(404);
-    expect((await get(admin, `/api/v1/tickets/${secret.body.key}/history`)).status).toBe(404);
-    expect((await get(admin, `/api/v1/tickets/${secret.body.key}/comments`)).status).toBe(404);
-    expect((await get(admin, `/api/v1/tree?rootKey=${secret.body.key}`)).status).toBe(404);
-    // В режиме показа и админские разделы закрыты: роль — участник.
-    expect((await get(admin, "/api/v1/access/log")).status).toBe(403);
-
-    expect((await send(admin, "DELETE", "/api/v1/me/lens")).status).toBe(204);
-    expect((await get<Me>(admin, "/api/v1/me")).body).toMatchObject({ lens: null, showProfileId: "profile-member" });
-    expect((await get(admin, `/api/v1/tickets/${secret.body.key}`)).status).toBe(200);
-  });
+test("impersonation endpoints are absent and real users retain their own access", async () => {
+  const { create } = await world();
+  const ticket = await create(admin, "Real user access");
+  expect((await send(admin, "PUT", "/api/v1/me/lens", { kind: "profile", id: "profile-member" })).status).toBe(404);
+  expect((await send(admin, "DELETE", "/api/v1/me/lens")).status).toBe(404);
+  expect((await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(true);
+  expect((await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`)).body.permissions.assign).toBe(false);
 });
 
 test("only admins can trace matching permissions and a denied action", async () => {
@@ -385,12 +350,37 @@ test("only admins can trace matching permissions and a denied action", async () 
   const issue = await create(admin, "Permission provenance", { team: toads.id });
   const path = "/api/v1/access/explain?key=" + issue.key + "&userId=" + person("anna").id + "&right=";
   expect((await anna.request("GET", path + "edit")).statusCode).toBe(403);
-  const result = await admin.request("GET", path + "edit");
+  const result = await admin.request("GET", path + "assign");
   expect(result.statusCode, result.body).toBe(200);
-  expect(result.json()).toMatchObject({ allowed: true, level: "full" });
-  expect(result.json().grants.length).toBeGreaterThan(0);
+  expect(result.json()).toMatchObject({ allowed: false, level: "full" });
+  expect(result.json().grants).toEqual([]);
   expect((await admin.request("GET", path + "visibility")).json()).toMatchObject({
     allowed: false,
     reasons: ["noGrant"],
   });
+});
+
+test("a second Member grant permits ordinary edits but never claiming for another team or bypassing the switch", async () => {
+  const { person, create, pigs } = await world();
+  const team = (
+    await send<FeatureTeam>(admin, "POST", "/api/v1/feature-teams", { name: "PM team", pmId: person("anna").id })
+  ).body;
+  await grantManagement(admin, person("anna").id, "profile-team-pm");
+  const ticket = await create(admin, "No assignee");
+  const url = "/api/v1/tickets/" + ticket.key;
+  const seen = (await get<Ticket>(anna, url)).body;
+  expect(seen.permissions).toMatchObject({ edit: true, assign: false, editTeam: false, firstTeam: [team.id] });
+  const claim = (id: string) => send<Ticket>(anna, "PATCH", url, { version: seen.version, values: { team: id } });
+  expect((await claim(pigs.id)).status).toBe(403);
+  const toggle = (enabled: boolean) =>
+    send(admin, "PUT", "/api/v1/access/roles/pm-claim", { spaceId: ticket.spaceId, expected: !enabled, enabled });
+  expect((await toggle(false)).status).toBe(204);
+  expect((await claim(team.id)).status).toBe(403);
+  expect((await get<Ticket>(anna, url)).body.permissions.firstTeam).toBeUndefined();
+  expect((await toggle(true)).status).toBe(204);
+  const saved = await claim(team.id);
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  expect(saved.body.values.team).toBe(team.id);
+  expect(saved.body.permissions.assign).toBe(true);
+  expect((await send(anna, "PATCH", url, { version: saved.body.version, values: { team: pigs.id } })).status).toBe(403);
 });

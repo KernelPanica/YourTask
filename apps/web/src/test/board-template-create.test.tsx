@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, test } from "vitest";
 import { BoardsPage } from "../features/boards/BoardsPage";
 import { I18nProvider } from "../i18n";
-import { meFixture, mockApi, renderApp } from "./utils";
+import { meFixture, mockApi } from "./utils";
 
 for (const personal of [true, false]) {
   test(`template destination is ${personal ? "personal without writable spaces" : "an authorized space"}`, async () => {
@@ -58,25 +58,3 @@ for (const personal of [true, false]) {
     client.clear();
   });
 }
-
-test("person preview lists boards without mounting either creation form", async () => {
-  const calls = mockApi({
-    "GET /api/v1/me": () => ({
-      status: 200,
-      body: { ...meFixture("en"), lens: { kind: "person", id: "u2", name: "Anna", show: false } },
-    }),
-    "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
-    "GET /api/v1/boards": () => ({
-      status: 200,
-      body: {
-        items: [{ id: "b1", name: "Studio", kind: "custom", owner: { kind: "person", personId: "u2" }, query: "" }],
-      },
-    }),
-  });
-  renderApp("/boards", "en");
-  const main = within(await screen.findByRole("main"));
-  expect(await main.findByRole("link", { name: "Studio" })).toHaveAttribute("href", "/boards/b1");
-  expect(main.queryByRole("heading", { name: "New board" })).toBeNull();
-  expect(main.queryByRole("heading", { name: "New board from template" })).toBeNull();
-  expect(calls.some((call) => call.path.startsWith("/api/v1/board-templates"))).toBe(false);
-});

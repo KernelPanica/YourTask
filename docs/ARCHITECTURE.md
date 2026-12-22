@@ -38,12 +38,9 @@ are public. Anonymous HTML redirects to login; anonymous API requests return 401
 Public authentication/error templates have no application navigation. Responses
 containing application content use private/no-store caching.
 
-A superuser can access every project. Otherwise, membership scopes every project,
-issue, notification, participant choice and download. Outsiders receive 404.
-PMs administer their own project's tasks, statuses, invitations, assignments and
-member/observer roles. Only superusers appoint PMs. Members edit assigned tasks;
-observers read/comment. All participants edit their own comments; PMs/admins may
-delete comments. Staff status alone does not confer project access.
+YourTask проверяет права на сервере для каждого запроса. Роли пространства складываются, а уровень роли ограничивает управление назначениями. ПМ назначает рабочие роли, лид управляет ролями пространства и назначает ПМ, администратор назначает лидов. Системный администратор использует SSO с MFA. Видимость тикета проверяется отдельно.
+
+Личные назначения бывших ПМ и лидов сохраняются после смены руководителя группы. При первом запуске обновлённой версии старые групповые назначения руководителей преобразуются однократно. Защищённые пространства Core и «Дирекция» сохраняют административные исключения. См. [руководство](roles.md) и исторический [ADR 0014](adr/0014-access-rights.md).
 
 ## State and concurrency
 

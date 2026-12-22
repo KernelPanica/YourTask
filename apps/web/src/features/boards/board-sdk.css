@@ -230,8 +230,7 @@
     flex-wrap: wrap;
     gap: 0.75rem;
   }
-  .board-drawer .board-segment,
-  .board-drawer .bulk-bar__all {
+  .board-drawer .board-segment {
     flex-basis: 100%;
   }
 }

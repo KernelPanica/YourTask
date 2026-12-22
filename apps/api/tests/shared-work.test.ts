@@ -1,3 +1,5 @@
+import { grantManagement } from "./role-fixtures.js";
+import { grantScenarioRights, makeReader } from "./scenario-rights.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type {
@@ -24,7 +26,9 @@ beforeEach(async () => {
     ["admin", "anna", "ben", "vera"].map(async (login) => (await signIn(app, { login })).user),
   )) as [Client, Client, Client, Client];
   const { user } = await get<Me>(pigsPm, "/api/v1/me");
-  app.db.prepare("UPDATE users SET is_test = 1 WHERE id = ?").run(user.id);
+  await app.db.prepare("UPDATE users SET is_test = 1 WHERE id = ?").run(user.id);
+  await makeReader(app, frogsPm);
+  await grantManagement(admin, user.id, "profile-team-pm");
 });
 afterEach(async () => app?.close());
 
@@ -45,6 +49,12 @@ const search = (actor: Client, query: string) =>
   get<SearchResult<TicketSummary>>(actor, `/api/v1/search?q=${encodeURIComponent(query)}`);
 
 async function world() {
+  await grantScenarioRights(admin, coordinator, "space-production", {
+    create: ["all"],
+    dates: ["all"],
+    assign: ["all"],
+    edit: ["own"],
+  });
   const [coordinatorId, frogsPmId, pigsPmId] = await Promise.all([coordinator, frogsPm, pigsPm].map(byId));
   const teams = await Promise.all(
     [
@@ -79,7 +89,7 @@ async function world() {
   return { build: fresh, coordinatorId, teams };
 }
 
-test("YT-24 shares one Build across team boards and keeps editing rights scoped to each role", async () => {
+test("YT-24 shares one Build across team boards without extending PM rights to other teams", async () => {
   const { build, teams } = await world();
   expect(build.checklist.length).toBe(4);
   const path = url(build.key);
@@ -128,14 +138,20 @@ test("YT-24 shares one Build across team boards and keeps editing rights scoped 
 
   const frog = second.parts.find((part) => part.team?.id === teams[0]!.id)!.ticket;
   const pig = second.parts.find((part) => part.team?.id === teams[1]!.id)!.ticket;
-  await send(frogsPm, "PATCH", path, { version: second.ticket.version, endDate: stamp }, 403);
-  await send(frogsPm, "PATCH", url(pig.key), { version: pig.version, title: "Не моя часть" }, 403);
-  await send(coordinator, "PATCH", url(frog.key), { version: frog.version, title: "Часть команды" }, 403);
+  await send(frogsPm, "PATCH", path, { version: second.ticket.version, endDate: "2030-12-01" }, 403);
+  await send(frogsPm, "PATCH", url(pig.key), { version: pig.version, title: "Часть другой команды" }, 403);
+  const coordinatorEdit = await send<Ticket>(
+    coordinator,
+    "PATCH",
+    url(frog.key),
+    { version: frog.version, title: "Часть команды" },
+    200,
+  );
   const frogEdit = await send<Ticket>(
     frogsPm,
     "PATCH",
     url(frog.key),
-    { version: frog.version, title: "Сборка боевой сцены" },
+    { version: coordinatorEdit.version, title: "Сборка боевой сцены" },
     200,
   );
   await send<Ticket>(

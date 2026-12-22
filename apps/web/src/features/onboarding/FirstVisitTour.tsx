@@ -5,7 +5,7 @@ import { api } from "../../api/client";
 import { useSpaces } from "../../api/hooks";
 import { useBoards } from "../../api/boards";
 import { useI18n } from "../../i18n";
-import { showProductTour, type ProductTourStep } from "../../sdk/shell-ui.js";
+import { showProductTour, type ProductTourStep } from "@yourworkspace/shell-ui";
 
 import "./onboarding.css";
 
@@ -20,11 +20,9 @@ export function FirstVisitTour({ me }: { me: Me }) {
     location = useLocation();
   const [requested, request] = useState(false);
   const claim = useRef<{ userId: string; promise: Promise<{ show: boolean }>; consumed?: boolean } | null>(null);
-  const hasLens = Boolean(me.lens);
   const userId = me.user.id;
   useEffect(() => {
     request(false);
-    if (hasLens) return;
     if (claim.current?.userId !== userId)
       claim.current = { userId, promise: api<{ show: boolean }>("/api/v1/me/onboarding/visit", { method: "POST" }) };
     const pending = claim.current;
@@ -44,14 +42,14 @@ export function FirstVisitTour({ me }: { me: Me }) {
       active = false;
       window.removeEventListener(replayEvent, replay);
     };
-  }, [userId, hasLens]);
+  }, [userId]);
 
   // Keep the original route and the available controls stable through SPA navigation.
   const route = useRef({ navigate, location });
   route.current = { navigate, location };
   const ready = !spaces.isPending && !boards.isPending;
   useEffect(() => {
-    if (!requested || hasLens || !ready) return;
+    if (!requested || !ready) return;
     const initial = route.current.location;
     const go = (path: string) => {
       const here = route.current.location;
@@ -155,7 +153,7 @@ export function FirstVisitTour({ me }: { me: Me }) {
     if (board)
       step(
         "/boards/" + encodeURIComponent(board.id),
-        ".board-heading__actions button[data-tour-view], #board-lanes",
+        ".board-navigation button[data-tour-view]",
         t("Вид доски", "Board view"),
         t(
           "Колонки показывают этапы работы. В настройках вида можно сгруппировать карточки по исполнителям или командам.",
@@ -201,6 +199,6 @@ export function FirstVisitTour({ me }: { me: Me }) {
         );
       },
     });
-  }, [requested, ready, hasLens, userId]);
+  }, [requested, ready, userId]);
   return null;
 }

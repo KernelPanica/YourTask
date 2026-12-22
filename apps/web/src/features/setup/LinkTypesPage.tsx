@@ -4,13 +4,13 @@ import { useCreateLinkType, useDeleteLinkType, useLinkTypes, useUpdateLinkType }
 import { Badge, Button, Card, Input } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, ReadOnlyNote, useErrorText, useCanAdministerTask } from "../directory/shared";
 
 /** Типы связей (R-2.13; YT-12): системные — родные R-2.13, админ добавляет свои. */
 export function LinkTypesPage() {
   const { t } = useI18n();
   const types = useLinkTypes();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const create = useCreateLinkType();
   const errorText = useErrorText();
   const [name, setName] = useState("");
@@ -74,7 +74,7 @@ export function LinkTypesPage() {
 
 function LinkTypeRow({ type }: { type: LinkType }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const update = useUpdateLinkType();
   const remove = useDeleteLinkType();
   const errorText = useErrorText();

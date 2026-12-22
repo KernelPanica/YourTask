@@ -64,6 +64,7 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
       .filter({ has: page.locator(".ticket-property__label").getByText(label, { exact: true }) });
   await property("Исполнители").locator("summary").click();
   await property("Исполнители").getByLabel("Ben Tester").check();
+  await page.locator(".ticket-more-properties > summary").click();
   await property("Приоритет").locator("summary").click();
   await page.getByLabel("Приоритет", { exact: true }).selectOption("high");
   await property("Размер").locator("summary").click();
@@ -96,7 +97,8 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await field.pressSequentially("озвучишь?");
   await page.keyboard.insertText(" **Звук** <u>прыжка</u>");
   const composer = page.locator(".comment-composer");
-  await composer.getByRole("tab", { name: "Код + результат" }).click();
+  await composer.getByRole("button", { name: "Режим просмотра" }).click();
+  await composer.getByRole("button", { name: "Код + результат" }).click();
   await expect(field).toBeVisible();
   await expect(composer.locator(".markdown-preview strong")).toHaveText("Звук");
   await expect(composer.locator(".markdown-preview u")).toHaveText("прыжка");

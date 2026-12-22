@@ -1,8 +1,10 @@
-import { ArrowDown, ArrowUp, CaretDown, Plus } from "@phosphor-icons/react";
+import { workCategories, type WorkCategory } from "@yourworkspace/client/activity";
+import { ArrowDown, ArrowUp, Plus } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PROGRESS_SOURCES, type ProgressSource, type RollupSettings, type TicketType } from "@yourtask/contracts";
 import {
+  useMe,
   useCreateTemplate,
   useCreateTicketType,
   useDeleteTicketType,
@@ -15,24 +17,41 @@ import { CheckboxPicker } from "../../components/CheckboxPicker";
 import { Badge, Button, Card, Dialog, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, QuickCreate, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, QuickCreate, ReadOnlyNote, useErrorText, useCanAdministerTask } from "../directory/shared";
 import { lines, Textarea, TypeMark } from "./shared";
 import { TypeIconEditor } from "./TypeIconEditor";
 import "./type-list.css";
 
+function useTypeEditor() {
+  const { data } = useMe();
+  const admin = useCanAdministerTask();
+  return admin || Boolean(data?.canEditTicketTypes);
+}
+function TypeScopeNote() {
+  const { locale } = useI18n();
+  return useTypeEditor() ? (
+    <p className="ui-field__hint">
+      {locale === "ru"
+        ? "Изменения типа действуют во всех пространствах."
+        : "Changes to this type apply to all spaces."}
+    </p>
+  ) : (
+    <ReadOnlyNote />
+  );
+}
 const NEW_TYPE_COLOR = "#0C5CAB";
 
 /** Типы тикетов (R-2.7, YT-04): список и создание. */
 export function TypesPage() {
   const { t } = useI18n();
   const types = useTicketTypes();
-  const isSuperadmin = useIsSuperadmin();
+  const canCreate = useTypeEditor();
   const [creating, setCreating] = useState(false);
   return (
     <section className="page">
       <PageHeader description={t("types.description")} title={t("types.title")} />
-      <ReadOnlyNote />
-      {isSuperadmin ? (
+      <TypeScopeNote />
+      {canCreate ? (
         <div className="page-actions">
           <Button aria-haspopup="dialog" onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" size={18} />
@@ -40,7 +59,7 @@ export function TypesPage() {
           </Button>
         </div>
       ) : null}
-      {isSuperadmin && creating ? <CreateTypeDialog onClose={() => setCreating(false)} /> : null}
+      {canCreate && creating ? <CreateTypeDialog onClose={() => setCreating(false)} /> : null}
       {types.isPending ? <Loading /> : null}
       {types.isError ? <ErrorState error={types.error} onRetry={() => void types.refetch()} /> : null}
       {types.data ? (
@@ -57,8 +76,9 @@ export function TypesPage() {
 }
 
 function TypeDisclosure({ type }: { type: TicketType }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [opened, setOpened] = useState(false);
+  const canEdit = useTypeEditor();
   return (
     <details
       className="ticket-type-disclosure"
@@ -75,7 +95,15 @@ function TypeDisclosure({ type }: { type: TicketType }) {
           </span>
         </span>
         {type.system ? <Badge>{t("types.system")}</Badge> : null}
-        <CaretDown aria-hidden="true" className="ticket-type-disclosure__caret" size={16} />
+        {canEdit ? (
+          <Link
+            className="ticket-type-disclosure__edit"
+            onClick={(event) => event.stopPropagation()}
+            to={`/types/${type.id}`}
+          >
+            {locale === "ru" ? "Изменить" : "Edit"}
+          </Link>
+        ) : null}
       </summary>
       {opened ? (
         <div className="ticket-type-disclosure__body">
@@ -116,7 +144,7 @@ function CreateTypeDialog({ onClose }: { onClose(): void }) {
     >
       <form className="form-stack" onSubmit={submit}>
         <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-        <fieldset className="form-stack" disabled={create.isPending}>
+        <fieldset className="form-stack type-form" disabled={create.isPending}>
           <Input
             label={t("common.name")}
             maxLength={120}
@@ -124,7 +152,7 @@ function CreateTypeDialog({ onClose }: { onClose(): void }) {
             required
             value={name}
           />
-          <TypeIconEditor {...appearance} onChange={setAppearance} />
+          <TypeIconEditor name={name} {...appearance} onChange={setAppearance} />
         </fieldset>
         <div className="dialog-actions">
           <Button disabled={create.isPending} onClick={onClose} type="button" variant="secondary">
@@ -155,7 +183,7 @@ export function TypePage() {
 
 function TypeDetails({ type }: { type: TicketType }) {
   return (
-    <div className="person-layout">
+    <div className="type-details-layout">
       <TypeForm type={type} />
       <TemplatesCard type={type} />
     </div>
@@ -168,6 +196,7 @@ function toForm(type: TicketType) {
     color: type.color,
     icon: type.icon,
     iconColor: type.iconColor ?? null,
+    ...(!type.system ? { activityCategory: type.activityCategory ?? "task" } : {}),
     fieldIds: type.fieldIds,
     rollups: type.rollups,
     allowedParentTypeIds: type.allowedParentTypeIds,
@@ -185,7 +214,8 @@ function parseOutcomes(text: string) {
 
 function TypeForm({ type }: { type: TicketType }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
+  const canEdit = useTypeEditor();
   const fields = useFields();
   const types = useTicketTypes();
   const update = useUpdateTicketType();
@@ -208,6 +238,7 @@ function TypeForm({ type }: { type: TicketType }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (!canEdit) return;
     update.mutate(
       { id: type.id, body: { ...form, outcomes: parseOutcomes(form.outcomes) } },
       { onSuccess: () => setSaved(true) },
@@ -216,7 +247,7 @@ function TypeForm({ type }: { type: TicketType }) {
 
   return (
     <Card>
-      <ReadOnlyNote />
+      <TypeScopeNote />
       <Notice
         error={update.isError ? errorText(update.error) : remove.isError ? errorText(remove.error) : null}
         message={saved ? t("common.saved") : null}
@@ -227,7 +258,7 @@ function TypeForm({ type }: { type: TicketType }) {
         }}
       />
       <form className="form-stack" onSubmit={submit}>
-        <fieldset className="form-stack" disabled={!isSuperadmin}>
+        <fieldset className="form-stack type-form" disabled={!canEdit}>
           <span className="data-table__sub">
             {t("types.key")}: <code>{type.key}</code>
           </span>
@@ -239,11 +270,26 @@ function TypeForm({ type }: { type: TicketType }) {
             value={form.name}
           />
           <TypeIconEditor
+            name={form.name}
             color={form.color}
             icon={form.icon}
             iconColor={form.iconColor}
             onChange={(appearance) => setForm((current) => ({ ...current, ...appearance }))}
           />
+
+          {!type.system && (
+            <Select
+              label={t("types.activityCategory")}
+              value={form.activityCategory ?? "task"}
+              onChange={(event) => setForm({ ...form, activityCategory: event.target.value as WorkCategory })}
+            >
+              {workCategories.map((category) => (
+                <option key={category} value={category}>
+                  {t(`types.activity.${category}` as MessageKey)}
+                </option>
+              ))}
+            </Select>
+          )}
 
           <CheckboxPicker
             label={t("types.fields")}
@@ -362,12 +408,12 @@ function TypeForm({ type }: { type: TicketType }) {
           />
           <p className="ui-field__hint">{t("types.parentsHint")}</p>
         </fieldset>
-        {isSuperadmin ? (
+        {canEdit ? (
           <div className="page-actions">
             <Button loading={update.isPending} type="submit">
               {t("common.save")}
             </Button>
-            {!type.system ? (
+            {isSuperadmin && !type.system ? (
               <Button
                 loading={remove.isPending}
                 onClick={() => {

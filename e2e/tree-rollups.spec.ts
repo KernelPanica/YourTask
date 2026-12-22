@@ -42,12 +42,14 @@ async function newTicket(page: Page, title: string, type: string) {
 /** «+ ребёнок» / «+ родитель» в карточке: одна строка, Enter — создан и связан. */
 async function quick(page: Page, relation: "+ ребёнок" | "+ родитель", title: string, type: string) {
   await openTicketRelations(page);
-  const form = page.getByRole("form", { name: relation });
+  const form = page.getByRole("form", {
+    name: relation === "+ ребёнок" ? /^Дочерняя карточка для .+/ : /^Родительская карточка для .+/,
+  });
   if (!(await form.isVisible())) await page.getByRole("button", { name: relation }).click();
   await form.getByRole("combobox", { name: "Тип", exact: true }).click();
   await form.getByRole("option", { name: type, exact: true }).click();
-  await form.getByRole("textbox", { name: relation }).fill(title);
-  await form.getByRole("textbox", { name: relation }).press("Enter");
+  await form.getByRole("textbox", { name: "Название", exact: true }).fill(title);
+  await form.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
   await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
 }
 
@@ -114,13 +116,15 @@ test("an epic with children → one goes to work → all closed → «close?» f
     await page.locator(".ticket-status-control > summary").click();
     await page.getByLabel("Перевести в").selectOption({ label: status });
     await page.getByRole("button", { name: "Перевести" }).click();
-    await expect(page.locator(".ticket-header__meta").getByText(status, { exact: true })).toBeVisible();
+    await expect(page.locator(".ticket-status-control > summary").getByText(status, { exact: true })).toBeVisible();
   };
 
   await move(first, "Creation");
   await page.goto(`/tickets/${epic}`);
   await openTicketRelations(page);
-  await expect(page.locator(".ticket-header__meta").getByText("In Progress", { exact: true })).toBeVisible();
+  await expect(
+    page.locator(".ticket-status-control > summary").getByText("In Progress", { exact: true }),
+  ).toBeVisible();
   await page.getByRole("tab", { name: "Действия" }).click();
   await expect(
     page
@@ -135,12 +139,14 @@ test("an epic with children → one goes to work → all closed → «close?» f
   await openTicketRelations(page);
   await expect(page.getByText(/Все дети закрыты — закрыть тикет/)).toBeVisible();
   await expect(page.getByText("2 из 2", { exact: true })).toBeVisible();
-  await expect(page.locator(".ticket-header__meta").getByText("In Progress", { exact: true })).toBeVisible();
+  await expect(
+    page.locator(".ticket-status-control > summary").getByText("In Progress", { exact: true }),
+  ).toBeVisible();
 
   // ПМ закрывает эпик сам — флаг уходит.
   await page.locator(".ticket-status-control > summary").click();
   await page.getByLabel("Перевести в").selectOption({ label: "Done" });
   await page.getByRole("button", { name: "Перевести" }).click();
-  await expect(page.locator(".ticket-header__meta").getByText("Done", { exact: true })).toBeVisible();
+  await expect(page.locator(".ticket-status-control > summary").getByText("Done", { exact: true })).toBeVisible();
   await expect(page.getByText(/Все дети закрыты — закрыть тикет/)).toHaveCount(0);
 });

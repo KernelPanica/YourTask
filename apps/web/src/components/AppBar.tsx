@@ -5,8 +5,8 @@ import { CURRENT_SITE, SITE_INFO, sortProducts, type SiteProduct } from "@yourta
 import { api } from "../api/client";
 import { useI18n } from "../i18n";
 import { BrandMark, YOURTASK_MARK } from "./Brand";
-import { bindShellMenu, renderProductSwitcher } from "../sdk/shell-ui.js";
-import "../sdk/shell-ui.css";
+import { bindShellMenu, renderProductSwitcher } from "@yourworkspace/shell-ui";
+import "@yourworkspace/shell-ui/styles.css";
 
 const YOURWIKI_MARK = "/sites/yourwiki.svg?v=36687f7ac3";
 const FALLBACK: SiteProduct[] = ["yourspace", CURRENT_SITE].map((id) => ({
@@ -26,7 +26,17 @@ export function useSites() {
   });
 }
 
-export function AppBar({ end }: { end?: ReactNode }) {
+export function AppBar({
+  start,
+  railAction,
+  context,
+  end,
+}: {
+  start?: ReactNode;
+  railAction?: ReactNode;
+  context?: ReactNode;
+  end?: ReactNode;
+}) {
   const { t, locale } = useI18n();
   const sites = useSites();
   const host = useRef<HTMLDivElement>(null);
@@ -65,7 +75,12 @@ export function AppBar({ end }: { end?: ReactNode }) {
 
   return (
     <nav aria-label={t("appbar.sites")} className="appbar">
-      <div ref={host} dangerouslySetInnerHTML={{ __html: markup }} />
+      {start}
+      <div className="appbar-brand">
+        <div ref={host} dangerouslySetInnerHTML={{ __html: markup }} />
+        {railAction}
+      </div>
+      {context}
       {markHosts.map((markHost, index) => createPortal(<BrandMark size={index ? 32 : 28} />, markHost, String(index)))}
       <div className="appbar-end" data-slot="appbar-end">
         {end}

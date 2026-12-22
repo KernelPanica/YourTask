@@ -7,12 +7,12 @@ jobs:
   contracts:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
       - name: Verify the installed SDK snapshot
-        run: sha256sum --strict --check vendor/contracts/SDK.sha256
+        run: node vendor/contracts/check-sdk-sources.mjs
       - name: Exercise the shared mechanisms through the product
         run: |
           npm ci

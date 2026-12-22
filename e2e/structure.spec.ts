@@ -57,22 +57,28 @@ test("superadmin builds the team structure", async ({ page }) => {
   await page.getByLabel("Название").fill("ГД");
   await page.getByRole("button", { name: "Новый колодец" }).click();
   await expect(page.getByRole("heading", { name: "ГД" })).toBeVisible();
-  await page.getByLabel("Лид").selectOption({ label: "Галина Дизайн" });
+  await page.getByRole("combobox", { name: "Лид", exact: true }).selectOption({ label: "Галина Дизайн" });
   await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(page.getByText("Сохранено")).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel("Лид")).toHaveValue(
-    (await page.getByLabel("Лид").locator("option", { hasText: "Галина Дизайн" }).getAttribute("value")) as string,
+  await expect(page.getByRole("combobox", { name: "Лид", exact: true })).toHaveValue(
+    (await page
+      .getByRole("combobox", { name: "Лид", exact: true })
+      .locator("option", { hasText: "Галина Дизайн" })
+      .getAttribute("value")) as string,
   );
-  await page.getByLabel("Лид").selectOption({ label: "Нина Аналитик" });
+  await page.getByRole("combobox", { name: "Лид", exact: true }).selectOption({ label: "Нина Аналитик" });
   await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(page.getByText("Сохранено")).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel("Лид").locator("option:checked")).toHaveText("Нина Аналитик");
+  await expect(page.getByRole("combobox", { name: "Лид", exact: true }).locator("option:checked")).toHaveText(
+    "Нина Аналитик",
+  );
 
   // Человек в двух командах и ни в одном колодце.
   await nav(page, "Люди");
   await page.getByRole("link", { name: "Пётр Двойной" }).click();
+  await page.getByRole("link", { name: "Открыть профиль", exact: true }).click();
   await page.getByRole("button", { name: "Редактировать", exact: true }).click();
   const teams = page.getByRole("group", { name: /Фичекоманды/ });
   await teams.getByLabel("Жабы").check();
@@ -103,7 +109,10 @@ test("a regular user does not see the test structure", async ({ page }) => {
   await page.getByLabel("Логин / Login").fill("vera");
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
-  await nav(page, "Колодцы");
-  await expect(page.getByText("Колодцев пока нет")).toBeVisible();
-  await expect(page.getByText("Изменять справочники может только суперадмин.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Нет доступных пространств/ })).toBeVisible();
+  for (const name of ["Колодцы", "Фичекоманды", "Измерения"])
+    await expect(page.getByRole("link", { name, exact: true })).toHaveCount(0);
+  await page.goto("/guilds");
+  await expect(page.getByRole("link", { name: /Геймдизайн|Тестовый/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Создать" })).toHaveCount(0);
 });

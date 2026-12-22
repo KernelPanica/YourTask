@@ -1,3 +1,4 @@
+import { StudioIcon } from "../../components/StudioIcon";
 import { At, Bell, ChatText, ClockCounterClockwise, ClipboardText, Swap, UserPlus, X } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
@@ -22,8 +23,8 @@ import { ReworkDecisionNotice } from "../tickets/ReworkPanel";
 
 /**
  * Колокольчик (R-2.27, YT-18): список, новое и прочитанное, переход к тикету; пакет — одна запись,
- * живая запись обновляется на месте. Новое всплывает подсказкой; что скрыто от читателя или от роли
- * «Режима показа», сервер не отдаёт.
+ * живая запись обновляется на месте. Новое всплывает подсказкой; скрытые от читателя данные
+ * сервер не отдаёт.
  */
 const ICONS: Record<NotificationKind, typeof Bell> = {
   overload: Bell,
@@ -265,7 +266,7 @@ export function NotificationBell({ sidebar = false }: { sidebar?: boolean }) {
         onClick={() => setOpen(!open)}
         type="button"
       >
-        <Bell aria-hidden="true" size={20} weight={unread ? "fill" : "regular"} />
+        <StudioIcon name="Bell" size={19} filled={unread > 0} />
         {sidebar ? <span>{t("shell.notifications")}</span> : null}
         {unread ? (
           <span aria-hidden="true" className="bell__count">

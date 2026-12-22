@@ -1,3 +1,4 @@
+import { FLUENT_TYPE_ICONS, type FluentTypeIcon } from "./fluent-type-icons.js";
 import type { Outcome } from "./workflow.js";
 
 /**
@@ -48,7 +49,7 @@ export const RESERVED_FIELD_KEYS = [
 ] as const;
 
 /** Набор иконок типов (Phosphor). Хранится имя, рисует клиент. */
-export const TYPE_ICONS = [
+export const LEGACY_TYPE_ICONS = [
   "target",
   "lightning",
   "book-open",
@@ -82,7 +83,9 @@ export const TYPE_ICONS = [
   "clock",
   "warning-circle",
 ] as const;
-export type TypeIcon = (typeof TYPE_ICONS)[number];
+export type LegacyTypeIcon = (typeof LEGACY_TYPE_ICONS)[number];
+export type TypeIcon = LegacyTypeIcon | FluentTypeIcon;
+export const TYPE_ICONS: readonly TypeIcon[] = [...LEGACY_TYPE_ICONS, ...FLUENT_TYPE_ICONS];
 
 export const COLOR_PATTERN = "^#[0-9a-fA-F]{6}$";
 
@@ -142,7 +145,11 @@ export interface TemplateSummary {
   name: string;
 }
 
+export type TicketActivityCategory = "task" | "story" | "bug" | "excluded";
+
 export interface TicketType {
+  /** Custom types only. Absent for older servers and fixed system types. */
+  activityCategory?: TicketActivityCategory;
   id: string;
   key: string;
   name: string;
@@ -165,6 +172,7 @@ export interface TicketType {
 }
 
 export interface TicketTypeInput {
+  activityCategory?: TicketActivityCategory;
   name: string;
   key?: string;
   color: string;

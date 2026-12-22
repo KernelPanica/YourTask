@@ -9,13 +9,15 @@ import { createTestApp, csrf, signIn } from "./helpers.js";
 
 test("detects a stalled event queue and notifies the administrator of low disk space without repeating every poll", async () => {
   const db = openDatabase(":memory:");
-  migrate(db);
+  await migrate(db);
   try {
     const now = Date.parse("2026-11-29T12:00:00Z");
-    db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-test','Ops',1,1)").run();
-    db.prepare(
-      "INSERT INTO event_queue (id,channel,user_id,kind,payload,created_at) VALUES ('queue-test','test','ops-test','test','{}',?)",
-    ).run(now - 360_000);
+    await db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-test','Ops',1,1)").run();
+    await db
+      .prepare(
+        "INSERT INTO event_queue (id,channel,user_id,kind,payload,created_at) VALUES ('queue-test','test','ops-test','test','{}',?)",
+      )
+      .run(now - 360_000);
     const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
     const monitor = operationMonitor({
       db,
@@ -37,28 +39,30 @@ test("detects a stalled event queue and notifies the administrator of low disk s
     });
     expect(body).not.toContain("/private/test/path");
   } finally {
-    db.close();
+    await db.close();
   }
 });
 
 test("a scheduled email is only considered stalled after its delivery time", async () => {
   const db = openDatabase(":memory:");
-  migrate(db);
+  await migrate(db);
   try {
     const now = Date.parse("2026-11-29T08:00:00Z");
     const due = now + 3_600_000;
-    db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-mail','Ops',1,1)").run();
-    db.prepare(
-      `INSERT INTO event_queue (id,channel,user_id,kind,payload,created_at,next_attempt_at)
+    await db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-mail','Ops',1,1)").run();
+    await db
+      .prepare(
+        `INSERT INTO event_queue (id,channel,user_id,kind,payload,created_at,next_attempt_at)
        VALUES ('mail-test','email','ops-mail','assigned','{}',?,?)`,
-    ).run(now - 3_600_000, due);
+      )
+      .run(now - 3_600_000, due);
     const monitor = operationMonitor({ db, paths: {} });
     const future = await monitor.sample(now);
     expect(future.queue).toEqual({ pending: 1, failed: 0, oldestSeconds: 0 });
     expect(future.issues).not.toContain("event-queue");
     expect((await monitor.sample(due + 360_000)).issues).toContain("event-queue");
   } finally {
-    db.close();
+    await db.close();
   }
 });
 
@@ -66,13 +70,13 @@ test("monitor counts only undelivered jobs that exhausted their attempts", async
   const app = await createTestApp();
   try {
     const now = Date.now();
-    app.db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-count','Ops',1,1)").run();
+    await app.db.prepare("INSERT INTO users (id,name,created_at,updated_at) VALUES ('ops-count','Ops',1,1)").run();
     const insert = app.db.prepare(
       "INSERT INTO event_queue (id,channel,user_id,kind,payload,created_at,attempts,delivered_at) VALUES (?,'test','ops-count','test','{}',?,?,?)",
     );
-    insert.run("ops-ready", now, 9, null);
-    insert.run("ops-exhausted", now, 10, null);
-    insert.run("ops-delivered", now, 10, now);
+    await insert.run("ops-ready", now, 9, null);
+    await insert.run("ops-exhausted", now, 10, null);
+    await insert.run("ops-delivered", now, 10, now);
     const sample = await operationMonitor({ db: app.db, paths: {} }).sample(now);
     expect(sample.queue).toEqual({ pending: 2, failed: 1, oldestSeconds: 0 });
     expect(sample.issues).not.toContain("database");
@@ -110,7 +114,7 @@ test("only a superadmin can read monitoring state; space export audits and strea
     const storage = "b0300000-0000-0000-0000-000000000001";
     await mkdir(join(attachmentsPath, "files", "b0"), { recursive: true });
     await writeFile(join(attachmentsPath, "files", "b0", storage), file);
-    app.db
+    await app.db
       .prepare(
         `INSERT INTO attachments (id,ticket_id,name,kind,mime,size,sha256,storage_key,created_at)
       VALUES ('file-test',?,'fixture.txt','txt','text/plain',?,?,?,1)`,
@@ -132,7 +136,7 @@ test("only a superadmin can read monitoring state; space export audits and strea
     });
     expect(records.at(-1)).toMatchObject({ record: "end", complete: true, tickets: 1 });
     expect(response.body).not.toContain(storage);
-    expect(app.db.prepare("SELECT 1 FROM security_events WHERE action = 'export.space'").get()).toBeTruthy();
+    expect(await app.db.prepare("SELECT 1 FROM security_events WHERE action = 'export.space'").get()).toBeTruthy();
   } finally {
     await app.close();
     await rm(attachmentsPath, { force: true, recursive: true });

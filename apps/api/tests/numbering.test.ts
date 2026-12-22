@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { HistoryEntry, Ticket, TicketSummary, TicketTree, TicketType } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
@@ -188,65 +188,126 @@ describe("flow number (R-2.9)", () => {
     ]);
   });
 
+  test("cold initialization batches a thousand roots and preserves shared-parent paths without history", async () => {
+    const { create } = await kit();
+    const a = await create("First", "epic");
+    const b = await create("Second", "epic");
+    const child = await create("Shared", "story", { parentKey: a.key });
+    const db = app.db;
+    await db
+      .prepare("INSERT INTO ticket_parents (parent_id, child_id, position, created_at) VALUES (?, ?, 1, 1)")
+      .run(b.id, child.id);
+    const status = (await db.prepare("SELECT status_id AS id FROM tickets WHERE id = ?").get(child.id)) as {
+      id: string;
+    };
+    const { insertLoadTickets } = await import("./load-tickets.js");
+    await insertLoadTickets(db, "space-production", 1000, (index) => ({
+      statusId: status.id,
+      title: `Cold ${index}`,
+      fields: {},
+    }));
+    const { numberingService } = await import("../src/tickets/numbering.js");
+    const { treeStore } = await import("../src/tickets/tree.js");
+    const { historyService } = await import("../src/tickets/history.js");
+    const service = numberingService(db, treeStore(db), historyService(db));
+    // Establish the exact same ordering and path values with the incremental implementation.
+    await db.transaction(() => service.renumber({ spaces: ["space-production"] }, null, false))();
+    const expected = await db
+      .prepare("SELECT ticket_id, number, parent_id, sort_key FROM ticket_numbers ORDER BY ticket_id, sort_key")
+      .all();
+    await db.prepare("DELETE FROM ticket_numbers").run();
+    const historyBefore = await db.prepare("SELECT count(*) AS n FROM ticket_history").get();
+    const prepare = vi.spyOn(db, "prepare");
+    await service.ensure();
+    const queries = prepare.mock.calls.length;
+    prepare.mockRestore();
+    expect(queries).toBeLessThan(30);
+    expect(await db.prepare("SELECT count(*) AS n FROM ticket_history").get()).toEqual(historyBefore);
+    expect(
+      await db
+        .prepare("SELECT ticket_id, number, parent_id, sort_key FROM ticket_numbers ORDER BY ticket_id, sort_key")
+        .all(),
+    ).toEqual(expected);
+    expect((await service.numbers([child.id])).get(child.id)).toHaveLength(2);
+    const completed = vi.spyOn(db, "prepare");
+    await service.ensure();
+    expect(completed.mock.calls).toHaveLength(2);
+    completed.mockRestore();
+    await db.prepare("DELETE FROM ticket_numbers WHERE ticket_id = ?").run(child.id);
+    await service.ensure();
+    expect(
+      await db
+        .prepare("SELECT ticket_id, number, parent_id, sort_key FROM ticket_numbers ORDER BY ticket_id, sort_key")
+        .all(),
+    ).toEqual(expected);
+    const ids = ((await db.prepare("SELECT id FROM tickets").all()) as { id: string }[]).map((row) => row.id);
+    expect(new Set(await treeStore(db).subtree(ids))).toEqual(new Set(ids));
+  });
+
   test("renumbering a tree of 1 000 tickets fits R-3.4 (≤ 2 s)", async () => {
     const { create, numbers } = await kit();
     const root = await create("Корень", "epic");
     const db = app.db;
-    const typeId = (key: string) =>
-      (db.prepare("SELECT id FROM ticket_types WHERE key = ?").get(key) as { id: string }).id;
-    const status = (key: string) =>
+    const typeId = async (key: string) =>
+      ((await db.prepare("SELECT id FROM ticket_types WHERE key = ?").get(key)) as { id: string }).id;
+    const status = async (key: string) =>
       (
-        db
+        (await db
           .prepare(
             "SELECT ss.id FROM scheme_statuses ss JOIN status_schemes sc ON sc.id = ss.scheme_id WHERE sc.type_id = ? AND sc.space_id IS NULL ORDER BY ss.position LIMIT 1",
           )
-          .get(typeId(key)) as { id: string }
+          .get(await typeId(key))) as { id: string }
       ).id;
     let number = 200_000;
-    const insert = (key: string, parentId: string, position: number) => {
+    const insert = async (key: string, parentId: string, position: number) => {
       number += 1;
       const id = `flow-${number}`;
-      db.prepare(
-        `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, is_test, created_at, updated_at, status_changed_at, root_position)
+      await db
+        .prepare(
+          `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, is_test, created_at, updated_at, status_changed_at, root_position)
          VALUES (?, ?, ?, 'space-production', ?, ?, ?, 1, 1, 1, 1, ?)`,
-      ).run(id, number, `AOS-${number}`, typeId(key), status(key), `Тикет ${number}`, number);
-      db.prepare("INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)").run(id, id);
-      db.prepare("INSERT INTO ticket_parents (parent_id, child_id, position, created_at) VALUES (?, ?, ?, 1)").run(
-        parentId,
-        id,
-        position,
-      );
-      db.prepare(
-        "INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) SELECT ancestor_id, ?, depth + 1 FROM ticket_closure WHERE descendant_id = ?",
-      ).run(id, parentId);
+        )
+        .run(id, number, `AOS-${number}`, await typeId(key), await status(key), `Тикет ${number}`, number);
+      await db.prepare("INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)").run(id, id);
+      await db
+        .prepare("INSERT INTO ticket_parents (parent_id, child_id, position, created_at) VALUES (?, ?, ?, 1)")
+        .run(parentId, id, position);
+      await db
+        .prepare(
+          "INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) SELECT ancestor_id, ?, depth + 1 FROM ticket_closure WHERE descendant_id = ?",
+        )
+        .run(id, parentId);
       return id;
     };
     let firstEpic = "";
-    db.transaction(() => {
+    await db.transaction(async () => {
       for (let e = 0; e < 10; e += 1) {
-        const epic = insert("epic", root.id, e + 1);
+        const epic = await insert("epic", root.id, e + 1);
         if (!firstEpic) firstEpic = epic;
         for (let s = 0; s < 10; s += 1) {
-          const story = insert("story", epic, s + 1);
-          for (let t = 0; t < 9; t += 1) insert("task", story, t + 1);
+          const story = await insert("story", epic, s + 1);
+          for (let t = 0; t < 9; t += 1) await insert("task", story, t + 1);
         }
       }
     })();
     const { numberingService } = await import("../src/tickets/numbering.js");
     const { treeStore } = await import("../src/tickets/tree.js");
     const { historyService } = await import("../src/tickets/history.js");
-    db.transaction(() =>
-      numberingService(db, treeStore(db), historyService(db)).renumber({ parents: [root.id] }, null, false),
+    await db.transaction(
+      async () =>
+        await numberingService(db, treeStore(db), historyService(db)).renumber({ parents: [root.id] }, null, false),
     )();
 
     // Вставка в самое начало: сдвигаются все 1 010 потомков корня.
-    const firstKey = (db.prepare("SELECT key FROM tickets WHERE id = ?").get(firstEpic) as { key: string }).key;
+    const firstKey = ((await db.prepare("SELECT key FROM tickets WHERE id = ?").get(firstEpic)) as { key: string }).key;
     const started = Date.now();
     const inserted = await create("Новый первый эпик", "epic", { parentKey: root.key, beforeKey: firstKey });
     expect(Date.now() - started).toBeLessThan(2000);
     expect(await numbers(inserted.key)).toEqual(["1.1"]);
     expect(await numbers(firstKey)).toEqual(["1.2"]);
-    const lastTask = (db.prepare("SELECT key FROM tickets WHERE id = ?").get(`flow-${number}`) as { key: string }).key;
+    const lastTask = (
+      (await db.prepare("SELECT key FROM tickets WHERE id = ?").get(`flow-${number}`)) as { key: string }
+    ).key;
     expect(await numbers(lastTask)).toEqual(["1.11.10.9"]);
   });
 });

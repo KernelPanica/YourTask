@@ -1,3 +1,4 @@
+import { mapSeries } from "../db/series.js";
 import { notifier } from "../notifications/service.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -21,7 +22,7 @@ import { nameSchema, personRefSchema } from "../directory/common.js";
 import { hierarchyService } from "./hierarchy.js";
 import { ticketService } from "./service.js";
 import { operationService, type CloneInput, type MergeInput, type BulkCloneInput } from "./operations.js";
-import { tqlService } from "./tql.js";
+import { tqlService } from "./tql-service.js";
 import { parentSuggestionService } from "./parent-suggestions.js";
 
 const wipOverride = {
@@ -237,7 +238,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     },
     async (request) => {
       const similar: { key: string; title: string }[] = [];
-      const items = suggestions.suggest(requireAuth(request).user, request.body as ParentSuggestionInput, similar);
+      const items = await suggestions.suggest(
+        requireAuth(request).user,
+        request.body as ParentSuggestionInput,
+        similar,
+      );
       return similar.length ? { items, similar } : { items };
     },
   );
@@ -258,7 +263,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         },
       },
     },
-    async (request) => ({ items: tickets.absencePeople(requireAuth(request).user) }),
+    async (request) => ({ items: await tickets.absencePeople(requireAuth(request).user) }),
   );
 
   const one = { 200: ticketSchema, ...problemResponses };
@@ -284,7 +289,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         response: one,
       },
     },
-    async (request) => operations.clone(requireAuth(request).user, keyOf(request), request.body as CloneInput),
+    async (request) => await operations.clone(requireAuth(request).user, keyOf(request), request.body as CloneInput),
   );
 
   app.post(
@@ -317,7 +322,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         response: one,
       },
     },
-    async (request) => operations.merge(requireAuth(request).user, keyOf(request), request.body as MergeInput),
+    async (request) => await operations.merge(requireAuth(request).user, keyOf(request), request.body as MergeInput),
   );
 
   app.post(
@@ -353,7 +358,9 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         },
       },
     },
-    async (request) => ({ items: operations.bulkClone(requireAuth(request).user, request.body as BulkCloneInput) }),
+    async (request) => ({
+      items: await operations.bulkClone(requireAuth(request).user, request.body as BulkCloneInput),
+    }),
   );
 
   const keyOf = (request: { params: unknown }) => (request.params as { key: string }).key;
@@ -394,9 +401,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       const { q, ...rest } = query;
       // Строка поиска — тот же разборщик TQL, что и везде (R-2.28): слова — полнотекст, иначе запрос.
       const only = q?.trim()
-        ? new Set(tql.match(viewer, tql.parse(q), { spaceId: query.spaceId, archived: query.archived }).ids)
+        ? new Set(
+            (await tql.match(viewer, await tql.parse(q), { spaceId: query.spaceId, archived: query.archived })).ids,
+          )
         : undefined;
-      return { items: tickets.list(viewer, { ...rest, ...(only ? { only } : {}) }) };
+      return { items: await tickets.list(viewer, { ...rest, ...(only ? { only } : {}) }) };
     },
   );
 
@@ -441,7 +450,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     },
     async (request, reply) => {
       const { user } = requireAuth(request);
-      const ticket = tickets.create(user, request.body as TicketCreateInput);
+      const ticket = await tickets.create(user, request.body as TicketCreateInput);
       request.log.info({ userId: user.id, ticket: ticket.key }, "Ticket created");
       return reply.code(201).send(ticket);
     },
@@ -450,7 +459,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
   app.get(
     "/api/v1/tickets/:key",
     { schema: { tags, summary: "One ticket by key or id", params: keyParams, response: one } },
-    async (request) => tickets.get(requireAuth(request).user, keyOf(request)),
+    async (request) => await tickets.get(requireAuth(request).user, keyOf(request)),
   );
 
   app.patch(
@@ -486,7 +495,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         response: one,
       },
     },
-    async (request) => tickets.update(requireAuth(request).user, keyOf(request), request.body as TicketPatch),
+    async (request) => await tickets.update(requireAuth(request).user, keyOf(request), request.body as TicketPatch),
   );
 
   app.post(
@@ -508,7 +517,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      tickets.changeRequirements(
+      await tickets.changeRequirements(
         requireAuth(request).user,
         keyOf(request),
         request.body as {
@@ -524,7 +533,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     "/api/v1/tickets/:key/assign-me",
     { schema: { tags, summary: "Add me to the assignees", params: keyParams, body: withVersion({}), response: one } },
     async (request) =>
-      tickets.assignMe(requireAuth(request).user, keyOf(request), (request.body as { version: number }).version),
+      await tickets.assignMe(requireAuth(request).user, keyOf(request), (request.body as { version: number }).version),
   );
 
   app.post(
@@ -545,7 +554,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      tickets.transition(
+      await tickets.transition(
         requireAuth(request).user,
         keyOf(request),
         request.body as { version: number; statusId: string; outcome?: string; wipOverride?: { reason: string } },
@@ -564,7 +573,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      tickets.cancel(requireAuth(request).user, keyOf(request), request.body as { version: number; reason: string }),
+      await tickets.cancel(
+        requireAuth(request).user,
+        keyOf(request),
+        request.body as { version: number; reason: string },
+      ),
   );
 
   app.post(
@@ -579,7 +592,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      tickets.archive(
+      await tickets.archive(
         requireAuth(request).user,
         keyOf(request),
         request.body as { version: number; reason: ArchiveReason },
@@ -598,7 +611,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      tickets.unarchive(requireAuth(request).user, keyOf(request), (request.body as { version: number }).version),
+      await tickets.unarchive(requireAuth(request).user, keyOf(request), (request.body as { version: number }).version),
   );
 
   app.post(
@@ -617,7 +630,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      tickets.changeType(
+      await tickets.changeType(
         requireAuth(request).user,
         keyOf(request),
         request.body as { version: number; typeId: string; statusId?: string },
@@ -658,7 +671,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     },
     async (request) => {
       const auth = requireAuth(request);
-      return tickets.setVisibility(auth.user, auth.realUser, keyOf(request), request.body as VisibilityInput);
+      return await tickets.setVisibility(auth.user, keyOf(request), request.body as VisibilityInput);
     },
   );
 
@@ -681,7 +694,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      hierarchy.addParent(requireAuth(request).user, keyOf(request), (request.body as { parentKey: string }).parentKey),
+      await hierarchy.addParent(
+        requireAuth(request).user,
+        keyOf(request),
+        (request.body as { parentKey: string }).parentKey,
+      ),
   );
 
   app.delete(
@@ -699,7 +716,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      hierarchy.removeParent(
+      await hierarchy.removeParent(
         requireAuth(request).user,
         keyOf(request),
         (request.params as { parentKey: string }).parentKey,
@@ -743,33 +760,39 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       const { keys, ...patch } = request.body;
       if (!patch.priority && !patch.status && !patch.assigneeIds)
         throw new AppError(400, "validation_failed", "Empty command");
-      const describe = (ticket: ReturnType<typeof tickets.get>) => ({
+      const describe = async (ticket: Awaited<ReturnType<typeof tickets.get>>) => ({
         priority: ticket.priority,
         assignees: ticket.people.assignees.map((p) => p.name),
         status: (
-          db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(ticket.statusId) as
+          (await db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(ticket.statusId)) as
             | { name: string }
             | undefined
         )?.name,
       });
       const rollback = new Error("preview rollback");
       return {
-        items: keys.map((key) => {
+        items: await mapSeries(keys, async (key) => {
           let result: unknown;
           try {
             // Isolate notifications because the outer HTTP request succeeds even on rollback.
-            notifier(db).scope(() =>
-              db.transaction(() => {
-                const before = tickets.get(viewer, key);
-                const [after] = tickets.bulk(viewer, {
-                  ...patch,
-                  keys: [before.key],
-                  versions: { [before.key]: before.version },
-                });
-                if (!after) throw new Error("Missing preview");
-                result = { key: before.key, version: before.version, before: describe(before), after: describe(after) };
-                throw rollback;
-              })(),
+            await notifier(db).scope(
+              async () =>
+                await db.transaction(async () => {
+                  const before = await tickets.get(viewer, key);
+                  const [after] = await tickets.bulk(viewer, {
+                    ...patch,
+                    keys: [before.key],
+                    versions: { [before.key]: before.version },
+                  });
+                  if (!after) throw new Error("Missing preview");
+                  result = {
+                    key: before.key,
+                    version: before.version,
+                    before: await describe(before),
+                    after: await describe(after),
+                  };
+                  throw rollback;
+                })(),
             );
           } catch (error) {
             if (error === rollback) return result;
@@ -816,7 +839,9 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) => ({
-      items: notifier(db).batch(() => tickets.bulk(requireAuth(request).user, request.body as BulkEditInput)),
+      items: await notifier(db).batch(
+        async () => await tickets.bulk(requireAuth(request).user, request.body as BulkEditInput),
+      ),
     }),
   );
 
@@ -843,7 +868,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         },
       },
     },
-    async (request) => hierarchy.move(requireAuth(request).user, request.body as MoveInput),
+    async (request) => await hierarchy.move(requireAuth(request).user, request.body as MoveInput),
   );
 
   app.post(
@@ -868,7 +893,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request, reply) =>
-      reply.code(201).send(hierarchy.wrap(requireAuth(request).user, request.body as WrapInput)),
+      reply.code(201).send(await hierarchy.wrap(requireAuth(request).user, request.body as WrapInput)),
   );
 
   app.get(
@@ -898,6 +923,6 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       },
     },
     async (request) =>
-      hierarchy.tree(requireAuth(request).user, request.query as { spaceId?: string; rootKey?: string }),
+      await hierarchy.tree(requireAuth(request).user, request.query as { spaceId?: string; rootKey?: string }),
   );
 };

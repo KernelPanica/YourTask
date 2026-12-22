@@ -38,16 +38,65 @@
   overflow-wrap: anywhere;
 }
 
-.ticket-type-disclosure__caret {
-  flex: none;
-  color: var(--color-text-secondary);
-}
-
-.ticket-type-disclosure[open] .ticket-type-disclosure__caret {
-  transform: rotate(180deg);
-}
-
 .ticket-type-disclosure__body {
   padding: var(--space-3);
   border-top: 1px solid var(--color-border);
+}
+/* Shared catalog rows use the Studio surfaces without changing disclosure behavior. */
+.ticket-types-list {
+  gap: 0;
+}
+.ticket-type-disclosure {
+  border: 0;
+  border-bottom: 1px solid var(--yw-line, var(--color-border));
+  border-radius: 0;
+  background: transparent;
+}
+.ticket-type-disclosure > summary {
+  min-height: 72px;
+  padding: 14px 12px;
+  gap: 16px;
+  border-radius: 8px;
+}
+.ticket-type-disclosure__heading strong {
+  font-weight: 500;
+}
+.ticket-type-disclosure__heading {
+  gap: 4px;
+}
+.ticket-type-disclosure__heading .data-table__sub {
+  font-size: 13px;
+  color: var(--yw-muted, var(--color-text-secondary));
+}
+.ticket-type-disclosure__body {
+  padding: 24px 12px;
+  border-top: 0;
+}
+.ticket-type-disclosure__edit {
+  font-size: 13px;
+  color: var(--yw-sub, var(--color-text-secondary));
+  padding: 10px 12px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.ticket-type-disclosure__edit:hover {
+  background: var(--yw-lift, var(--color-surface-hover));
+}
+.ticket-type-disclosure > summary > .type-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .ticket-type-disclosure > summary {
+    padding-inline: 4px;
+    gap: 12px;
+  }
+  .ticket-type-disclosure__edit {
+    padding-inline: 6px;
+  }
+  .ticket-type-disclosure__body {
+    padding: 20px 0;
+  }
 }

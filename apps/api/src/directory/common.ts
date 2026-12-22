@@ -26,13 +26,13 @@ export function isUniqueViolation(error: unknown) {
 }
 
 /** Проверяет, что все люди существуют и видны; иначе — validation_failed по полю. */
-export function requireVisiblePeople(db: Database, viewer: UserRow, ids: readonly string[], field: string) {
+export async function requireVisiblePeople(db: Database, viewer: UserRow, ids: readonly string[], field: string) {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return unique;
   const placeholders = unique.map(() => "?").join(",");
-  const found = db
+  const found = (await db
     .prepare(`SELECT id FROM users WHERE id IN (${placeholders}) AND ${visibleSql(viewer)}`)
-    .all(...unique) as { id: string }[];
+    .all(...unique)) as { id: string }[];
   if (found.length !== unique.length) {
     const known = new Set(found.map((row) => row.id));
     const missing = unique.filter((id) => !known.has(id));
@@ -43,8 +43,8 @@ export function requireVisiblePeople(db: Database, viewer: UserRow, ids: readonl
   return unique;
 }
 
-export function personRefs(db: Database, sql: string, ...params: unknown[]): PersonRef[] {
-  return (db.prepare(sql).all(...params) as PersonRefRow[]).map(toPersonRef);
+export async function personRefs(db: Database, sql: string, ...params: unknown[]): Promise<PersonRef[]> {
+  return ((await db.prepare(sql).all(...params)) as PersonRefRow[]).map(toPersonRef);
 }
 
 const TRANSLIT: Record<string, string> = {

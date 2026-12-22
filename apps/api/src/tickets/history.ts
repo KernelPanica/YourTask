@@ -44,63 +44,67 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const names = (people: readonly PersonRef[]) => people.map((person) => person.name).join(", ");
 
 export function historyService(db: Database) {
-  function lookup(table: string, ids: readonly string[], column = "label") {
+  async function lookup(table: string, ids: readonly string[], column = "label") {
     if (ids.length === 0) return new Map<string, string>();
-    const rows = db
+    const rows = (await db
       .prepare(`SELECT id, ${column} AS text FROM ${table} WHERE id IN (${placeholders(ids)})`)
-      .all(...ids) as { id: string; text: string }[];
+      .all(...ids)) as { id: string; text: string }[];
     return new Map(rows.map((row) => [row.id, row.text]));
   }
 
   /** Значение поля типа читаемо: метка варианта, имя человека, значение шкалы, название группы. */
-  function fieldText(field: FieldRow | undefined, raw: FieldValue | undefined): string {
+  async function fieldText(field: FieldRow | undefined, raw: FieldValue | undefined): Promise<string> {
     if (raw === null || raw === undefined || (Array.isArray(raw) && raw.length === 0)) return "";
     if (!field) return Array.isArray(raw) ? raw.join(", ") : String(raw);
     const ids = (Array.isArray(raw) ? raw : [raw]).map(String);
     const join = (map: Map<string, string>) => ids.map((id) => map.get(id) ?? id).join(", ");
     switch (field.kind) {
       case "list":
-        return join(lookup("ticket_field_options", ids));
+        return join(await lookup("ticket_field_options", ids));
       case "person":
-        return join(lookup("users", ids, "name"));
+        return join(await lookup("users", ids, "name"));
       case "estimate": {
-        const scale = db.prepare("SELECT kind, unit FROM estimate_scales WHERE id = ?").get(field.scale_id) as
+        const scale = (await db.prepare("SELECT kind, unit FROM estimate_scales WHERE id = ?").get(field.scale_id)) as
           | { kind: string; unit: string | null }
           | undefined;
         if (scale?.kind === "numeric") return `${String(raw)}${scale.unit ? ` ${scale.unit}` : ""}`;
-        return join(lookup("estimate_scale_values", ids));
+        return join(await lookup("estimate_scale_values", ids));
       }
       case "dimension": {
-        const dimension = db.prepare("SELECT kind, source FROM dimensions WHERE id = ?").get(field.dimension_id) as
-          | { kind: string; source: string | null }
-          | undefined;
-        if (dimension?.kind === "list") return join(lookup("dimension_options", ids));
-        return join(lookup(dimension?.source === "guilds" ? "guilds" : "feature_teams", ids, "name"));
+        const dimension = (await db
+          .prepare("SELECT kind, source FROM dimensions WHERE id = ?")
+          .get(field.dimension_id)) as { kind: string; source: string | null } | undefined;
+        if (dimension?.kind === "list") return join(await lookup("dimension_options", ids));
+        return join(await lookup(dimension?.source === "guilds" ? "guilds" : "feature_teams", ids, "name"));
       }
       default:
         return String(raw);
     }
   }
 
-  function status(id: string | null) {
+  async function status(id: string | null) {
     if (!id) return null;
-    const row = db.prepare("SELECT id, name, category FROM scheme_statuses WHERE id = ?").get(id) as
+    const row = (await db.prepare("SELECT id, name, category FROM scheme_statuses WHERE id = ?").get(id)) as
       | { id: string; name: string; category: string }
       | undefined;
     return row ? value(row, row.name) : value({ id }, id);
   }
 
-  function typeName(id: string) {
+  async function typeName(id: string) {
     return (
-      (db.prepare("SELECT name FROM ticket_types WHERE id = ?").get(id) as { name: string } | undefined)?.name ?? id
+      ((await db.prepare("SELECT name FROM ticket_types WHERE id = ?").get(id)) as { name: string } | undefined)
+        ?.name ?? id
     );
   }
 
-  function outcomeLabel(typeId: string, key: string | null) {
+  async function outcomeLabel(typeId: string, key: string | null) {
     if (!key) return null;
     const outcomes = json<{ key: string; label: string }[]>(
-      (db.prepare("SELECT outcomes FROM ticket_types WHERE id = ?").get(typeId) as { outcomes: string } | undefined)
-        ?.outcomes ?? "[]",
+      (
+        (await db.prepare("SELECT outcomes FROM ticket_types WHERE id = ?").get(typeId)) as
+          | { outcomes: string }
+          | undefined
+      )?.outcomes ?? "[]",
       [],
     );
     return value(key, outcomes.find((item) => item.key === key)?.label ?? key);
@@ -110,11 +114,11 @@ export function historyService(db: Database) {
     /** Статус в журнале: id, имя и категория снимком. */
     statusValue: status,
     /** Что изменилось между двумя состояниями тикета; before = null — тикет только что создан. */
-    diff(before: Ticket | null, after: Ticket): Change[] {
+    async diff(before: Ticket | null, after: Ticket): Promise<Change[]> {
       if (!before) {
         return [
           { field: "created", from: null, to: value(after.title, after.title) },
-          { field: "status", from: null, to: status(after.statusId) },
+          { field: "status", from: null, to: await status(after.statusId) },
         ];
       }
       const changes: Change[] = [];
@@ -140,17 +144,17 @@ export function historyService(db: Database) {
       if (before.typeId !== after.typeId) {
         changes.push({
           field: "type",
-          from: value(before.typeId, typeName(before.typeId)),
-          to: value(after.typeId, typeName(after.typeId)),
+          from: value(before.typeId, await typeName(before.typeId)),
+          to: value(after.typeId, await typeName(after.typeId)),
         });
       }
       if (before.statusId !== after.statusId)
-        changes.push({ field: "status", from: status(before.statusId), to: status(after.statusId) });
+        changes.push({ field: "status", from: await status(before.statusId), to: await status(after.statusId) });
       if (before.outcome !== after.outcome) {
         changes.push({
           field: "outcome",
-          from: outcomeLabel(before.typeId, before.outcome),
-          to: outcomeLabel(after.typeId, after.outcome),
+          from: await outcomeLabel(before.typeId, before.outcome),
+          to: await outcomeLabel(after.typeId, after.outcome),
         });
       }
       plain("priority");
@@ -214,11 +218,11 @@ export function historyService(db: Database) {
       if (keys.length) {
         const fields = new Map(
           (
-            db
+            (await db
               .prepare(
                 `SELECT key, name, kind, scale_id, dimension_id FROM ticket_fields WHERE key IN (${placeholders(keys)})`,
               )
-              .all(...keys) as FieldRow[]
+              .all(...keys)) as FieldRow[]
           ).map((field) => [field.key, field]),
         );
         for (const key of keys) {
@@ -229,42 +233,54 @@ export function historyService(db: Database) {
           changes.push({
             field: `values.${key}`,
             fieldLabel: field?.name ?? key,
-            from: from === undefined || from === null ? null : value(from, fieldText(field, from)),
-            to: to === undefined || to === null ? null : value(to, fieldText(field, to)),
+            from: from === undefined || from === null ? null : value(from, await fieldText(field, from)),
+            to: to === undefined || to === null ? null : value(to, await fieldText(field, to)),
           });
         }
       }
       return changes;
     },
 
-    record(ticketId: string, actor: HistoryActor, changes: readonly Change[], at = Date.now()) {
-      const insert = db.prepare(
-        `INSERT INTO ticket_history (ticket_id, at, actor_id, actor_name, source, source_detail, field, field_label, from_value, to_value)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    async record(ticketId: string, actor: HistoryActor, changes: readonly Change[], at = Date.now()) {
+      await service.recordMany(
+        actor,
+        changes.map((change) => ({ ticketId, change })),
+        at,
       );
-      for (const change of changes) {
-        insert.run(
-          ticketId,
-          at,
-          actor.id,
-          actor.name,
-          actor.source,
-          actor.detail ?? null,
-          change.field,
-          change.fieldLabel ?? null,
-          change.from === null ? null : JSON.stringify(change.from),
-          change.to === null ? null : JSON.stringify(change.to),
-        );
+    },
+
+    async recordMany(actor: HistoryActor, entries: readonly { ticketId: string; change: Change }[], at = Date.now()) {
+      for (let index = 0; index < entries.length; index += 80) {
+        const chunk = entries.slice(index, index + 80);
+        await db
+          .prepare(
+            `INSERT INTO ticket_history (ticket_id, at, actor_id, actor_name, source, source_detail, field, field_label, from_value, to_value)
+           VALUES ${chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(",")}`,
+          )
+          .run(
+            ...chunk.flatMap(({ ticketId, change }) => [
+              ticketId,
+              at,
+              actor.id,
+              actor.name,
+              actor.source,
+              actor.detail ?? null,
+              change.field,
+              change.fieldLabel ?? null,
+              change.from === null ? null : JSON.stringify(change.from),
+              change.to === null ? null : JSON.stringify(change.to),
+            ]),
+          );
       }
     },
 
-    list(ticketId: string): HistoryEntry[] {
-      const rows = db
+    async list(ticketId: string): Promise<HistoryEntry[]> {
+      const rows = (await db
         .prepare(
           `SELECT h.*, u.id AS user_id, u.name AS user_name, u.email AS user_email, u.deactivated_at IS NOT NULL AS user_deactivated
            FROM ticket_history h LEFT JOIN users u ON u.id = h.actor_id WHERE h.ticket_id = ? ORDER BY h.id DESC`,
         )
-        .all(ticketId) as {
+        .all(ticketId)) as {
         id: number;
         at: number;
         actor_name: string | null;
@@ -301,36 +317,43 @@ export function historyService(db: Database) {
     },
 
     /** Последовательность статусов с датами — основа метрик YourDash и старения карточки (R-2.25). */
-    statusPeriods(ticketId: string): StatusPeriod[] {
+    async statusPeriods(ticketId: string): Promise<StatusPeriod[]> {
       const rows = (
-        db
+        (await db
           .prepare(
             "SELECT at, field, actor_name, to_value FROM ticket_history WHERE ticket_id = ? AND field IN ('status', 'outcome') ORDER BY id",
           )
-          .all(ticketId) as { at: number; field: string; actor_name: string | null; to_value: string | null }[]
+          .all(ticketId)) as { at: number; field: string; actor_name: string | null; to_value: string | null }[]
       ).map((row) => ({ ...row, to: row.to_value ? json<HistoryValue | null>(row.to_value, null) : null }));
-      const periods: StatusPeriod[] = [];
-      for (const row of rows) {
-        if (row.field === "outcome") {
-          const last = periods.at(-1);
-          if (last && last.leftAt === null) last.outcome = (row.to?.raw as string | undefined) ?? null;
-          continue;
-        }
-        const raw = (row.to?.raw ?? {}) as { id?: string; name?: string; category?: string };
-        const last = periods.at(-1);
-        if (last) last.leftAt = new Date(row.at).toISOString();
-        periods.push({
-          statusId: raw.id ?? "",
-          name: raw.name ?? row.to?.text ?? "",
-          category: raw.category ?? "",
-          outcome: null,
-          enteredAt: new Date(row.at).toISOString(),
-          leftAt: null,
-          actorName: row.actor_name,
-        });
-      }
-      return periods;
+      return buildStatusPeriods(rows);
     },
   };
   return service;
+}
+
+/** Rows must be ordered by journal id. Used by single-ticket and batched reads. */
+export function buildStatusPeriods(
+  rows: readonly { at: number; field: string; actor_name: string | null; to: HistoryValue | null }[],
+): StatusPeriod[] {
+  const periods: StatusPeriod[] = [];
+  for (const row of rows) {
+    if (row.field === "outcome") {
+      const last = periods.at(-1);
+      if (last && last.leftAt === null) last.outcome = (row.to?.raw as string | undefined) ?? null;
+      continue;
+    }
+    const raw = (row.to?.raw ?? {}) as { id?: string; name?: string; category?: string };
+    const last = periods.at(-1);
+    if (last) last.leftAt = new Date(row.at).toISOString();
+    periods.push({
+      statusId: raw.id ?? "",
+      name: raw.name ?? row.to?.text ?? "",
+      category: raw.category ?? "",
+      outcome: null,
+      enteredAt: new Date(row.at).toISOString(),
+      leftAt: null,
+      actorName: row.actor_name,
+    });
+  }
+  return periods;
 }

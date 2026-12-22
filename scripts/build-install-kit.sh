@@ -19,27 +19,44 @@ case "$auth_mode" in
     ;;
   *) echo 'YOURTASK_AUTH_MODE must be external or integrated' >&2; exit 2 ;;
 esac
+test "$#" -eq 2 || test "${3:-}" = --no-build || { echo "Unknown option" >&2; exit 2; }
+test ! -e "$output" || { echo "Output already exists" >&2; exit 1; }
+if [ "${3:-}" != '--no-build' ]; then
+  version=${image##*:}
+  if ! printf '%s\n' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then version=; fi
+  # Like the release workflow, pass a named local image to FROM. A raw build
+  # digest can be interpreted as a repository name by BuildKit.
+  scratch=$(mktemp -d)
+  base=local/yourtask-kit:base-${scratch##*/}
+  cleanup() { docker image rm "$base" >/dev/null 2>&1 || :; rmdir "$scratch"; }
+  trap cleanup EXIT
+  trap 'exit 1' HUP INT TERM
+  docker build -t "$base" --build-arg "PRODUCT_VERSION=$version" --build-arg "YWS_PALETTE=${YOURTASK_PALETTE:-${YWS_PALETTE:-olive}}" --build-arg "YWS_COLOR_MODE=${YOURTASK_COLOR_MODE:-${YWS_COLOR_MODE:-adaptive}}" --build-arg "YWS_DATABASE_TYPE=${YOURTASK_DATABASE_TYPE:-${YWS_DATABASE_TYPE:-integrated}}" --build-arg "YWS_SESSION_TYPE=${YOURTASK_SESSION_TYPE:-${YWS_SESSION_TYPE:-integrated}}" --build-arg "YWS_CACHE_TYPE=${YOURTASK_CACHE_TYPE:-${YWS_CACHE_TYPE:-integrated}}" "$root"
+  docker build -f "$root/deploy/release-variants/standalone.Dockerfile" --build-arg "BASE_IMAGE=$base" -t "$image" "$root"
+fi
+# Validate the updater contract before creating any kit files.
+for label in io.ecosystem.build-profile net.yws.installation-variant net.yws.database-type net.yws.session-type; do
+  value=$(docker image inspect "$image" --format "{{index .Config.Labels \"$label\"}}")
+  case "$label:$value" in
+    io.ecosystem.build-profile:|io.ecosystem.build-profile:'<no value>') echo "Missing build profile label" >&2; exit 1 ;;
+    io.ecosystem.build-profile:*) ;;
+    net.yws.installation-variant:standalone) ;;
+    net.yws.database-type:integrated|net.yws.database-type:sqlite|net.yws.database-type:postgres) database=$value ;;
+    net.yws.session-type:integrated|net.yws.session-type:redis) session=$value ;;
+    *) echo "Incompatible image label: $label" >&2; exit 1 ;;
+  esac
+done
 # Never overwrite an existing kit or installation.
 mkdir "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
-if [ "${3:-}" != '--no-build' ]; then
-  test "$#" -eq 2 || { echo 'Unknown option' >&2; exit 2; }
-  version=${image##*:}
-  if ! printf '%s\n' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then version=; fi
-  docker build --build-arg "PRODUCT_VERSION=$version" --build-arg "YWS_PALETTE=${YOURTASK_PALETTE:-${YWS_PALETTE:-olive}}" --build-arg "YWS_COLOR_MODE=${YOURTASK_COLOR_MODE:-${YWS_COLOR_MODE:-adaptive}}" --build-arg "YWS_DATABASE_TYPE=${YOURTASK_DATABASE_TYPE:-${YWS_DATABASE_TYPE:-integrated}}" --build-arg "YWS_SESSION_TYPE=${YOURTASK_SESSION_TYPE:-${YWS_SESSION_TYPE:-integrated}}" --build-arg "YWS_CACHE_TYPE=${YOURTASK_CACHE_TYPE:-${YWS_CACHE_TYPE:-integrated}}" -t "$image" "$root"
-fi
 docker image inspect "$image" --format '{{.Id}}' > "$output/IMAGE_ID"
 docker save -o "$output/yourtask-image.tar" "$image"
 cp "$root/deploy/standalone/compose.yaml" "$root/deploy/standalone/compose.storage.yaml" "$root/deploy/standalone/install.sh" "$root/deploy/standalone/setup-updater.sh" "$output/"
 sed "s|yourtask:2026.12.02|$image|g" "$root/deploy/standalone/README.md" > "$output/README.md"
 sed "s|yourtask:VERSION|$image|" "$root/deploy/standalone/.env.example" > "$output/.env.example"
 # Match image contents even when exporting an already built release.
-for field in database session; do
-  selected=$(docker image inspect "$image" --format "{{index .Config.Labels \"net.yws.$field-type\"}}")
-  case "$field:$selected" in database:postgres|database:sqlite|database:integrated|session:integrated|session:redis) ;; *:) selected=integrated ;; *) echo "Invalid $field type label" >&2; exit 1 ;; esac
-  variable=$(printf '%s' "$field" | tr '[:lower:]' '[:upper:]')
-  sed -i "s/^YOURTASK_${variable}_TYPE=.*/YOURTASK_${variable}_TYPE=$selected/" "$output/.env.example"
-done
+sed -i -e "s/^YOURTASK_DATABASE_TYPE=.*/YOURTASK_DATABASE_TYPE=$database/" \
+       -e "s/^YOURTASK_SESSION_TYPE=.*/YOURTASK_SESSION_TYPE=$session/" "$output/.env.example"
 cp "$root/deploy/standalone/yourtask.nginx.conf" "$output/yourtask.nginx.conf"
 (cd "$output" && sha256sum yourtask-image.tar IMAGE_ID compose.yaml compose.storage.yaml install.sh setup-updater.sh README.md .env.example yourtask.nginx.conf > SHA256SUMS)
 if [ "$auth_mode" = integrated ]; then

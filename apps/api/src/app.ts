@@ -1,8 +1,8 @@
 import { onboardingRoutes } from "./onboarding.js";
 import { apiKeyRoutes } from "./api-keys/routes.js";
-import { apiKeyPagePaths } from "./sdk-api-key-management.js";
+import { apiKeyPagePaths } from "@yourworkspace/service/api-key-management";
 import { sourceLinkRoutes } from "./tickets/source-links.js";
-import { installMaintenanceGate, maintenanceJob, maintenanceRoutes, maintenanceService } from "./maintenance.js";
+import { installMaintenanceGate, scheduleMaintenance, maintenanceRoutes, maintenanceService } from "./maintenance.js";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -17,10 +17,11 @@ import { problemResponses, registerErrorHandling, sendProblem } from "./errors.j
 import { DevYourSpace, devYourSpaceRoutes } from "./auth/dev-yourspace.js";
 import { OidcYourSpace } from "./auth/oidc-provider.js";
 import { IdentityProviderError, type IdentityProvider } from "./auth/provider.js";
-import { IdentityChecks, IdentityStatusUnavailable } from "./auth/sdk-identity-freshness.js";
-import { SqlSessionOutages } from "./auth/sdk-session-outage.js";
+import { IdentityChecks, IdentityStatusUnavailable } from "@yourworkspace/service/identity-freshness";
+import { SqlSessionOutages } from "@yourworkspace/service/session-outage";
 import { authRoutes } from "./auth/routes.js";
 import { accessRoutes } from "./access/routes.js";
+import { accessService } from "./access/service.js";
 import {
   DEV_YOURWIKI_PATH,
   DevYourWiki,
@@ -56,6 +57,7 @@ import { notifier, TestChannel, type NotifyEvent } from "./notifications/service
 import { sprintRoutes } from "./sprints.js";
 import { automationRoutes } from "./automations/routes.js";
 import { boardRoutes } from "./boards/routes.js";
+import { wipRoutes } from "./wip/routes.js";
 import { boardTemplateRoutes } from "./boards/templates.js";
 import { processHintRoutes } from "./process-hints.js";
 import { milestoneRoutes } from "./milestones.js";
@@ -88,13 +90,14 @@ import { historyRoutes } from "./tickets/comments.js";
 import { backupService } from "./backup/service.js";
 import { backupRoutes } from "./backup/routes.js";
 import { seedTestData } from "./testing/seed.js";
+import { importLegacySpacePolicies } from "./access/upgrade.js";
 
 export const VERSION = "0.1.0";
 
 export interface CreateAppOptions {
   config?: AppConfig;
   /** Explicit test-only migration probe. Never selected by deployment environment. */
-  databaseProbe?: { database: Database; migrate: (db: Database) => void };
+  databaseProbe?: { database: Database; migrate: (db: Database) => Promise<void> | void };
   /** Каталог собранного веб-интерфейса; по умолчанию apps/web/dist. */
   webRoot?: string;
   /** Подмена провайдера YourSpace (для тестов OIDC). */
@@ -165,27 +168,28 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     throw new Error("Database probe is available only in the test profile");
   const db = options.databaseProbe?.database ?? openDatabase(config.databasePath, config.databaseUrl);
   try {
-    if (options.databaseProbe) options.databaseProbe.migrate(db);
-    else migrate(db);
+    if (options.databaseProbe) await options.databaseProbe.migrate(db);
+    else await migrate(db);
+    if (config.seedTestData && !(await (await maintenanceService(db)).state()).enabled) await seedTestData(db);
+    await importLegacySpacePolicies(db);
   } catch (error) {
-    db.close();
+    await db.close();
     throw error;
   }
   const beforeClose: (() => Promise<void>)[] = [];
   app.addHook("onClose", async () => {
     for (const task of beforeClose) await task();
-    db.close();
+    await db.close();
   });
   const orm = createOrm(db);
-  if (!maintenanceService(db).state().enabled) {
-    if (config.seedTestData) seedTestData(db);
+  if (!(await (await maintenanceService(db)).state()).enabled) {
     // Номера в потоке: первое заполнение после миграции (YT-11, docs/adr/0017).
-    numberingService(db, treeStore(db), historyService(db)).ensure();
+    await numberingService(db, treeStore(db), historyService(db)).ensure();
   }
 
   registerErrorHandling(app);
-  let resolveMaintenanceAuth: (request: FastifyRequest) => Auth | null = () => null;
-  const installMaintenanceRelease = installMaintenanceGate(app, db, (request) => resolveMaintenanceAuth(request));
+  let resolveMaintenanceAuth: (request: FastifyRequest) => Promise<Auth | null> = async () => null;
+  const installMaintenanceRelease = await installMaintenanceGate(app, db, (request) => resolveMaintenanceAuth(request));
   app.addHook("onSend", async (request, reply) => {
     reply.header("x-request-id", request.id);
     reply.header("X-Content-Type-Options", "nosniff");
@@ -263,7 +267,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
           botTicketPreview: {
             type: "http",
             scheme: "bearer",
-            description: "Personal YS-AI Telegram ticket preview credential",
+            description: "Personal Bot Telegram ticket preview credential",
           },
           botTicketExecution: {
             type: "http",
@@ -280,6 +284,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.get("/api/openapi.json", { schema: { hide: true } }, async () => app.swagger());
 
   const sessionRepository = createSessionRepository(orm, config);
+  try {
+    await sessionRepository.ready();
+  } catch (error) {
+    await sessionRepository.close();
+    await db.close();
+    throw error;
+  }
   if (sessionRepository)
     beforeClose.push(async () => {
       await sessionRepository.close();
@@ -295,7 +306,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   let devCatalog: DevCatalog | undefined;
   if (!provider) {
     if (config.yourspace.mode === "dev") {
-      devCatalog = new DevCatalog(db);
+      devCatalog = await DevCatalog.create(db);
       provider = new DevYourSpace(devCatalog);
     } else {
       provider = new OidcYourSpace(config.yourspace, fetch, config.authProvider === "external");
@@ -304,17 +315,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const liveProvider = provider instanceof OidcYourSpace && config.yourspace.mode === "oidc" ? provider : null;
   const ownerIdentity = new IdentityChecks<boolean>(5_000);
   const sessionOutages = liveProvider ? new SqlSessionOutages(db) : undefined;
-  const identitySubject = (userId: string) => {
+  const identitySubject = async (userId: string) => {
     if (config.yourspace.mode !== "oidc") return;
     return (
-      db
+      (await db
         .prepare("SELECT subject FROM identity_bindings WHERE user_id=? AND issuer=?")
-        .get(userId, config.yourspace.issuer) as { subject: string } | undefined
+        .get(userId, config.yourspace.issuer)) as { subject: string } | undefined
     )?.subject;
   };
   const ownerStatus = liveProvider
     ? async (userId: string) => {
-        const subject = identitySubject(userId);
+        const subject = await identitySubject(userId);
         if (!subject) return false;
         return ownerIdentity.check(subject, async () => {
           if (config.authProvider === "yourspace") {
@@ -323,7 +334,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
           }
           const status = await liveProvider.externalStatus(subject);
           if (status) return status.active && status.admin;
-          for (const token of sessions.identityTokens(userId).slice(0, 3)) {
+          for (const token of (await sessions.identityTokens(userId)).slice(0, 3)) {
             try {
               const admin = await liveProvider.userinfoAdmin(token, subject);
               if (admin !== undefined) return admin;
@@ -337,7 +348,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     : undefined;
   app.decorateRequest("auth", null);
   const configuredSessionCookie = sessionCookieName(config.secureCookies);
-  resolveMaintenanceAuth = (request) => sessions.resolve(readCookie(request, configuredSessionCookie), false);
+  resolveMaintenanceAuth = async (request) =>
+    await sessions.resolve(readCookie(request, configuredSessionCookie), false);
   app.addHook("onRequest", async (request, reply) => {
     if (
       !request.url.startsWith("/api/") &&
@@ -356,16 +368,53 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     const isBackgroundRead =
       request.method === "GET" &&
       (path === "/api/v1/events" || path === "/api/v1/notifications" || path === "/api/session/heartbeat");
-    request.auth = sessions.resolve(
+    request.auth = await sessions.resolve(
       readCookie(request, configuredSessionCookie),
-      !isBackgroundRead && !maintenanceService(db).state().enabled,
+      !isBackgroundRead && !(await (await maintenanceService(db)).state()).enabled,
     );
+    if (
+      request.auth &&
+      liveProvider &&
+      config.authProvider === "yourspace" &&
+      !sessions.yourspaceToken(request.auth.session)
+    ) {
+      const auth = request.auth;
+      try {
+        const renewed = await sessions.renew(auth.session, async (token, nonce) => {
+          const subject = await identitySubject(auth.user.id);
+          if (!subject) throw new IdentityProviderError("Session identity missing", true);
+          return liveProvider.refresh(token, nonce, subject, auth.session.mfa);
+        });
+        const outage = await sessionOutages!.deadline(auth.session.id);
+        if (renewed && (outage === undefined || outage > Date.now())) await sessionOutages!.clear(auth.session.id);
+        request.auth = await sessions.resolve(readCookie(request, configuredSessionCookie), false);
+      } catch (error) {
+        if (error instanceof IdentityProviderError && error.rejected) {
+          await sessions.revoke(auth.user.id, auth.session.id);
+          request.auth = null;
+          reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
+        } else {
+          const expiresAt = await sessionOutages!.fail(auth.session.id, auth.session.expiresAt);
+          if (expiresAt > Date.now())
+            return reply.code(503).send({
+              state: "degraded",
+              code: "IDENTITY_UNAVAILABLE",
+              expiresAt,
+              sessionId: auth.session.id,
+              requestId: request.id,
+            });
+          await sessions.revoke(auth.user.id, auth.session.id);
+          request.auth = null;
+          reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
+        }
+      }
+    }
     const session = request.auth?.session;
     if (session) {
-      const outage = sessionOutages?.deadline(session.id);
+      const outage = await sessionOutages?.deadline(session.id);
       if (readCookie(request, "yws_expired_session") === session.id || (outage !== undefined && outage <= Date.now())) {
-        sessions.revoke(request.auth!.realUser.id, session.id);
-        sessionOutages?.clear(session.id);
+        await sessions.revoke(request.auth!.user.id, session.id);
+        await sessionOutages?.clear(session.id);
         request.auth = null;
         reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
       }
@@ -380,10 +429,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       try {
         accepted = await liveProvider.checkAvailability(
           sessions.yourspaceToken(auth.session),
-          identitySubject(auth.realUser.id),
+          await identitySubject(auth.user.id),
         );
       } catch {
-        const expiresAt = sessionOutages.fail(auth.session.id, auth.session.expiresAt);
+        const expiresAt = await sessionOutages.fail(auth.session.id, auth.session.expiresAt);
         if (expiresAt > Date.now())
           return reply.code(503).send({
             state: "degraded",
@@ -393,14 +442,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
             requestId: request.id,
           });
       }
-      const deadline = sessionOutages.deadline(auth.session.id);
-      if (deadline !== undefined) sessionOutages.clear(auth.session.id);
+      const deadline = await sessionOutages.deadline(auth.session.id);
+      if (deadline !== undefined) await sessionOutages.clear(auth.session.id);
       if (!accepted || (deadline !== undefined && deadline <= Date.now())) {
-        sessions.revoke(auth.realUser.id, auth.session.id);
+        await sessions.revoke(auth.user.id, auth.session.id);
         reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
         return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
       }
-      if (!sessions.resolve(readCookie(request, configuredSessionCookie), false))
+      if (!(await sessions.resolve(readCookie(request, configuredSessionCookie), false)))
         return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
     }
     return { state: "ok", sessionId: auth.session.id };
@@ -414,11 +463,21 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     request.notifyBuffer = buffer;
     notifications.enter(buffer, done);
   });
-  app.addHook("onResponse", async (request, reply) => {
+  // Persist the batch before returning the write. A subsequent GET (or the
+  // maintenance drain) must not race a pending PostgreSQL notification write.
+  app.addHook("onSend", async (request, reply) => {
     const buffer = request.notifyBuffer;
     if (!buffer?.length) return;
     request.notifyBuffer = [];
-    if (reply.statusCode < 400) notifications.flush(buffer);
+    if (reply.statusCode < 400) {
+      try {
+        await notifications.flush(buffer);
+      } catch (error) {
+        // The business operation has already committed. A false failure here
+        // would prompt the caller to repeat the original change.
+        request.log.error({ err: error }, "Could not persist or deliver notifications");
+      }
+    }
   });
   // Любое удачное изменение через API — сигнал «тикеты поменялись» для живых досок (docs/adr/0022).
   app.addHook("onResponse", async (request, reply) => {
@@ -453,22 +512,24 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   if (
     config.authProvider === "yourspace" &&
     config.yourspace.mode === "oidc" &&
-    !maintenanceService(db).state().enabled
+    !(await (await maintenanceService(db)).state()).enabled
   ) {
     const issuer = config.yourspace.issuer;
-    db.transaction(() => {
-      const previous = db.prepare("SELECT value FROM catalog_state WHERE key = 'identity_issuer'").get() as
+    await db.transaction(async () => {
+      const previous = (await db.prepare("SELECT value FROM catalog_state WHERE key = 'identity_issuer'").get()) as
         | { value: string }
         | undefined;
       if (previous && previous.value !== issuer)
         throw new Error("YourSpace issuer changed; explicit identity migration required");
-      db.prepare(`INSERT INTO catalog_state (key, value) VALUES ('identity_issuer', ?) ON CONFLICT DO NOTHING`).run(
-        issuer,
-      );
-      db.prepare(
-        `INSERT INTO identity_bindings (issuer, subject, user_id)
+      await db
+        .prepare(`INSERT INTO catalog_state (key, value) VALUES ('identity_issuer', ?) ON CONFLICT DO NOTHING`)
+        .run(issuer);
+      await db
+        .prepare(
+          `INSERT INTO identity_bindings (issuer, subject, user_id)
         SELECT ?, yourspace_subject, id FROM users WHERE yourspace_subject IS NOT NULL ON CONFLICT DO NOTHING`,
-      ).run(issuer);
+        )
+        .run(issuer);
     })();
   }
   const catalog =
@@ -478,17 +539,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       ? new DisabledCatalog()
       : config.yourspace.mode === "oidc"
         ? new YourSpaceCatalog(config.yourspace)
-        : new DevCatalog(db));
+        : await DevCatalog.create(db));
 
   const catalogSync = new CatalogSync({
     db,
     catalog,
     logger: app.log,
     superadminEmails: config.superadminEmails,
-    revokeSessions: (userId) => sessions.revokeAll(userId),
+    revokeSessions: async (userId) => await sessions.revokeAll(userId),
   });
   app.decorate("catalogSync", catalogSync);
-  app.decorate("db", db);
+  app.decorate<Database>("db", db);
   // Первая синхронизация до приёма запросов; недоступный YourSpace не мешает запуску (ошибка — в лог и в отчёт).
   if (config.authProvider === "yourspace") await catalogSync.sync().catch(() => undefined);
   if (catalog instanceof DevCatalog) catalog.onChange(() => void catalogSync.sync().catch(() => undefined));
@@ -515,7 +576,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       },
     },
     async () => {
-      db.prepare("SELECT 1").get();
+      await db.prepare("SELECT 1").get();
       return { status: "ok", version: VERSION, database: "ok" };
     },
   );
@@ -552,11 +613,37 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(maintenanceRoutes, { db });
   await app.register(onboardingRoutes, { db });
   await app.register(apiKeyRoutes, { db, origin: new URL(config.publicUrl).origin, ownerStatus });
-  const backups = backupService(db, config.backup, config.databasePath, config.attachmentsPath, config.databaseUrl);
+  const backups = await backupService(
+    db,
+    config.backup,
+    config.databasePath,
+    config.attachmentsPath,
+    config.databaseUrl,
+  );
   await app.register(backupRoutes, { service: backups });
   app.addHook("onReady", async () => backups.start());
   beforeClose.push(() => backups.stop());
-  await app.register(accessRoutes, { db, sessions });
+  // The account and its own sessions exist before a first workspace grant.
+  // Keep the two collection endpoints empty and deny access to shared catalogues,
+  // direct links and writes until the user can actually see a workspace.
+  const workspaceAccess = accessService(db);
+  app.addHook("preHandler", async (request) => {
+    const viewer = request.auth?.user;
+    const path = request.routeOptions.url;
+    if (!viewer || viewer.role === "superadmin" || !path?.startsWith("/api/v1/")) return;
+    if (
+      path === "/api/v1/me" ||
+      path.startsWith("/api/v1/me/sessions") ||
+      path.startsWith("/api/v1/auth/") ||
+      path === "/api/v1/products"
+    )
+      return;
+    const read = request.method === "GET" || request.method === "HEAD";
+    // The public maintenance indicator is read before the account-only screen mounts.
+    if (read && (path === "/api/v1/maintenance" || path === "/api/v1/spaces" || path === "/api/v1/boards")) return;
+    await workspaceAccess.checkWorkspace(viewer, read && path !== "/api/v1/events", read && path.includes("/:"));
+  });
+  await app.register(accessRoutes, { db });
   // Root hooks also observe API handlers registered as sibling plugins.
   const webhook = monitorWebhook(process.env.YOURTASK_OPS_WEBHOOK);
   await monitorRoutes(app, {
@@ -567,8 +654,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     },
     enabled: config.profile === "production",
     ...(webhook ? { webhook } : {}),
-    backupStale: () => {
-      const settings = backups.state();
+    backupStale: async () => {
+      const settings = await backups.state();
       return (
         settings.enabled &&
         (!settings.configured ||
@@ -613,7 +700,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   // YourWiki (YT-12, docs/adr/0018): заглушка в разработке, API по контракту WK-02 в бою.
   const wiki: YourWiki | null =
     config.yourwiki.mode === "dev"
-      ? new DevYourWiki(db, `${config.publicUrl}${DEV_YOURWIKI_PATH}`)
+      ? await DevYourWiki.create(db, `${config.publicUrl}${DEV_YOURWIKI_PATH}`)
       : config.yourwiki.mode === "api"
         ? new YourWikiApi(config.yourwiki.url, 3000, {
             apiUrl: config.yourwiki.apiUrl ?? config.yourwiki.url,
@@ -648,22 +735,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       batchMs: batchMinutes * 60_000,
     });
     notifier(db).enableEmailQueue();
-    const timer = setInterval(() => {
-      void maintenanceJob(db, () => worker.run()).catch(() => app.log.error("Notification email worker failed"));
-    }, 60_000);
-    timer.unref();
+    const scheduled = scheduleMaintenance(
+      db,
+      60000,
+      () => worker.run(),
+      () => app.log.error("Notification email worker failed"),
+    );
     beforeClose.push(async () => {
-      clearInterval(timer);
+      await scheduled.stop();
       await worker.close().catch(() => app.log.error("Notification email worker failed while stopping"));
     });
   }
   await app.register(notificationRoutes, { db, testChannel, retryMs: 60_000, emailAvailable: Boolean(sendmailPath) });
   // Доски и зоны, живые изменения (YT-16, docs/adr/0022).
+  await app.register(wipRoutes, { db });
   await app.register(boardRoutes, {
     db,
     keyPrefix: config.ticketKeyPrefix,
-    streamSessionActive: (request) =>
-      sessions.resolve(readCookie(request, configuredSessionCookie), false)?.session.id === request.auth?.session.id,
+    streamSessionActive: async (request) =>
+      (await sessions.resolve(readCookie(request, configuredSessionCookie), false))?.session.id ===
+      request.auth?.session.id,
   });
   await app.register(boardTemplateRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   await app.register(processHintRoutes, {

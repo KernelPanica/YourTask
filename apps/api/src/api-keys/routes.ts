@@ -1,4 +1,4 @@
-import { apiSessionHeartbeatCss, apiSessionHeartbeatScript } from "../sdk-api-session-heartbeat.js";
+import { apiSessionHeartbeatCss, apiSessionHeartbeatScript } from "@yourworkspace/client/api-session-heartbeat";
 import { apiKeyColorMode, apiKeyPaletteCss } from "../api-key-palette.js";
 import {
   submitApiKeyForm,
@@ -6,12 +6,17 @@ import {
   apiSessionScriptPath,
   apiKeyThemePath,
   apiKeyThemeScript,
-} from "../sdk-api-key-management.js";
+} from "@yourworkspace/service/api-key-management";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { requireSuperadmin } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { apiKeyCssPath, apiKeyPagePaths, apiKeyStyles, renderApiKeyManagement } from "../sdk-api-key-management.js";
+import {
+  apiKeyCssPath,
+  apiKeyPagePaths,
+  apiKeyStyles,
+  renderApiKeyManagement,
+} from "@yourworkspace/service/api-key-management";
 import { externalTicketPath, productApiKeys } from "./service.js";
 
 // The body is not available during onRequest. Reject unauthorized actors before
@@ -19,12 +24,11 @@ import { externalTicketPath, productApiKeys } from "./service.js";
 async function adminBeforeBody(request: FastifyRequest) {
   const auth = request.auth;
   if (!auth) throw new AppError(401, "unauthenticated");
-  if (auth.session.lensKind || auth.realUser.role !== "superadmin" || auth.user.role !== "superadmin")
-    throw new AppError(403, "forbidden");
+  if (auth.user.role !== "superadmin") throw new AppError(403, "forbidden");
   if (!auth.session.mfa) throw new AppError(403, "mfa_required");
 }
 const scopeDescription =
-  "Только чтение: tickets:read — GET /api/v1/external/tickets/:key (ключ, название, тип и статус доступного тикета). Без права изменений и доступа к другим API.";
+  "Только чтение: tickets:read — GET /api/v1/external/tickets/:key (номер и выбранные поля карточки в отмеченных пространствах). Без права изменений и доступа к другим API.";
 
 export const apiKeyRoutes: FastifyPluginAsync<{
   db: Database;
@@ -64,7 +68,8 @@ export const apiKeyRoutes: FastifyPluginAsync<{
         .send(
           renderApiKeyManagement({
             product: "YourTask",
-            keys: keys.list(),
+            keys: await keys.list(),
+            groups: await keys.groups(auth.user.isTest),
             csrfToken: auth.session.csrfToken,
             scopeDescription,
           }),
@@ -84,14 +89,17 @@ export const apiKeyRoutes: FastifyPluginAsync<{
       const auth = requireSuperadmin(request);
       if (
         Object.keys(request.query as object).length ||
-        Object.keys(body).some((name) => !["action", "label", "expiresAt", "id", "csrfToken"].includes(name))
+        Object.keys(body).some(
+          (name) => !name.startsWith("grant.") && !["action", "label", "expiresAt", "id", "csrfToken"].includes(name),
+        )
       )
         throw new AppError(400, "bad_request");
       reply.header("Cache-Control", "no-store").header("Referrer-Policy", "same-origin");
       try {
         const result = await submitApiKeyForm(body, {
-          issue: (label, expiry) => keys.issue(auth.realUser, label, expiry),
-          revoke: (id) => keys.revoke(auth.realUser, id),
+          groups: await keys.groups(auth.user.isTest),
+          issue: async (label, expiry, _ttl, choices) => await keys.issue(auth.user, label, expiry, choices),
+          revoke: async (id) => await keys.revoke(auth.user, id),
         });
         if (result.kind === "revoked")
           return reply.redirect(apiKeyRevokeRedirect.location, apiKeyRevokeRedirect.status);
@@ -100,7 +108,8 @@ export const apiKeyRoutes: FastifyPluginAsync<{
         return reply.type("text/html; charset=utf-8").send(
           renderApiKeyManagement({
             product: "YourTask",
-            keys: keys.list(),
+            keys: await keys.list(),
+            groups: await keys.groups(auth.user.isTest),
             issuedToken,
             csrfToken: auth.session.csrfToken,
             scopeDescription,
@@ -114,14 +123,15 @@ export const apiKeyRoutes: FastifyPluginAsync<{
           .send(
             renderApiKeyManagement({
               product: "YourTask",
-              keys: keys.list(),
+              keys: await keys.list(),
+              groups: await keys.groups(auth.user.isTest),
               csrfToken: auth.session.csrfToken,
               scopeDescription,
               error:
                 error.status === 404
                   ? "Ключ не найден или уже отозван. Обновите список."
                   : error.status === 400
-                    ? "Укажите название и корректную будущую дату UTC."
+                    ? "Проверьте название, будущую дату UTC и выбор хотя бы одного доступного пространства."
                     : "Недостаточно прав для управления ключами.",
             }),
           );
@@ -148,7 +158,7 @@ export const apiKeyRoutes: FastifyPluginAsync<{
       const token = /^Bearer ([^ ]+)$/i.exec(request.headers.authorization ?? "")?.[1];
       try {
         if (ownerStatus) {
-          const owner = keys.ownerForToken(token);
+          const owner = await keys.ownerForToken(token);
           if (!owner) throw new AppError(401, "unauthenticated");
           let active: boolean;
           try {
@@ -158,7 +168,7 @@ export const apiKeyRoutes: FastifyPluginAsync<{
           }
           if (!active) throw new AppError(401, "unauthenticated");
         }
-        return keys.ticket(token, (request.params as { key: string }).key);
+        return await keys.ticket(token, (request.params as { key: string }).key);
       } catch (error) {
         if (error instanceof AppError && error.status === 401) reply.header("WWW-Authenticate", "Bearer");
         throw error;

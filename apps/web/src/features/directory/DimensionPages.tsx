@@ -11,7 +11,7 @@ import {
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n } from "../../i18n";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "./shared";
+import { Notice, PageHeader, ReadOnlyNote, useErrorText, useCanAdministerTask } from "./shared";
 
 const lines = (text: string) =>
   text
@@ -64,7 +64,7 @@ function describe(dimension: Dimension, t: ReturnType<typeof useI18n>["t"]) {
 export function DimensionsPage() {
   const { t } = useI18n();
   const dimensions = useDimensions();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   return (
     <section className="page">
       <PageHeader description={t("dimensions.description")} title={t("dimensions.title")} />
@@ -194,7 +194,7 @@ export function DimensionPage() {
 
 function DimensionForm({ dimension }: { dimension: Dimension }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const update = useUpdateDimension();
   const remove = useDeleteDimension();
   const navigate = useNavigate();

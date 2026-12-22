@@ -68,5 +68,8 @@ test("session lifetimes must be positive finite values", () => {
     expect(() => loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_IDLE_MINUTES: value })).toThrow(/IDLE_MINUTES/);
     expect(() => loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_TTL_HOURS: value })).toThrow(/TTL_HOURS/);
   }
-  expect(loadConfig({ NODE_ENV: "test" }).sessionIdleMinutes).toBe(30);
+  expect(loadConfig({ NODE_ENV: "test" })).toMatchObject({ sessionTtlHours: 336, sessionIdleMinutes: 20160 });
+  expect(
+    loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_IDLE_MINUTES: "30", YOURTASK_SESSION_TTL_HOURS: "8" }),
+  ).toMatchObject({ sessionIdleMinutes: 30, sessionTtlHours: 8 });
 });

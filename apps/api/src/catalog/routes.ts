@@ -113,7 +113,7 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
         response: { 200: reportSchema, ...problemResponses },
       },
     },
-    async (request) => sync.report(requireSuperadmin(request).user),
+    async (request) => await sync.report(requireSuperadmin(request).user),
   );
 
   app.post(
@@ -133,7 +133,7 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
         if (error instanceof CatalogError) throw new AppError(503, "catalog_unavailable", error.message);
         throw error;
       }
-      return sync.report(user);
+      return await sync.report(user);
     },
   );
 
@@ -170,7 +170,7 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
         body.action === "link" ? { action: "link", catalogId: body.catalogId as string } : { action: "retire" };
       await sync.resolve(user, userId, resolution);
       request.log.info({ adminId: user.id, userId, action: resolution.action }, "Catalog report row resolved");
-      return sync.report(user);
+      return await sync.report(user);
     },
   );
 
@@ -185,8 +185,8 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
     }
   }
 
-  const orgRows = (table: string, members: string, column: string, headColumn: string, subject?: string) =>
-    db
+  const orgRows = async (table: string, members: string, column: string, headColumn: string, subject?: string) =>
+    (await db
       .prepare(
         `SELECT u.yourspace_subject AS "catalogId", g.id AS "groupId", g.name AS "groupName",
                 h.yourspace_subject AS "headCatalogId", h.name AS "headName", CASE WHEN g.${headColumn} = u.id THEN 1 ELSE 0 END AS "isHead"
@@ -200,16 +200,16 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
          FROM ${table} g JOIN users u ON u.id = g.${headColumn} AND u.is_test = 0 AND u.yourspace_subject IS NOT NULL
          WHERE g.is_test = 0 ${subject ? "AND u.yourspace_subject = ?" : ""}`,
       )
-      .all(...(subject ? [subject, subject] : [])) as OrgRow[];
+      .all(...(subject ? [subject, subject] : []))) as OrgRow[];
 
-  function org(subject?: string) {
-    const people = db
+  async function org(subject?: string) {
+    const people = (await db
       .prepare(
         `SELECT yourspace_subject AS "catalogId", wip_limit AS "wipLimit" FROM users
          WHERE is_test = 0 AND yourspace_subject IS NOT NULL ${subject ? "AND yourspace_subject = ?" : ""}
          ORDER BY yourspace_subject`,
       )
-      .all(...(subject ? [subject] : [])) as { catalogId: string; wipLimit: number | null }[];
+      .all(...(subject ? [subject] : []))) as { catalogId: string; wipLimit: number | null }[];
     const group = (rows: OrgRow[]) => {
       const map = new Map<string, Map<string, OrgRow>>();
       for (const row of rows) {
@@ -229,8 +229,8 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
             isHead: Boolean(row.isHead),
           }));
     };
-    const guilds = group(orgRows("guilds", "guild_members", "guild_id", "lead_id", subject));
-    const teams = group(orgRows("feature_teams", "feature_team_members", "team_id", "pm_id", subject));
+    const guilds = group(await orgRows("guilds", "guild_members", "guild_id", "lead_id", subject));
+    const teams = group(await orgRows("feature_teams", "feature_team_members", "team_id", "pm_id", subject));
     return people.map((person) => ({ ...person, guilds: guilds(person.catalogId), teams: teams(person.catalogId) }));
   }
 
@@ -253,8 +253,8 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
     },
     async (request) => {
       requireExportToken(request);
-      const items = org();
-      recordSecurityEvent(db, { id: null, name: "YourSpace catalog export" }, "export.catalog_org", {
+      const items = await org();
+      await recordSecurityEvent(db, { id: null, name: "YourSpace catalog export" }, "export.catalog_org", {
         scope: "all",
         count: items.length,
       });
@@ -279,9 +279,9 @@ export const catalogRoutes: FastifyPluginAsync<CatalogRouteOptions> = async (app
     },
     async (request) => {
       requireExportToken(request);
-      const [person] = org((request.params as { catalogId: string }).catalogId);
+      const [person] = await org((request.params as { catalogId: string }).catalogId);
       if (!person) throw new AppError(404, "not_found", "Person not found");
-      recordSecurityEvent(db, { id: null, name: "YourSpace catalog export" }, "export.catalog_org", {
+      await recordSecurityEvent(db, { id: null, name: "YourSpace catalog export" }, "export.catalog_org", {
         scope: "person",
         catalogId: person.catalogId,
       });

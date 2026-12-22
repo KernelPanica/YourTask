@@ -1,3 +1,4 @@
+import { automaticZoneColor } from "./BoardNavigation";
 import { BoardCardSettings } from "./BoardCardSettings";
 import type { BoardPersonal } from "./board-personal";
 import { FilterTemplates } from "../search/FilterTemplates";
@@ -5,7 +6,7 @@ import { useQueries } from "@tanstack/react-query";
 import type { StatusScheme } from "@yourtask/contracts";
 import { api } from "../../api/client";
 import { Plus, Trash as TrashIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BOARD_CHIPS,
@@ -25,6 +26,8 @@ import { useErrorText } from "../directory/shared";
 import { BoardTemplatePanel } from "./BoardTemplatePanel";
 import { BoardQueryPresets } from "./BoardQueryPresets";
 import "./board-settings-feedback.css";
+import "./board-zone-order.css";
+import { orderedZones, moveZone, shiftZone, zoneDepth } from "./zoneOrder";
 import { WipBoardSettings } from "./WipBoardSettings";
 
 /**
@@ -65,6 +68,9 @@ export function BoardSettings({
     (field) => field.kind === "dimension" && !["team", "stream", "involvedTeams", "coordinator"].includes(field.key),
   );
   const [zones, setZones] = useState<BoardZoneInput[]>(() => board.zones.map((zone) => ({ ...zone })));
+  const [draggedZone, setDraggedZone] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; placement: "before" | "after" | "inside" } | null>(null);
+  const [moveAnnouncement, setMoveAnnouncement] = useState("");
   const [section, setSection] = useState("general");
   const [expandedZone, setExpandedZone] = useState<string | null>(null);
   const [statusSearch, setStatusSearch] = useState("");
@@ -206,6 +212,28 @@ export function BoardSettings({
     editZones();
     setZones(zones.map((zone, at) => (at === index ? { ...zone, ...patch } : zone)));
   };
+
+  const canTarget = (id: string, targetId: string) => {
+    const visited = new Set<string>();
+    let current: string | null | undefined = targetId;
+    while (current) {
+      if (current === id || visited.has(current)) return false;
+      visited.add(current);
+      current = zones.find((zone) => zone.id === current)?.parentId;
+    }
+    return true;
+  };
+  const applyMove = (next: BoardZoneInput[], id: string) => {
+    if (busy || next === zones) return;
+    editZones();
+    setZones(next);
+    const zone = next.find((item) => item.id === id);
+    setMoveAnnouncement(locale === "ru" ? `Перемещено: ${zone?.name}` : `Moved: ${zone?.name}`);
+  };
+  const targetLabel = (placement: "before" | "after" | "inside", name: string) =>
+    locale === "ru"
+      ? `${placement === "before" ? "Перед" : placement === "after" ? "После" : "Внутрь группы"}: ${name}`
+      : `${placement === "before" ? "Before" : placement === "after" ? "After" : "Inside group"}: ${name}`;
 
   return (
     <Card aria-label={t("board.settings")} className="board-settings">
@@ -451,8 +479,8 @@ export function BoardSettings({
                 <fieldset className="board-settings__fields" disabled={busy} aria-busy={busy}>
                   <p className="board-hint">
                     {locale === "ru"
-                      ? "Раскройте колонку, чтобы изменить статусы и лимит карточек."
-                      : "Open a column to edit statuses and card limits."}
+                      ? "Перетащите зону за ручку слева. Для вложения отпустите её в центре группы. Стрелки меняют порядок внутри группы."
+                      : "Drag the grip: top and bottom place before or after; the middle nests inside a group. Use ↑ ↓ to move among siblings. Open a column to edit statuses and limits."}
                   </p>
                   {unmapped.length ? (
                     <Banner
@@ -500,117 +528,233 @@ export function BoardSettings({
                       </p>
                     ) : null}
                   </div>
+                  <p className="board-zone-order__announcement" role="status" aria-live="polite">
+                    {moveAnnouncement}
+                  </p>
                   <div className="board-settings__zone-list">
-                    {zones.map((zone, index) => (
-                      <section className="board-settings__zone" key={zone.id}>
-                        <button
-                          type="button"
-                          className="board-settings__zone-summary"
-                          aria-expanded={expandedZone === zone.id}
-                          onClick={() => {
-                            setExpandedZone(expandedZone === zone.id ? null : zone.id);
-                            setStatusSearch("");
-                          }}
+                    {orderedZones(zones).map((zone) => {
+                      const index = zones.findIndex((item) => item.id === zone.id);
+                      const zoneColor =
+                        zone.color ?? automaticZoneColor(zone.statuses, Object.values(data.schemes ?? {}).flat());
+                      const target = dropTarget?.id === zone.id ? dropTarget : null;
+                      return (
+                        <section
+                          className={`board-settings__zone board-zone-order${draggedZone === zone.id ? " board-zone-order--dragging" : ""}`}
+                          key={zone.id}
+                          style={{ "--zone-depth": zoneDepth(zones, zone.id) } as CSSProperties}
+                          data-drop-placement={target?.placement}
                         >
-                          <strong>{zone.name}</strong>
-                          <span>
-                            {zone.statuses.join(", ") ||
-                              (zones.some((child) => child.parentId === zone.id)
-                                ? locale === "ru"
-                                  ? "Группа колонок"
-                                  : "Column group"
-                                : locale === "ru"
-                                  ? "Без статусов"
-                                  : "No statuses")}
-                          </span>
-                          {zone.wipLimit ? (
-                            <span>
-                              {locale === "ru" ? "Лимит" : "Limit"}: {zone.wipLimit}
-                            </span>
+                          {target ? (
+                            <div className="board-zone-order__target">{targetLabel(target.placement, zone.name)}</div>
                           ) : null}
-                        </button>
-                        {expandedZone === zone.id ? (
-                          <div className="board-settings__zone-fields">
-                            <Input
-                              label={t("board.zoneName")}
-                              value={zone.name}
-                              onChange={(event) => patchZone(index, { name: event.target.value })}
-                            />
-                            <Select
-                              label={t("board.zoneParent")}
-                              value={zone.parentId ?? ""}
-                              onChange={(event) => patchZone(index, { parentId: event.target.value || null })}
-                            >
-                              <option value="">{t("board.zoneRoot")}</option>
-                              {zones
-                                .filter((item) => item.id !== zone.id)
-                                .map((item) => (
-                                  <option key={item.id} value={item.id}>
-                                    {item.name}
-                                  </option>
-                                ))}
-                            </Select>
-                            <fieldset className="board-settings__statuses">
-                              <legend>{t("board.zoneStatuses")}</legend>
-                              <Input
-                                label={locale === "ru" ? "Поиск статуса" : "Search statuses"}
-                                value={statusSearch}
-                                onChange={(event) => setStatusSearch(event.target.value)}
-                              />
-                              {[...new Set([...statusNames, ...zone.statuses])]
-                                .filter((status) =>
-                                  status.toLocaleLowerCase().includes(statusSearch.toLocaleLowerCase()),
-                                )
-                                .map((status) => (
-                                  <label key={status}>
-                                    <input
-                                      type="checkbox"
-                                      checked={zone.statuses.includes(status)}
-                                      onChange={(event) =>
-                                        patchZone(index, {
-                                          statuses: event.target.checked
-                                            ? [...zone.statuses, status]
-                                            : zone.statuses.filter((item) => item !== status),
-                                        })
-                                      }
-                                    />
-                                    {status}
-                                    {!statusNames.includes(status)
-                                      ? locale === "ru"
-                                        ? " (вне схемы)"
-                                        : " (outside scheme)"
-                                      : ""}
-                                  </label>
-                                ))}
-                            </fieldset>
-                            <Input
-                              label={t("board.zoneWip")}
-                              min={1}
-                              type="number"
-                              value={zone.wipLimit ?? ""}
-                              onChange={(event) => patchZone(index, { wipLimit: Number(event.target.value) || null })}
-                            />
-                            <Button
-                              variant="ghost"
-                              className="board-zone-remove"
-                              aria-label={t("board.zoneRemove", { zone: zone.name })}
-                              onClick={() => {
-                                editZones();
-                                setZones(
-                                  zones
-                                    .filter((_, at) => at !== index)
-                                    .map((item) =>
-                                      item.parentId === zone.id ? { ...item, parentId: zone.parentId } : item,
-                                    ),
-                                );
+                          <div
+                            className="board-zone-order__header"
+                            onDragOver={(event) => {
+                              if (busy || !draggedZone || !canTarget(draggedZone, zone.id)) return;
+                              event.preventDefault();
+                              event.dataTransfer.dropEffect = "move";
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              const ratio = (event.clientY - rect.top) / rect.height;
+                              const placement = ratio < 0.25 ? "before" : ratio > 0.75 ? "after" : "inside";
+                              setDropTarget({ id: zone.id, placement });
+                            }}
+                            onDragLeave={(event) => {
+                              if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                                setDropTarget(null);
+                            }}
+                            onDrop={(event) => {
+                              event.preventDefault();
+                              if (draggedZone && target && canTarget(draggedZone, zone.id)) {
+                                applyMove(moveZone(zones, draggedZone, zone.id, target.placement), draggedZone);
+                              }
+                              setDraggedZone(null);
+                              setDropTarget(null);
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className="board-zone-order__grip"
+                              draggable={!busy}
+                              disabled={busy}
+                              tabIndex={-1}
+                              aria-label={locale === "ru" ? `Перетащить: ${zone.name}` : `Drag: ${zone.name}`}
+                              title={
+                                locale === "ru"
+                                  ? "Перетащить зону с дочерними колонками"
+                                  : "Drag zone with its children"
+                              }
+                              onDragStart={(event) => {
+                                event.dataTransfer.setData("text/plain", zone.id);
+                                event.dataTransfer.effectAllowed = "move";
+                                setDraggedZone(zone.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedZone(null);
+                                setDropTarget(null);
                               }}
                             >
-                              {t("common.delete")}
-                            </Button>
+                              <svg aria-hidden="true" width="18" height="24" viewBox="0 0 18 24">
+                                <g fill="currentColor">
+                                  {[6, 12, 18].flatMap((y) =>
+                                    [6, 12].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.5" />),
+                                  )}
+                                </g>
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              className="board-settings__zone-summary"
+                              aria-expanded={expandedZone === zone.id}
+                              onClick={() => {
+                                setExpandedZone(expandedZone === zone.id ? null : zone.id);
+                                setStatusSearch("");
+                              }}
+                            >
+                              <strong>
+                                <span
+                                  className="board-zone__accent"
+                                  aria-hidden="true"
+                                  style={{ backgroundColor: zoneColor }}
+                                />
+                                {zone.name}
+                              </strong>
+                              <span>
+                                {zone.statuses.join(", ") ||
+                                  (zones.some((child) => child.parentId === zone.id)
+                                    ? locale === "ru"
+                                      ? "Группа колонок"
+                                      : "Column group"
+                                    : locale === "ru"
+                                      ? "Без статусов"
+                                      : "No statuses")}
+                              </span>
+                              {zone.wipLimit ? (
+                                <span>
+                                  {locale === "ru" ? "Лимит" : "Limit"}: {zone.wipLimit}
+                                </span>
+                              ) : null}
+                            </button>
+                            <div className="board-zone-order__buttons">
+                              {([-1, 1] as const).map((delta) => (
+                                <button
+                                  key={delta}
+                                  type="button"
+                                  disabled={busy || shiftZone(zones, zone.id, delta) === zones}
+                                  aria-label={`${locale === "ru" ? (delta === -1 ? "Выше" : "Ниже") : delta === -1 ? "Move up" : "Move down"}: ${zone.name}`}
+                                  onClick={() => applyMove(shiftZone(zones, zone.id, delta), zone.id)}
+                                >
+                                  {delta === -1 ? "↑" : "↓"}
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                        ) : null}
-                      </section>
-                    ))}
+                          {expandedZone === zone.id ? (
+                            <div className="board-settings__zone-fields">
+                              <Input
+                                label={t("board.zoneName")}
+                                value={zone.name}
+                                onChange={(event) => patchZone(index, { name: event.target.value })}
+                              />
+                              <div className="board-zone-color">
+                                <label>
+                                  <input
+                                    type="color"
+                                    value={zoneColor}
+                                    disabled={busy}
+                                    onChange={(event) => patchZone(index, { color: event.target.value })}
+                                  />
+                                  {locale === "ru" ? "Цвет зоны" : "Zone colour"}
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={busy || !zone.color}
+                                  onClick={() => patchZone(index, { color: null })}
+                                >
+                                  {locale === "ru"
+                                    ? zone.color
+                                      ? "Вернуть автоцвет"
+                                      : "Авто"
+                                    : zone.color
+                                      ? "Reset to automatic"
+                                      : "Auto"}
+                                </button>
+                              </div>
+                              <Select
+                                label={t("board.zoneParent")}
+                                value={zone.parentId ?? ""}
+                                onChange={(event) => patchZone(index, { parentId: event.target.value || null })}
+                              >
+                                <option value="">{t("board.zoneRoot")}</option>
+                                {zones
+                                  .filter((item) => canTarget(zone.id, item.id))
+                                  .map((item) => (
+                                    <option key={item.id} value={item.id}>
+                                      {item.name}
+                                    </option>
+                                  ))}
+                              </Select>
+                              <fieldset className="board-settings__statuses">
+                                <legend>{t("board.zoneStatuses")}</legend>
+                                <Input
+                                  label={locale === "ru" ? "Поиск статуса" : "Search statuses"}
+                                  value={statusSearch}
+                                  onChange={(event) => setStatusSearch(event.target.value)}
+                                />
+                                {[...new Set([...statusNames, ...zone.statuses])]
+                                  .filter((status) =>
+                                    status.toLocaleLowerCase().includes(statusSearch.toLocaleLowerCase()),
+                                  )
+                                  .map((status) => (
+                                    <label key={status}>
+                                      <input
+                                        type="checkbox"
+                                        checked={zone.statuses.includes(status)}
+                                        onChange={(event) =>
+                                          patchZone(index, {
+                                            statuses: event.target.checked
+                                              ? [...zone.statuses, status]
+                                              : zone.statuses.filter((item) => item !== status),
+                                          })
+                                        }
+                                      />
+                                      {status}
+                                      {!statusNames.includes(status)
+                                        ? locale === "ru"
+                                          ? " (вне схемы)"
+                                          : " (outside scheme)"
+                                        : ""}
+                                    </label>
+                                  ))}
+                              </fieldset>
+                              <Input
+                                label={t("board.zoneWip")}
+                                min={1}
+                                type="number"
+                                value={zone.wipLimit ?? ""}
+                                onChange={(event) => patchZone(index, { wipLimit: Number(event.target.value) || null })}
+                              />
+                              <Button
+                                variant="ghost"
+                                className="board-zone-remove"
+                                aria-label={t("board.zoneRemove", { zone: zone.name })}
+                                onClick={() => {
+                                  editZones();
+                                  setZones(
+                                    zones
+                                      .filter((_, at) => at !== index)
+                                      .map((item) =>
+                                        item.parentId === zone.id ? { ...item, parentId: zone.parentId } : item,
+                                      ),
+                                  );
+                                }}
+                              >
+                                {t("common.delete")}
+                              </Button>
+                            </div>
+                          ) : null}
+                        </section>
+                      );
+                    })}
                   </div>
                   <div className="board-settings__actions">
                     <Button

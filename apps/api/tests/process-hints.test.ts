@@ -1,3 +1,4 @@
+import { makeReader } from "./scenario-rights.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,16 +6,24 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { createTestApp, csrf, signIn, client, type Client } from "./helpers.js";
 
+import { createRestartableTestFixture } from "./database-fixture.js";
+
+let fixture: Awaited<ReturnType<typeof createRestartableTestFixture>>;
 const siteUrls = { yourwiki: "https://wiki.example.test/" };
 let app: FastifyInstance;
 let admin: Client;
 let databaseDir: string | undefined;
 beforeEach(async () => {
-  app = await createTestApp({ siteUrls });
+  fixture = await createRestartableTestFixture();
+  app = await fixture.createApp({ siteUrls });
   admin = (await signIn(app, { login: "admin" })).user;
 });
 afterEach(async () => {
-  await app?.close();
+  try {
+    await app?.close();
+  } finally {
+    await fixture?.close();
+  }
   if (databaseDir) rmSync(databaseDir, { recursive: true, force: true });
   databaseDir = undefined;
 });
@@ -34,7 +43,7 @@ test("authenticated readers see persisted edits, upsert and removal across new s
   const anna = (await signIn(app, { login: "anna" })).user;
   expect((await anna.request("GET", path)).json().items).toEqual([expect.objectContaining(body)]);
   expect((await save(admin, "type/type-story", { ...body, textRu: "Обновлено" })).statusCode).toBe(200);
-  expect(app.db.prepare("SELECT count(*) AS n FROM process_hints").get()).toEqual({ n: 1 });
+  expect(await app.db.prepare("SELECT count(*) AS n FROM process_hints").get()).toEqual({ n: 1 });
   const fresh = (await signIn(app, { login: "admin" })).user;
   expect((await fresh.request("GET", path)).json().items[0].textRu).toBe("Обновлено");
   expect((await admin.request("DELETE", `${path}/type/type-story`, undefined, await csrf(admin))).statusCode).toBe(204);
@@ -70,27 +79,28 @@ test("rejects unsafe URLs and empty guidance; accepts optional link and one lang
 
 test("space configure right edits only scoped status", async () => {
   const anna = (await signIn(app, { login: "anna" })).user;
-  const space = app.db.prepare("SELECT id FROM spaces WHERE is_test=1 LIMIT 1").get() as { id: string };
-  app.db.prepare("DELETE FROM access_grants").run();
+  const space = (await app.db.prepare("SELECT id FROM spaces WHERE is_test=1 LIMIT 1").get()) as { id: string };
+  await app.db.prepare("DELETE FROM access_grants").run();
   const now = Date.now();
-  app.db
+  await app.db
     .prepare("INSERT INTO status_schemes(id,type_id,space_id,strict_order,created_at,updated_at) VALUES(?,?,?,?,?,?)")
     .run("hint-scheme", "type-story", space.id, 0, now, now);
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO scheme_statuses(id,scheme_id,name,category,position) VALUES('hint-status','hint-scheme','Ready','queue',0)",
     )
     .run();
   const annaId = (
-    app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-anna'").get() as { id: string }
+    (await app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-anna'").get()) as { id: string }
   ).id;
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO access_grants(id,profile_id,subject_kind,subject_id,space_id,created_at) VALUES('hint-grant','profile-space-admin','person',?, ?, ?)",
     )
     .run(annaId, space.id, now);
   expect((await save(anna, "status/hint-status")).statusCode).toBe(200);
   const ben = (await signIn(app, { login: "ben" })).user;
+  await makeReader(app, ben);
   const hidden = (await ben.request("GET", path)).json();
   expect(hidden.targets.some((target: { targetId: string }) => target.targetId === "hint-status")).toBe(false);
   expect(hidden.items).toEqual([]);
@@ -102,11 +112,11 @@ test("guidance survives application restart and migration is idempotent", async 
   await app.close();
   databaseDir = mkdtempSync(join(tmpdir(), "yourtask-process-"));
   const databasePath = join(databaseDir, "app.sqlite");
-  app = await createTestApp({ databasePath, siteUrls });
+  app = await fixture.createApp({ databasePath, siteUrls });
   admin = (await signIn(app, { login: "admin" })).user;
   expect((await save(admin)).statusCode).toBe(200);
   await app.close();
-  app = await createTestApp({ databasePath, siteUrls });
+  app = await fixture.createApp({ databasePath, siteUrls });
   const reader = (await signIn(app, { login: "anna" })).user;
   expect((await reader.request("GET", path)).json().items).toEqual([expect.objectContaining(body)]);
 });
@@ -127,7 +137,7 @@ test("uses the public Wiki installation mount and hides old links after reconfig
   }
   const link = "https://portal.example.test/wiki/documents/42?mode=read#rules";
   expect((await save(admin, undefined, { ...body, regulationUrl: link })).json().regulationUrl).toBe(link);
-  app.db.prepare("UPDATE process_hints SET regulation_url=?").run("https://old.example.test/a");
+  await app.db.prepare("UPDATE process_hints SET regulation_url=?").run("https://old.example.test/a");
   const hint = (await admin.request("GET", path)).json().items[0];
   expect(hint.regulationUrl).toBeNull();
   expect(hint.textEn).toBe(body.textEn);
@@ -142,7 +152,7 @@ test("installation without a public Wiki address can save guidance without a lin
 });
 
 test("pinning remains independent of the configured regulation site", async () => {
-  const { id } = app.db.prepare("SELECT id FROM spaces WHERE is_test=1 LIMIT 1").get() as { id: string };
+  const { id } = (await app.db.prepare("SELECT id FROM spaces WHERE is_test=1 LIMIT 1").get()) as { id: string };
   const path = "/api/v1/spaces/" + id + "/pinned-links";
   const headers = await csrf(admin);
   for (const url of [

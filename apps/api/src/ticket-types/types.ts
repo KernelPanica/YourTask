@@ -1,3 +1,7 @@
+import { workCategories, type WorkCategory } from "@yourworkspace/client/activity";
+import { forEachSeries, mapSeries } from "../db/series.js";
+import { requireAdministrator } from "../access/administrator.js";
+import { canEditTicketTypes } from "../access/type-editor.js";
 import { rowIdentity } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
@@ -20,7 +24,7 @@ import {
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireAuth, requireSuperadmin, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import {
   createdAsTest,
   idListSchema,
@@ -29,7 +33,7 @@ import {
   nameSchema,
   visibleSql,
 } from "../directory/common.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import { historyService } from "../tickets/history.js";
 import { rollupService } from "../tickets/rollups.js";
 import { treeStore } from "../tickets/tree.js";
@@ -44,6 +48,7 @@ import { scaleService } from "./scales.js";
  * в пространствах, где включён. Шаблон подставляет структуру описания, чеклист и значения полей.
  */
 interface TypeRow {
+  activity_category: WorkCategory | null;
   id: string;
   key: string;
   name: string;
@@ -87,6 +92,8 @@ const outcomeSchema = {
   },
 } as const;
 
+const activitySchema = { type: "string", enum: workCategories } as const;
+
 const typeSchema = {
   type: "object",
   required: [
@@ -108,6 +115,7 @@ const typeSchema = {
     key: { type: "string" },
     name: { type: "string" },
     color: { type: "string" },
+    activityCategory: activitySchema,
     icon: { type: "string", enum: TYPE_ICONS },
     iconColor: { anyOf: [{ type: "null" }, { type: "string", pattern: COLOR_PATTERN }] },
     fieldIds: { type: "array", items: { type: "string" }, description: "Fields in card order" },
@@ -155,6 +163,7 @@ const templateSchema = {
 } as const;
 
 const typeInputProperties = {
+  activityCategory: activitySchema,
   name: nameSchema,
   color: { type: "string", pattern: COLOR_PATTERN },
   icon: { type: "string", enum: TYPE_ICONS },
@@ -188,25 +197,27 @@ function checkOutcomes(outcomes: readonly Outcome[]) {
 }
 
 /** Исходы, на которые ссылаются статусы схем типа. */
-function outcomesInUse(db: Database, typeId: string) {
-  const rows = db
+async function outcomesInUse(db: Database, typeId: string) {
+  const rows = (await db
     .prepare("SELECT s.outcomes FROM scheme_statuses s JOIN status_schemes c ON c.id = s.scheme_id WHERE c.type_id = ?")
-    .all(typeId) as { outcomes: string }[];
+    .all(typeId)) as { outcomes: string }[];
   return [...new Set(rows.flatMap((row) => json<string[]>(row.outcomes, [])))];
 }
 
 /** Новому типу — простая схема по умолчанию: Backlog → In Progress → Done. */
-function createDefaultScheme(db: Database, typeId: string, now: number, outcomes: readonly string[]) {
+async function createDefaultScheme(db: Database, typeId: string, now: number, outcomes: readonly string[]) {
   const schemeId = randomUUID();
-  db.prepare(
-    "INSERT INTO status_schemes (id, type_id, space_id, strict_order, created_at, updated_at) VALUES (?, ?, NULL, 0, ?, ?)",
-  ).run(schemeId, typeId, now, now);
+  await db
+    .prepare(
+      "INSERT INTO status_schemes (id, type_id, space_id, strict_order, created_at, updated_at) VALUES (?, ?, NULL, 0, ?, ?)",
+    )
+    .run(schemeId, typeId, now, now);
   const insert = db.prepare(
     "INSERT INTO scheme_statuses (id, scheme_id, name, category, outcomes, position) VALUES (?, ?, ?, ?, ?, ?)",
   );
-  insert.run(randomUUID(), schemeId, "Backlog", "queue", "[]", 0);
-  insert.run(randomUUID(), schemeId, "In Progress", "in_progress", "[]", 1);
-  insert.run(randomUUID(), schemeId, "Done", "done", JSON.stringify(outcomes), 2);
+  await insert.run(randomUUID(), schemeId, "Backlog", "queue", "[]", 0);
+  await insert.run(randomUUID(), schemeId, "In Progress", "in_progress", "[]", 1);
+  await insert.run(randomUUID(), schemeId, "Done", "done", JSON.stringify(outcomes), 2);
 }
 
 /** Может ли тип быть родителем в пространстве: ограничитель действует, только если пространство его включило. */
@@ -218,28 +229,28 @@ export function typeService(db: Database) {
   const fields = fieldService(db);
   const scales = scaleService(db);
 
-  function hydrate(viewer: UserRow, rows: TypeRow[]): TicketType[] {
+  async function hydrate(viewer: UserRow, rows: TypeRow[]): Promise<TicketType[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const marks = placeholders(ids);
-    const typeFields = db
+    const typeFields = (await db
       .prepare(
         `SELECT tf.type_id AS "typeId", tf.field_id AS "fieldId" FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
          WHERE tf.type_id IN (${marks}) AND ${visibleSql(viewer, "f.is_test")} ORDER BY tf.position`,
       )
-      .all(...ids) as { typeId: string; fieldId: string }[];
-    const parents = db
+      .all(...ids)) as { typeId: string; fieldId: string }[];
+    const parents = (await db
       .prepare(
         `SELECT p.type_id AS "typeId", p.parent_type_id AS "parentId" FROM ticket_type_parents p JOIN ticket_types t ON t.id = p.parent_type_id
          WHERE p.type_id IN (${marks}) AND ${visibleSql(viewer, "t.is_test")} ORDER BY lower(t.name)`,
       )
-      .all(...ids) as { typeId: string; parentId: string }[];
-    const templates = db
+      .all(...ids)) as { typeId: string; parentId: string }[];
+    const templates = (await db
       .prepare(
         `SELECT id, type_id AS "typeId", name FROM ticket_templates WHERE type_id IN (${marks}) AND ${visibleSql(viewer)}
          ORDER BY position, lower(name)`,
       )
-      .all(...ids) as { id: string; typeId: string; name: string }[];
+      .all(...ids)) as { id: string; typeId: string; name: string }[];
     return rows.map((row) => ({
       id: row.id,
       key: row.key,
@@ -247,6 +258,7 @@ export function typeService(db: Database) {
       color: row.color,
       icon: row.icon,
       iconColor: row.icon_color,
+      ...(row.is_system ? {} : { activityCategory: row.activity_category ?? "task" }),
       fieldIds: typeFields.filter((item) => item.typeId === row.id).map((item) => item.fieldId),
       rollups: { ...DEFAULT_ROLLUPS, ...json<Partial<RollupSettings>>(row.rollups, {}) },
       outcomes: json<Outcome[]>(row.outcomes, DEFAULT_OUTCOMES),
@@ -256,36 +268,37 @@ export function typeService(db: Database) {
     }));
   }
 
-  const select = "SELECT id, key, name, color, icon, icon_color, rollups, outcomes, is_system FROM ticket_types";
+  const select =
+    "SELECT id, key, name, color, icon, icon_color, activity_category, rollups, outcomes, is_system FROM ticket_types";
 
-  function requireIds(viewer: UserRow, table: string, ids: readonly string[], field: string) {
+  async function requireIds(viewer: UserRow, table: string, ids: readonly string[], field: string) {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return unique;
-    const found = db
+    const found = (await db
       .prepare(`SELECT id FROM ${table} WHERE id IN (${placeholders(unique)}) AND ${visibleSql(viewer)}`)
-      .all(...unique) as { id: string }[];
+      .all(...unique)) as { id: string }[];
     if (found.length !== unique.length) invalid(field, "contains an unknown id");
     return unique;
   }
 
-  function writeLinks(viewer: UserRow, typeId: string, input: Partial<TicketTypeInput>) {
+  async function writeLinks(viewer: UserRow, typeId: string, input: Partial<TicketTypeInput>) {
     if (input.fieldIds) {
-      const ids = requireIds(viewer, "ticket_fields", input.fieldIds, "fieldIds");
-      db.prepare("DELETE FROM ticket_type_fields WHERE type_id = ?").run(typeId);
+      const ids = await requireIds(viewer, "ticket_fields", input.fieldIds, "fieldIds");
+      await db.prepare("DELETE FROM ticket_type_fields WHERE type_id = ?").run(typeId);
       const insert = db.prepare("INSERT INTO ticket_type_fields (type_id, field_id, position) VALUES (?, ?, ?)");
-      ids.forEach((fieldId, position) => insert.run(typeId, fieldId, position));
+      await forEachSeries(ids, async (fieldId, position) => await insert.run(typeId, fieldId, position));
     }
     if (input.allowedParentTypeIds) {
-      const ids = requireIds(viewer, "ticket_types", input.allowedParentTypeIds, "allowedParentTypeIds");
-      db.prepare("DELETE FROM ticket_type_parents WHERE type_id = ?").run(typeId);
+      const ids = await requireIds(viewer, "ticket_types", input.allowedParentTypeIds, "allowedParentTypeIds");
+      await db.prepare("DELETE FROM ticket_type_parents WHERE type_id = ?").run(typeId);
       const insert = db.prepare("INSERT INTO ticket_type_parents (type_id, parent_type_id) VALUES (?, ?)");
-      for (const parentId of ids) insert.run(typeId, parentId);
+      for (const parentId of ids) await insert.run(typeId, parentId);
     }
   }
 
   // ---- проверка значений полей в шаблоне ----
 
-  function checkValue(viewer: UserRow, field: TicketField, value: FieldValue, path: string): FieldValue {
+  async function checkValue(viewer: UserRow, field: TicketField, value: FieldValue, path: string): Promise<FieldValue> {
     if (value === null || value === "") return null;
     const ids = (raw: FieldValue, multiple: boolean) => {
       const list = Array.isArray(raw) ? raw : [raw];
@@ -310,7 +323,7 @@ export function typeService(db: Database) {
       }
       case "person": {
         const chosen = ids(value, field.multiple);
-        const found = db
+        const found = await db
           .prepare(
             `SELECT id FROM users WHERE id IN (${placeholders(chosen)}) AND deactivated_at IS NULL AND ${visibleSql(viewer)}`,
           )
@@ -319,7 +332,7 @@ export function typeService(db: Database) {
         return field.multiple ? chosen : (chosen[0] ?? null);
       }
       case "estimate": {
-        const scale = scales.get(viewer, field.scaleId as string);
+        const scale = await scales.get(viewer, field.scaleId as string);
         if (scale.kind === "numeric") {
           return typeof value === "number" && value >= 0
             ? value
@@ -330,15 +343,15 @@ export function typeService(db: Database) {
           : invalid(path, `expected a value of the scale ${scale.name}`);
       }
       case "dimension": {
-        const dimension = db
+        const dimension = (await db
           .prepare("SELECT kind, source, multiple FROM dimensions WHERE id = ?")
-          .get(field.dimensionId) as { kind: string; source: string | null; multiple: number } | undefined;
+          .get(field.dimensionId)) as { kind: string; source: string | null; multiple: number } | undefined;
         if (!dimension) return invalid(path, "unknown dimension");
         const chosen = ids(value, dimension.multiple === 1);
         const table =
           dimension.kind === "list" ? "dimension_options" : dimension.source === "guilds" ? "guilds" : "feature_teams";
         const scope = dimension.kind === "list" ? "dimension_id = ?" : visibleSql(viewer);
-        const found = db
+        const found = await db
           .prepare(`SELECT id FROM ${table} WHERE id IN (${placeholders(chosen)}) AND ${scope}`)
           .all(...chosen, ...(dimension.kind === "list" ? [field.dimensionId] : []));
         if (found.length !== new Set(chosen).size) invalid(path, "unknown dimension value");
@@ -347,11 +360,10 @@ export function typeService(db: Database) {
     }
   }
 
-  function checkValues(viewer: UserRow, typeId: string, values: Record<string, FieldValue>) {
-    const type = service.get(viewer, typeId);
+  async function checkValues(viewer: UserRow, typeId: string, values: Record<string, FieldValue>) {
+    const type = await service.get(viewer, typeId);
     const byKey = new Map(
-      fields
-        .list(viewer)
+      (await fields.list(viewer))
         .filter((field) => type.fieldIds.includes(field.id))
         .map((field) => [field.key, field]),
     );
@@ -359,21 +371,21 @@ export function typeService(db: Database) {
     for (const [key, value] of Object.entries(values)) {
       const field = byKey.get(key);
       if (!field) invalid(`values/${key}`, `the type ${type.name} has no field "${key}"`);
-      const checked = checkValue(viewer, field as TicketField, value, `values/${key}`);
+      const checked = await checkValue(viewer, field as TicketField, value, `values/${key}`);
       if (checked !== null) result[key] = checked;
     }
     return result;
   }
 
-  function hydrateTemplate(row: TemplateRow): TicketTemplate {
+  async function hydrateTemplate(row: TemplateRow): Promise<TicketTemplate> {
     // Значения полей, убранных из типа, скрываются, но не стираются (как у тикетов, R-2.7).
     const keys = new Set(
       (
-        db
+        (await db
           .prepare(
             "SELECT f.key FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id WHERE tf.type_id = ?",
           )
-          .all(row.type_id) as { key: string }[]
+          .all(row.type_id)) as { key: string }[]
       ).map((item) => item.key),
     );
     const values = json<Record<string, FieldValue>>(row.field_values, {});
@@ -388,47 +400,56 @@ export function typeService(db: Database) {
     };
   }
 
+  async function visibleType(viewer: UserRow, id: string) {
+    const row = (await db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as TypeRow | undefined;
+    if (!row) throw new AppError(404, "not_found", "Ticket type not found");
+    return row;
+  }
+
   const templateSelect =
     "SELECT id, type_id, name, description, checklist, field_values, is_system FROM ticket_templates";
 
   const service = {
-    list(viewer: UserRow) {
-      return hydrate(
+    async list(viewer: UserRow) {
+      return await hydrate(
         viewer,
-        db
+        (await db
           .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, created_at, ${rowIdentity(db)}`)
-          .all() as TypeRow[],
+          .all()) as TypeRow[],
       );
     },
-    get(viewer: UserRow, id: string) {
-      const row = db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as TypeRow | undefined;
-      if (!row) throw new AppError(404, "not_found", "Ticket type not found");
-      return hydrate(viewer, [row])[0] as TicketType;
+    visibleType,
+    async get(viewer: UserRow, id: string) {
+      const row = await visibleType(viewer, id);
+      return (await hydrate(viewer, [row]))[0] as TicketType;
     },
-    create(viewer: UserRow, input: TicketTypeInput) {
+    async create(viewer: UserRow, input: TicketTypeInput) {
       const id = randomUUID();
       const now = Date.now();
       const key = systemKey(input.name, input.key, "type");
       try {
-        db.transaction(() => {
-          db.prepare(
-            `INSERT INTO ticket_types (id, key, name, color, icon, icon_color, rollups, outcomes, is_system, is_test, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-          ).run(
-            id,
-            key,
-            input.name.trim(),
-            input.color.toUpperCase(),
-            input.icon,
-            input.iconColor?.toUpperCase() ?? null,
-            JSON.stringify({ ...DEFAULT_ROLLUPS, ...input.rollups }),
-            JSON.stringify(checkOutcomes(input.outcomes ?? DEFAULT_OUTCOMES)),
-            createdAsTest(viewer),
-            now,
-            now,
-          );
-          writeLinks(viewer, id, input);
-          createDefaultScheme(
+        await db.transaction(async () => {
+          await db
+            .prepare(
+              `INSERT INTO ticket_types (id, key, name, color, icon, icon_color, activity_category, rollups, outcomes, is_system, is_test, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              key,
+              input.name.trim(),
+              input.color.toUpperCase(),
+              input.icon,
+              input.iconColor?.toUpperCase() ?? null,
+              input.activityCategory ?? "task",
+              JSON.stringify({ ...DEFAULT_ROLLUPS, ...input.rollups }),
+              JSON.stringify(checkOutcomes(input.outcomes ?? DEFAULT_OUTCOMES)),
+              createdAsTest(viewer),
+              now,
+              now,
+            );
+          await writeLinks(viewer, id, input);
+          await createDefaultScheme(
             db,
             id,
             now,
@@ -440,109 +461,117 @@ export function typeService(db: Database) {
           throw new AppError(409, "conflict", `A type named "${input.name.trim()}" or "${key}" already exists`);
         throw error;
       }
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    update(viewer: UserRow, id: string, patch: Partial<TicketTypeInput>) {
-      const current = service.get(viewer, id);
+    async update(viewer: UserRow, id: string, patch: Partial<TicketTypeInput>) {
+      const current = await service.get(viewer, id);
       try {
-        db.transaction(() => {
+        await db.transaction(async () => {
           const sets: [string, unknown][] = [];
           if (patch.name !== undefined) sets.push(["name", patch.name.trim()]);
           if (patch.color !== undefined) sets.push(["color", patch.color.toUpperCase()]);
           if (patch.icon !== undefined) sets.push(["icon", patch.icon]);
           if (patch.iconColor !== undefined) sets.push(["icon_color", patch.iconColor?.toUpperCase() ?? null]);
+          if (patch.activityCategory !== undefined) {
+            if (current.system) throw new AppError(400, "validation_failed", "System type categories are fixed");
+            sets.push(["activity_category", patch.activityCategory]);
+          }
           if (patch.rollups !== undefined)
             sets.push(["rollups", JSON.stringify({ ...current.rollups, ...patch.rollups })]);
           if (patch.outcomes !== undefined) {
             const outcomes = checkOutcomes(patch.outcomes);
-            const used = outcomesInUse(db, id).filter((key) => !outcomes.some((outcome) => outcome.key === key));
+            const used = (await outcomesInUse(db, id)).filter(
+              (key) => !outcomes.some((outcome) => outcome.key === key),
+            );
             if (used.length) {
               throw new AppError(409, "conflict", `Outcomes used by statuses cannot be removed: ${used.join(", ")}`);
             }
             sets.push(["outcomes", JSON.stringify(outcomes)]);
           }
           sets.push(["updated_at", Date.now()]);
-          db.prepare(`UPDATE ticket_types SET ${sets.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ?`).run(
-            ...sets.map(([, value]) => value),
-            id,
-          );
-          writeLinks(viewer, id, patch);
+          await db
+            .prepare(`UPDATE ticket_types SET ${sets.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ?`)
+            .run(...sets.map(([, value]) => value), id);
+          await writeLinks(viewer, id, patch);
           // Новые настройки свёрток сразу действуют на тикеты типа и их предков (R-2.12, docs/adr/0016).
-          if (patch.rollups !== undefined) rollupService(db, treeStore(db), historyService(db)).recomputeType(id);
+          if (patch.rollups !== undefined) await rollupService(db, treeStore(db), historyService(db)).recomputeType(id);
         })();
       } catch (error) {
         if (isUniqueViolation(error))
           throw new AppError(409, "conflict", `A type named "${patch.name?.trim()}" already exists`);
         throw error;
       }
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
     /** Проверяет значения полей по набору полей типа (шаблоны, тикеты). */
-    checkValues(viewer: UserRow, typeId: string, values: Record<string, FieldValue>) {
-      return checkValues(viewer, typeId, values);
+    async checkValues(viewer: UserRow, typeId: string, values: Record<string, FieldValue>) {
+      return await checkValues(viewer, typeId, values);
     },
-    remove(viewer: UserRow, id: string) {
-      if (service.get(viewer, id).system) throw new AppError(409, "conflict", "Start types cannot be deleted");
-      if (db.prepare("SELECT 1 FROM tickets WHERE type_id = ? LIMIT 1").get(id)) {
+    async remove(viewer: UserRow, id: string) {
+      if ((await service.get(viewer, id)).system) throw new AppError(409, "conflict", "Start types cannot be deleted");
+      if (await db.prepare("SELECT 1 FROM tickets WHERE type_id = ? LIMIT 1").get(id)) {
         throw new AppError(409, "conflict", "The type has tickets; change their type first");
       }
-      db.prepare("DELETE FROM ticket_types WHERE id = ?").run(id);
+      await db.prepare("DELETE FROM ticket_types WHERE id = ?").run(id);
     },
 
-    templates(viewer: UserRow, typeId: string) {
-      service.get(viewer, typeId);
-      return (
-        db
+    async templates(viewer: UserRow, typeId: string) {
+      await service.get(viewer, typeId);
+      return await mapSeries(
+        (await db
           .prepare(`${templateSelect} WHERE type_id = ? AND ${visibleSql(viewer)} ORDER BY position, lower(name)`)
-          .all(typeId) as TemplateRow[]
-      ).map((row) => hydrateTemplate(row));
+          .all(typeId)) as TemplateRow[],
+        async (row) => await hydrateTemplate(row),
+      );
     },
-    template(viewer: UserRow, id: string) {
-      const row = db.prepare(`${templateSelect} WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as
+    async template(viewer: UserRow, id: string) {
+      const row = (await db.prepare(`${templateSelect} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
         | TemplateRow
         | undefined;
       if (!row) throw new AppError(404, "not_found", "Template not found");
-      service.get(viewer, row.type_id);
-      return hydrateTemplate(row);
+      await service.get(viewer, row.type_id);
+      return await hydrateTemplate(row);
     },
-    createTemplate(viewer: UserRow, typeId: string, input: TicketTemplateInput) {
-      service.get(viewer, typeId);
-      const values = checkValues(viewer, typeId, input.values ?? {});
+    async createTemplate(viewer: UserRow, typeId: string, input: TicketTemplateInput) {
+      await service.get(viewer, typeId);
+      const values = await checkValues(viewer, typeId, input.values ?? {});
       const id = randomUUID();
       const now = Date.now();
       const position = (
-        db
+        (await db
           .prepare("SELECT coalesce(max(position), -1) + 1 AS next FROM ticket_templates WHERE type_id = ?")
-          .get(typeId) as {
+          .get(typeId)) as {
           next: number;
         }
       ).next;
       try {
-        db.prepare(
-          `INSERT INTO ticket_templates (id, type_id, name, description, checklist, field_values, position, is_system, is_test, created_at, updated_at)
+        await db
+          .prepare(
+            `INSERT INTO ticket_templates (id, type_id, name, description, checklist, field_values, position, is_system, is_test, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-        ).run(
-          id,
-          typeId,
-          input.name.trim(),
-          input.description ?? "",
-          JSON.stringify((input.checklist ?? []).map((item) => item.trim())),
-          JSON.stringify(values),
-          position,
-          createdAsTest(viewer),
-          now,
-          now,
-        );
+          )
+          .run(
+            id,
+            typeId,
+            input.name.trim(),
+            input.description ?? "",
+            JSON.stringify((input.checklist ?? []).map((item) => item.trim())),
+            JSON.stringify(values),
+            position,
+            createdAsTest(viewer),
+            now,
+            now,
+          );
       } catch (error) {
         if (isUniqueViolation(error))
           throw new AppError(409, "conflict", `The type already has a template "${input.name.trim()}"`);
         throw error;
       }
-      return service.template(viewer, id);
+      return await service.template(viewer, id);
     },
-    updateTemplate(viewer: UserRow, id: string, patch: Partial<TicketTemplateInput>) {
-      const current = service.template(viewer, id);
-      const values = patch.values === undefined ? undefined : checkValues(viewer, current.typeId, patch.values);
+    async updateTemplate(viewer: UserRow, id: string, patch: Partial<TicketTemplateInput>) {
+      const current = await service.template(viewer, id);
+      const values = patch.values === undefined ? undefined : await checkValues(viewer, current.typeId, patch.values);
       try {
         const sets: [string, unknown][] = [];
         if (patch.name !== undefined) sets.push(["name", patch.name.trim()]);
@@ -551,19 +580,20 @@ export function typeService(db: Database) {
           sets.push(["checklist", JSON.stringify(patch.checklist.map((item) => item.trim()))]);
         if (values !== undefined) sets.push(["field_values", JSON.stringify(values)]);
         sets.push(["updated_at", Date.now()]);
-        db.prepare(
-          `UPDATE ticket_templates SET ${sets.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ?`,
-        ).run(...sets.map(([, value]) => value), id);
+        await db
+          .prepare(`UPDATE ticket_templates SET ${sets.map(([column]) => `${column} = ?`).join(", ")} WHERE id = ?`)
+          .run(...sets.map(([, value]) => value), id);
       } catch (error) {
         if (isUniqueViolation(error))
           throw new AppError(409, "conflict", `The type already has a template "${patch.name?.trim()}"`);
         throw error;
       }
-      return service.template(viewer, id);
+      return await service.template(viewer, id);
     },
-    removeTemplate(viewer: UserRow, id: string) {
-      if (service.template(viewer, id).system) throw new AppError(409, "conflict", "Start templates cannot be deleted");
-      db.prepare("DELETE FROM ticket_templates WHERE id = ?").run(id);
+    async removeTemplate(viewer: UserRow, id: string) {
+      if ((await service.template(viewer, id)).system)
+        throw new AppError(409, "conflict", "Start templates cannot be deleted");
+      await db.prepare("DELETE FROM ticket_templates WHERE id = ?").run(id);
     },
   };
   return service;
@@ -585,7 +615,7 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
         },
       },
     },
-    async (request) => ({ items: types.list(requireAuth(request).user) }),
+    async (request) => ({ items: await types.list(requireAuth(request).user) }),
   );
 
   app.get(
@@ -598,7 +628,7 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
         response: { 200: typeSchema, ...problemResponses },
       },
     },
-    async (request) => types.get(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await types.get(requireAuth(request).user, (request.params as { id: string }).id),
   );
 
   app.post(
@@ -606,7 +636,7 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     {
       schema: {
         tags,
-        summary: "Create a ticket type (superadmin)",
+        summary: "Create a shared ticket type (project manager, lead or administrator)",
         body: {
           type: "object",
           additionalProperties: false,
@@ -617,8 +647,10 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      const type = types.create(user, request.body as TicketTypeInput);
+      const auth = requireAuth(request);
+      if (!(await canEditTicketTypes(db, auth))) await requireAdministrator(request, db);
+      const { user } = auth;
+      const type = await types.create(user, request.body as TicketTypeInput);
       request.log.info({ adminId: user.id, typeId: type.id }, "Ticket type created");
       return reply.code(201).send(type);
     },
@@ -629,15 +661,20 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     {
       schema: {
         tags,
-        summary: "Change a ticket type: name, color, icon, fields, rollups, subordination (superadmin)",
+        summary: "Change a ticket type: name, color, icon, fields, rollups, subordination (superadmin, PM or lead)",
         params: idParams,
         body: { type: "object", additionalProperties: false, minProperties: 1, properties: typeInputProperties },
         response: { 200: typeSchema, ...problemResponses },
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return types.update(user, (request.params as { id: string }).id, request.body as Partial<TicketTypeInput>);
+      const auth = requireAuth(request);
+      if (!(await canEditTicketTypes(db, auth))) await requireAdministrator(request, db);
+      return await types.update(
+        auth.user,
+        (request.params as { id: string }).id,
+        request.body as Partial<TicketTypeInput>,
+      );
     },
   );
 
@@ -646,14 +683,14 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     {
       schema: {
         tags,
-        summary: "Delete a custom ticket type (superadmin)",
+        summary: "Delete a custom ticket type (application administrator)",
         params: idParams,
         response: { 204: { type: "null" }, ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      types.remove(user, (request.params as { id: string }).id);
+      const { user } = await requireAdministrator(request, db);
+      await types.remove(user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );
@@ -689,9 +726,9 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     async (request) => {
       const { user } = requireAuth(request);
       const query = request.query as { spaceId: string; parentTypeId: string; childTypeId: string };
-      const space = requireVisibleSpace(db, user, query.spaceId);
-      types.get(user, query.parentTypeId);
-      const child = types.get(user, query.childTypeId);
+      const space = await requireVisibleSpace(db, user, query.spaceId);
+      await types.get(user, query.parentTypeId);
+      const child = await types.get(user, query.childTypeId);
       return {
         enforced: space.enforceSubordination,
         allowed: canBeParent(space.enforceSubordination, child.allowedParentTypeIds, query.parentTypeId),
@@ -714,7 +751,9 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
         },
       },
     },
-    async (request) => ({ items: types.templates(requireAuth(request).user, (request.params as { id: string }).id) }),
+    async (request) => ({
+      items: await types.templates(requireAuth(request).user, (request.params as { id: string }).id),
+    }),
   );
 
   app.post(
@@ -722,7 +761,7 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     {
       schema: {
         tags,
-        summary: "Add a template to a type (superadmin)",
+        summary: "Add a template to a type (application administrator)",
         description: "Values are keyed by field system name and must fit the field kind and the type's field set.",
         params: idParams,
         body: { type: "object", additionalProperties: false, required: ["name"], properties: templateInputProperties },
@@ -730,8 +769,8 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      const template = types.createTemplate(
+      const { user } = await requireAdministrator(request, db);
+      const template = await types.createTemplate(
         user,
         (request.params as { id: string }).id,
         request.body as TicketTemplateInput,
@@ -751,7 +790,7 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
         response: { 200: templateSchema, ...problemResponses },
       },
     },
-    async (request) => types.template(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await types.template(requireAuth(request).user, (request.params as { id: string }).id),
   );
 
   app.patch(
@@ -759,15 +798,15 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     {
       schema: {
         tags,
-        summary: "Change a template (superadmin)",
+        summary: "Change a template (application administrator)",
         params: idParams,
         body: { type: "object", additionalProperties: false, minProperties: 1, properties: templateInputProperties },
         response: { 200: templateSchema, ...problemResponses },
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return types.updateTemplate(
+      const { user } = await requireAdministrator(request, db);
+      return await types.updateTemplate(
         user,
         (request.params as { id: string }).id,
         request.body as Partial<TicketTemplateInput>,
@@ -780,14 +819,14 @@ export const typeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db
     {
       schema: {
         tags,
-        summary: "Delete a custom template (superadmin)",
+        summary: "Delete a custom template (application administrator)",
         params: idParams,
         response: { 204: { type: "null" }, ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      types.removeTemplate(user, (request.params as { id: string }).id);
+      const { user } = await requireAdministrator(request, db);
+      await types.removeTemplate(user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );

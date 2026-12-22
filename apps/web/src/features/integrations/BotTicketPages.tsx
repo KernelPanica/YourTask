@@ -42,9 +42,7 @@ export function BotTicketSettingsPage() {
         <h1>{t("botTickets.title")}</h1>
         <p>{t("botTickets.lead")}</p>
       </header>
-      {me.data?.lens ? (
-        <p role="alert">{t("botTickets.leaveLens")}</p>
-      ) : (
+      {me.data ? (
         <Card className="bot-ticket-card">
           <h2>{t("botTickets.credential")}</h2>
           <p>{t("botTickets.credentialHint")}</p>
@@ -76,7 +74,7 @@ export function BotTicketSettingsPage() {
           {issue.isError ? <ErrorState error={issue.error} /> : null}
           {revoke.isError ? <ErrorState error={revoke.error} /> : null}
         </Card>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -91,7 +89,7 @@ export function BotTicketPlanPage() {
   const plan = useQuery({
     queryKey,
     queryFn: () => api<TicketPlan>(planPath),
-    enabled: Boolean(id) && Boolean(me.data) && !me.data?.lens,
+    enabled: Boolean(id) && Boolean(me.data),
     retry: false,
   });
   const confirm = useMutation({
@@ -116,10 +114,9 @@ export function BotTicketPlanPage() {
         <h1>{t(data?.kind === "undo" ? "botTickets.undoTitle" : "botTickets.planTitle")}</h1>
         <p>{t("botTickets.reviewHint")}</p>
       </header>
-      {me.data?.lens ? <p role="alert">{t("botTickets.leaveLens")}</p> : null}
-      {!me.data?.lens && plan.isPending ? <Loading /> : null}
+      {plan.isPending ? <Loading /> : null}
       {plan.isError ? <ErrorState error={plan.error} onRetry={() => void plan.refetch()} /> : null}
-      {data && !me.data?.lens ? (
+      {data ? (
         <Card className="bot-ticket-card">
           <div className="bot-ticket-plan-heading">
             <Link className="link-action" to={`/tickets/${encodeURIComponent(data.ticketKey)}`}>

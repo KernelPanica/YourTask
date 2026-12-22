@@ -5,6 +5,7 @@ import type {
   BoardCreateTicketInput,
   BoardInput,
   BoardMoveInput,
+  BoardOrderInput,
   BoardPatch,
   BoardPrefs,
   BoardSummary,
@@ -12,7 +13,7 @@ import type {
   BoardZoneInput,
   Ticket,
 } from "@yourtask/contracts";
-import { api } from "./client";
+import { api, ApiError } from "./client";
 
 /** Доски (R-2.18, R-2.19; docs/adr/0022). */
 export const boardKeys = {
@@ -30,13 +31,25 @@ export function useBoards() {
   });
 }
 
-/** q — уточнение фильтра из адреса: часть состояния доски, как чипы и дорожки (R-2.18). */
-export function useBoard(id: string, q = "") {
-  return useQuery({
+function boardRequest(id: string, q: string) {
+  return {
     queryKey: [...boardKeys.one(id), q],
-    queryFn: ({ signal }) =>
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<LoadedBoard>(`/api/v1/boards/${encodeURIComponent(id)}${q ? `?q=${encodeURIComponent(q)}` : ""}`, { signal }),
-    enabled: Boolean(id),
+    retry: (count: number, error: unknown) => !(error instanceof ApiError && error.status < 500) && count < 1,
+  };
+}
+
+export function useBoard(id: string, q = "") {
+  // Reuse a freshly applied filter when the URL switches to its query key.
+  return useQuery({ ...boardRequest(id, q), enabled: Boolean(id), staleTime: 1000 });
+}
+
+/** Keep the last working board and its URL until the server accepts the new filter. */
+export function useBoardFilter(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (q: string) => client.fetchQuery(boardRequest(id, q)),
   });
 }
 
@@ -141,13 +154,19 @@ export function useMoveCard(id: string) {
 export function useReorder(id: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (order: string[]) =>
-      api<void>(`/api/v1/boards/${encodeURIComponent(id)}/order`, { method: "POST", body: JSON.stringify({ order }) }),
-    onMutate: (order) => {
+    mutationFn: (input: BoardOrderInput) =>
+      api<void>(`/api/v1/boards/${encodeURIComponent(id)}/order`, { method: "POST", body: JSON.stringify(input) }),
+    onMutate: async ({ order }) => {
+      await client.cancelQueries({ queryKey: boardKeys.one(id) });
+      const before = client.getQueriesData<LoadedBoard>({ queryKey: boardKeys.one(id) });
       const ranks = new Map(order.map((key, index) => [key, (index + 1) * 1024]));
       client.setQueriesData<LoadedBoard>({ queryKey: boardKeys.one(id) }, (old) =>
         old ? { ...old, cards: old.cards.map((card) => ({ ...card, rank: ranks.get(card.key) ?? card.rank })) } : old,
       );
+      return { before };
+    },
+    onError: (_error, _input, context) => {
+      for (const [key, value] of context?.before ?? []) client.setQueryData(key, value);
     },
     onSettled: () => client.invalidateQueries({ queryKey: boardKeys.one(id) }),
   });

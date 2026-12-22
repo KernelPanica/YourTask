@@ -1,3 +1,4 @@
+import { creationSpaces } from "../tickets/creation-spaces";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "../tickets/TicketTypeSelect";
 import { ParentSuggestions, useParentSuggestions } from "../tickets/ParentSuggestions";
@@ -69,7 +70,7 @@ function CreateAction({ action, ticket, spaceId, onDone }: Props) {
     endDate: "",
     reason: "",
   });
-  const allowedSpaces = (spaces.data?.items ?? []).filter((space) => space.rights.includes("create"));
+  const allowedSpaces = creationSpaces(spaces.data?.items);
   const space = allowedSpaces.find((item) => item.id === selectedSpace) ?? allowedSpaces[0];
   const allowedTypes = (types.data?.items ?? []).filter(
     (type) => action === "create" || type.key.toLowerCase() !== "absence",

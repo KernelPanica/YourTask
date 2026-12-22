@@ -595,7 +595,7 @@ export const useGrants = (spaceId?: string, enabled = true) =>
     queryKey: accessKeys.grants(spaceId),
     enabled,
     queryFn: ({ signal }) =>
-      api<Page<AccessGrant> & { assignableProfileIds?: string[] }>(
+      api<Page<AccessGrant> & { assignableProfileIds?: string[]; pmLimited?: boolean }>(
         `/api/v1/access/grants${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`,
         {
           signal,
@@ -643,22 +643,6 @@ export const useCreateGrant = () =>
 export const useDeleteGrant = () => useAccessMutation<string, void>((id) => ["DELETE", `/api/v1/access/grants/${id}`]);
 export const useSetMask = (fieldId: string) =>
   useAccessMutation<string[], void>((profileIds) => ["PUT", `/api/v1/access/masks/${fieldId}`, { profileIds }]);
-
-/** «Смотреть как» / «Режим показа»: меняется всё, что отдаёт API, поэтому сбрасываем весь кэш. */
-export function useLens() {
-  const client = useQueryClient();
-  const reset = () => client.invalidateQueries();
-  const on = useMutation({
-    mutationFn: (input: { kind: "profile" | "person"; id: string; show?: boolean }) =>
-      api<void>("/api/v1/me/lens", { method: "PUT", body: JSON.stringify(input) }),
-    onSuccess: reset,
-  });
-  const off = useMutation({
-    mutationFn: () => api<void>("/api/v1/me/lens", { method: "DELETE" }),
-    onSuccess: reset,
-  });
-  return { on, off };
-}
 
 // ---- Связи и ссылки (YT-12) ----
 

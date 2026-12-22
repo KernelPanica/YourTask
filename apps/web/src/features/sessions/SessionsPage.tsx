@@ -3,7 +3,7 @@ import { useRevokeAllSessions, useRevokeOtherSessions, useRevokeSession, useSess
 import { Badge, Button, Card, Toast } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { ErrorState, Loading } from "../../app/states";
-import { sessionDeviceLabel } from "../../sdk/session-device";
+import { sessionDeviceLabel } from "@yourworkspace/client/session-device";
 
 export function SessionsPage() {
   const { t, locale } = useI18n();

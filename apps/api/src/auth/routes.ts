@@ -1,9 +1,10 @@
+import { catalogueCapabilities } from "../access/type-editor.js";
 import { recordSecurityEvent } from "../security/audit.js";
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, lt } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { LOCALES, isTaskLoginScreen, type ErrorCode, type LoginMethod, type Me } from "@yourtask/contracts";
-import { safeLoginReturn } from "./sdk-return-path.js";
+import { safeLoginReturn } from "@yourworkspace/client/return-path";
 import type { AppConfig } from "../config.js";
 import type { Database, Orm } from "../db/index.js";
 import { authFlows, users } from "../db/schema.js";
@@ -49,27 +50,13 @@ const userSchema = {
 
 const meSchema = {
   type: "object",
-  required: ["user", "csrfToken", "session", "lens", "showProfileId", "canViewAsPerson"],
+  required: ["user", "csrfToken", "session", "canAdminister", "canEditTicketTypes"],
   properties: {
     user: userSchema,
     accentAccount: { type: "string" },
-    lens: {
-      anyOf: [
-        { type: "null" },
-        {
-          type: "object",
-          required: ["kind", "id", "name", "show"],
-          properties: {
-            kind: { type: "string", enum: ["profile", "person"] },
-            id: { type: "string" },
-            name: { type: "string" },
-            show: { type: "boolean" },
-          },
-        },
-      ],
-    },
-    showProfileId: { anyOf: [{ type: "null" }, { type: "string" }] },
-    canViewAsPerson: { type: "boolean" },
+    hasWorkspaceAccess: { type: "boolean" },
+    canAdminister: { type: "boolean" },
+    canEditTicketTypes: { type: "boolean" },
     csrfToken: { type: "string", description: "Send it in the x-yourtask-csrf header with every mutation." },
     session: {
       type: "object",
@@ -109,27 +96,11 @@ function safeReturnTo(value: unknown): string {
   return safeLoginReturn(value, isTaskLoginScreen);
 }
 
-/** Профиль сессии; lens — «Смотреть как» / «Режим показа» (docs/adr/0014). */
-export function toMe(auth: Auth, db: Database): Me {
-  const lensName =
-    auth.session.lensKind === "person"
-      ? auth.user.name
-      : auth.session.lensKind === "profile" && auth.session.lensId
-        ? ((
-            db.prepare("SELECT name FROM access_profiles WHERE id = ?").get(auth.session.lensId) as
-              | { name: string }
-              | undefined
-          )?.name ?? "")
-        : null;
+export async function toMe(auth: Auth, db: Database): Promise<Me> {
   return {
-    user: toUser(auth.realUser),
-    accentAccount: auth.realUser.yourspaceSubject || `local:${auth.realUser.id}`,
-    lens:
-      auth.session.lensKind && auth.session.lensId && lensName !== null
-        ? { kind: auth.session.lensKind, id: auth.session.lensId, name: lensName, show: auth.session.lensShow }
-        : null,
-    showProfileId: auth.realUser.showProfileId ?? null,
-    canViewAsPerson: auth.realUser.role === "superadmin",
+    user: toUser(auth.user),
+    accentAccount: auth.user.yourspaceSubject || `local:${auth.user.id}`,
+    ...(await catalogueCapabilities(db, auth)),
     csrfToken: auth.session.csrfToken,
     session: {
       id: auth.session.id,
@@ -155,8 +126,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     const nonce = randomBytes(24).toString("base64url");
     const codeVerifier = randomBytes(48).toString("base64url");
     const now = Date.now();
-    orm.delete(authFlows).where(lt(authFlows.expiresAt, now)).run();
-    orm
+    await orm.delete(authFlows).where(lt(authFlows.expiresAt, now)).run();
+    await orm
       .insert(authFlows)
       .values({
         stateHash: hash(state),
@@ -181,13 +152,13 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       });
     } catch (error) {
       reply.log.error({ err: error }, "YourSpace authorization URL failed");
-      return failLogin(reply, "identity_provider_error", returnTo);
+      return await failLogin(reply, "identity_provider_error", returnTo);
     }
     return reply.header("Set-Cookie", flowCookie(state, FLOW_TTL_MS / 1000)).redirect(location, 302);
   }
 
-  function failLogin(reply: FastifyReply, code: ErrorCode, returnTo = "/") {
-    recordSecurityEvent(db, { id: null, name: "Sign-in" }, "auth.failure", { code });
+  async function failLogin(reply: FastifyReply, code: ErrorCode, returnTo = "/") {
+    await recordSecurityEvent(db, { id: null, name: "Sign-in" }, "auth.failure", { code });
     const params = new URLSearchParams({ error: code });
     const next = safeReturnTo(returnTo);
     if (next !== "/") params.set("returnTo", next);
@@ -259,20 +230,21 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     async (request, reply) => {
       const { code, state, error } = request.query as { code?: string; state?: string; error?: string };
       const cookieState = readCookie(request, flowCookieName);
-      if (!state || !cookieState || cookieState !== state) return failLogin(reply, "login_expired");
+      if (!state || !cookieState || cookieState !== state) return await failLogin(reply, "login_expired");
 
-      const flow = orm
+      const flow = await orm
         .select()
         .from(authFlows)
         .where(eq(authFlows.stateHash, hash(state)))
         .get();
-      orm
+      await orm
         .delete(authFlows)
         .where(eq(authFlows.stateHash, hash(state)))
         .run();
-      if (!flow || flow.expiresAt < Date.now()) return failLogin(reply, "login_expired", flow?.returnTo);
-      if (error) return failLogin(reply, error === "mfa_unavailable" ? "mfa_required" : "login_failed", flow.returnTo);
-      if (!code) return failLogin(reply, "login_failed", flow.returnTo);
+      if (!flow || flow.expiresAt < Date.now()) return await failLogin(reply, "login_expired", flow?.returnTo);
+      if (error)
+        return await failLogin(reply, error === "mfa_unavailable" ? "mfa_required" : "login_failed", flow.returnTo);
+      if (!code) return await failLogin(reply, "login_failed", flow.returnTo);
 
       let identity;
       try {
@@ -280,10 +252,10 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       } catch (exchangeError) {
         if (exchangeError instanceof IdentityProviderError && exchangeError.rejected) {
           request.log.info({ reason: exchangeError.message }, "YourSpace sign-in rejected");
-          return failLogin(reply, "login_failed", flow.returnTo);
+          return await failLogin(reply, "login_failed", flow.returnTo);
         }
         request.log.error({ err: exchangeError }, "YourSpace code exchange failed");
-        return failLogin(reply, "identity_provider_error", flow.returnTo);
+        return await failLogin(reply, "identity_provider_error", flow.returnTo);
       }
 
       try {
@@ -295,7 +267,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
 
       let user;
       try {
-        user = provisionUser(orm, identity, config.superadminEmails, {
+        user = await provisionUser(orm, identity, config.superadminEmails, {
           issuer: config.yourspace.mode === "oidc" ? config.yourspace.issuer : "urn:yourtask:development",
           external: config.authProvider === "external",
           bootstrapSubject: config.bootstrapAdminSubject,
@@ -303,32 +275,40 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       } catch (provisionError) {
         if (provisionError instanceof AppError) {
           request.log.warn({ subject: identity.subject, code: provisionError.code }, provisionError.message);
-          return failLogin(reply, provisionError.code, flow.returnTo);
+          return await failLogin(reply, provisionError.code, flow.returnTo);
         }
         throw provisionError;
       }
       if (user.deactivatedAt !== null) {
         request.log.warn({ userId: user.id }, "Sign-in of a deactivated person was refused");
-        return failLogin(reply, "account_deactivated", flow.returnTo);
+        return await failLogin(reply, "account_deactivated", flow.returnTo);
       }
       if ((user.role === "superadmin" || config.bootstrapAdminSubject === identity.subject) && !identity.mfa) {
         // Администратору нужна вторая проверка: просим YourSpace о step-up один раз.
         if (!flow.requireMfa) return startFlow(reply, flow.method, flow.returnTo, true);
         request.log.warn({ userId: user.id }, "Superadmin sign-in without a second factor was refused");
-        return failLogin(reply, "mfa_required", flow.returnTo);
+        return await failLogin(reply, "mfa_required", flow.returnTo);
       }
 
-      if (request.auth) sessions.revoke(request.auth.realUser.id, request.auth.session.id);
-      const session = sessions.create({
+      if (
+        identity.authenticatedAt !== undefined &&
+        identity.authenticatedAt + config.sessionTtlHours * 3_600_000 <= Date.now() + 1000
+      )
+        return await failLogin(reply, "login_expired", flow.returnTo);
+      if (request.auth) await sessions.revoke(request.auth.user.id, request.auth.session.id);
+      const session = await sessions.create({
         userId: user.id,
+        authenticatedAt: identity.authenticatedAt,
         method: identity.method,
         mfa: identity.mfa,
         userAgent: request.headers["user-agent"],
         ip: request.ip,
+        yourspaceRefreshToken: config.authProvider === "yourspace" ? identity.refreshToken : undefined,
+        tokenNonce: identity.tokenNonce,
         yourspaceToken: identity.accessToken,
         yourspaceTokenExpiresAt: identity.accessTokenExpiresAt,
       });
-      recordSecurityEvent(db, user, "auth.sign_in", { method: identity.method, mfa: identity.mfa });
+      await recordSecurityEvent(db, user, "auth.sign_in", { method: identity.method, mfa: identity.mfa });
       request.log.info({ userId: user.id, method: identity.method, mfa: identity.mfa }, "Signed in");
       return reply
         .header("Set-Cookie", [
@@ -350,8 +330,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     },
     async (request, reply) => {
       const auth = requireAuth(request);
-      sessions.revoke(auth.realUser.id, auth.session.id);
-      recordSecurityEvent(db, auth.realUser, "session.logout", { sessionId: auth.session.id });
+      await sessions.revoke(auth.user.id, auth.session.id);
+      await recordSecurityEvent(db, auth.user, "session.logout", { sessionId: auth.session.id });
       return reply.header("Set-Cookie", clearSessionCookie(config.secureCookies)).code(204).send();
     },
   );
@@ -365,7 +345,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         response: { 200: meSchema, ...problemResponses },
       },
     },
-    async (request) => toMe(requireAuth(request), db),
+    async (request) => await toMe(requireAuth(request), db),
   );
 
   app.patch(
@@ -392,12 +372,12 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         locale?: (typeof LOCALES)[number];
         animationsEnabled?: boolean;
       };
-      let realUser = auth.realUser;
-      if (locale !== undefined) realUser = setLocale(orm, realUser.id, locale);
+      let user = auth.user;
+      if (locale !== undefined) user = await setLocale(orm, user.id, locale);
       if (animationsEnabled !== undefined) {
-        realUser = setAnimationsEnabled(orm, realUser.id, animationsEnabled);
+        user = await setAnimationsEnabled(orm, user.id, animationsEnabled);
       }
-      return toMe({ ...auth, realUser }, db);
+      return await toMe({ ...auth, user }, db);
     },
   );
 
@@ -419,7 +399,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     },
     async (request) => {
       const auth = requireAuth(request);
-      return { items: sessions.list(auth.realUser.id, auth.session.id) };
+      return { items: await sessions.list(auth.user.id, auth.session.id) };
     },
   );
 
@@ -440,8 +420,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     async (request, reply) => {
       const auth = requireAuth(request);
       const { sessionId } = request.params as { sessionId: string };
-      if (!sessions.revoke(auth.realUser.id, sessionId)) throw new AppError(404, "not_found", "Session not found");
-      recordSecurityEvent(db, auth.realUser, "session.revoke", { sessionId });
+      if (!(await sessions.revoke(auth.user.id, sessionId))) throw new AppError(404, "not_found", "Session not found");
+      await recordSecurityEvent(db, auth.user, "session.revoke", { sessionId });
       if (sessionId === auth.session.id) reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
       return reply.code(204).send();
     },
@@ -461,8 +441,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     },
     async (request, reply) => {
       const auth = requireAuth(request);
-      const revoked = sessions.revokeAll(auth.realUser.id);
-      recordSecurityEvent(db, auth.realUser, "session.revoke_all", { revoked });
+      const revoked = await sessions.revokeAll(auth.user.id);
+      await recordSecurityEvent(db, auth.user, "session.revoke_all", { revoked });
       reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
       return { revoked };
     },
@@ -482,8 +462,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     },
     async (request) => {
       const auth = requireAuth(request);
-      const revoked = sessions.revokeAll(auth.realUser.id, auth.session.id);
-      recordSecurityEvent(db, auth.realUser, "session.revoke_others", { revoked });
+      const revoked = await sessions.revokeAll(auth.user.id, auth.session.id);
+      await recordSecurityEvent(db, auth.user, "session.revoke_others", { revoked });
       return { revoked };
     },
   );
@@ -504,14 +484,14 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     async (request: FastifyRequest) => {
       const auth = requireSuperadmin(request);
       const { userId } = request.params as { userId: string };
-      const target = orm
+      const target = await orm
         .select()
         .from(users)
         .where(auth.user.isTest ? eq(users.id, userId) : and(eq(users.id, userId), eq(users.isTest, false)))
         .get();
       if (!target) throw new AppError(404, "not_found", "User not found");
-      const revoked = sessions.revokeAll(target.id);
-      recordSecurityEvent(db, auth.realUser, "session.admin_revoke", { targetId: target.id, revoked });
+      const revoked = await sessions.revokeAll(target.id);
+      await recordSecurityEvent(db, auth.user, "session.admin_revoke", { targetId: target.id, revoked });
       request.log.info({ adminId: auth.user.id, userId: target.id, revoked }, "Sessions revoked by administrator");
       return { revoked };
     },

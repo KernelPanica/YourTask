@@ -36,7 +36,7 @@ test.skipIf(sessionType !== "redis" || !process.env.TEST_REDIS_URL)(
         (await restarted.request("POST", "/api/v1/auth/logout", undefined, await csrf(restarted))).statusCode,
       ).toBe(204);
       expect((await me(restarted)).statusCode).toBe(401);
-      expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+      expect(await app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
     } finally {
       await app.close();
       await rm(dir, { recursive: true, force: true });

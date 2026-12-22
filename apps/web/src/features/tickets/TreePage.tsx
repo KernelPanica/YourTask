@@ -1,10 +1,12 @@
+import { creationSpaces } from "./creation-spaces";
+import { StudioIcon } from "../../components/StudioIcon";
 import { TicketTypeSelect } from "./TicketTypeSelect";
 import { MechanicHint, useOnboardingCopy } from "../onboarding/MechanicHint";
-import { CaretDown, CaretRight, DotsSixVertical, LockSimple, Plus, Target } from "@phosphor-icons/react";
+import { DotsSixVertical, LockSimple, Plus, Target } from "@phosphor-icons/react";
 import { useMemo, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { TicketTree, TreeNode } from "@yourtask/contracts";
-import { useMoveTickets, useSpace, useTicketTypes, useTree, useWrapTickets } from "../../api/hooks";
+import { useMoveTickets, useSpace, useSpaces, useTicketTypes, useTree, useWrapTickets } from "../../api/hooks";
 import { Badge, Button, Input } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n } from "../../i18n";
@@ -30,7 +32,7 @@ export function TreePage() {
   const space = useSpace(slug);
   const tree = useTree(root ? { rootKey: root } : { spaceId: space.data?.id ?? "" });
   return (
-    <section className="page">
+    <section className="page studio-tree-page">
       <PageHeader
         back={root ? `/tickets/${root}` : `/spaces/${slug}`}
         description={t("tree.lead")}
@@ -63,6 +65,7 @@ export function TreePage() {
 function TreeView({ tree }: { tree: TicketTree }) {
   const { t } = useI18n();
   const errorText = useErrorText();
+  const allowed = creationSpaces(useSpaces().data?.items);
   const move = useMoveTickets();
   const wrap = useWrapTickets();
   const types = useTicketTypes();
@@ -164,7 +167,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
               }}
               type="button"
             >
-              {open ? <CaretDown aria-hidden="true" size={14} /> : <CaretRight aria-hidden="true" size={14} />}
+              {open ? <StudioIcon name="CaretDown" size={16} /> : <StudioIcon name="CaretRight" size={16} />}
             </button>
           ) : (
             <span className="tree-row__spacer" />
@@ -209,7 +212,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
                 </span>
               ) : null}
               {repeat ? <Badge variant="info">{t("tree.sameTicket")}</Badge> : null}
-              {!node.titleOnly ? (
+              {!node.titleOnly && allowed.length > 0 ? (
                 <Button
                   aria-expanded={adding === path}
                   aria-label={t("tree.addChild", { key: node.key })}
@@ -227,8 +230,9 @@ function TreeView({ tree }: { tree: TicketTree }) {
             </span>
           )}
         </div>
-        {adding === path && node.key && node.typeId && node.spaceId ? (
+        {allowed.length > 0 && adding === path && node.key && node.typeId && node.spaceId ? (
           <QuickLinkCreate
+            allowed={allowed}
             onClose={() => setAdding(null)}
             onDone={() => setAdding(null)}
             relation="child"

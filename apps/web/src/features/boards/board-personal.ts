@@ -7,6 +7,7 @@ export const CARD_FIELDS = [
   "team",
   "tags",
   "parents",
+  "links",
   "status",
   "assignees",
   "due",

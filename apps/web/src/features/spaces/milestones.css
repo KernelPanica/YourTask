@@ -58,3 +58,96 @@
     gap: var(--space-3);
   }
 }
+/* Pinned milestones stay actionable; present them as a quiet list of original tickets. */
+.milestones {
+  gap: 20px;
+}
+.milestones__board {
+  display: grid;
+  grid-template-columns: 1fr;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-top: 1px solid var(--yw-line);
+  border-radius: 0;
+  background: transparent;
+}
+.milestones__card {
+  display: grid;
+  grid-template-columns: 24px 100px minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: center;
+  min-height: 80px;
+  padding: 18px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--yw-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.milestones__magnet {
+  align-self: center;
+  grid-column: 1;
+  grid-row: 1/3;
+  color: var(--yw-tint);
+}
+.milestones__card > .ticket-key {
+  grid-column: 2;
+  grid-row: 1/3;
+  font-size: 12px;
+  color: var(--yw-muted);
+}
+.milestones__card h3 {
+  grid-column: 3;
+  font-size: 15px;
+  font-weight: 400;
+}
+.milestones__card > p {
+  grid-column: 3;
+  font-size: 12px;
+}
+.milestones__card > .link-action {
+  grid-column: 4;
+  grid-row: 1;
+  font-size: 13px;
+  margin: 0;
+}
+.milestones__card > .ui-button {
+  grid-column: 4;
+  grid-row: 2;
+  font-size: 12px;
+  padding: 4px 8px;
+  min-height: 32px;
+}
+@media (max-width: 700px) {
+  .milestones__card {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    gap: 8px;
+    min-height: 132px;
+    padding: 16px 0;
+  }
+  .milestones__magnet {
+    grid-row: 1;
+  }
+  .milestones__card > .ticket-key {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .milestones__card h3 {
+    grid-column: 1/-1;
+    grid-row: 2;
+    font-size: 16px;
+  }
+  .milestones__card > p {
+    grid-column: 1/-1;
+    grid-row: 3;
+  }
+  .milestones__card > .link-action {
+    grid-column: 1/3;
+    grid-row: 4;
+  }
+  .milestones__card > .ui-button {
+    grid-column: 3;
+    grid-row: 4;
+  }
+}

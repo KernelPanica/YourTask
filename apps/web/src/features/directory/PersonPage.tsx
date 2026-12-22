@@ -1,9 +1,9 @@
+import { personTeams } from "./shared";
 import { OnboardingSettings } from "../onboarding/MechanicHint";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { LOCALES, type CatalogProfile, type Locale, type Me, type Person } from "@yourtask/contracts";
-import { Eye } from "@phosphor-icons/react";
-import { useGroups, useLens, useMe, usePerson, useUpdateAnimations, useUpdatePerson } from "../../api/hooks";
+import { useGroups, useMe, usePerson, useUpdateAnimations, useUpdatePerson } from "../../api/hooks";
 import { ThemeSwitcher } from "../../components/ThemeSwitcher";
 import { AccentPicker } from "../../components/AccentPicker";
 import { LanguageSwitcher } from "../../components/LanguageSwitcher";
@@ -11,7 +11,7 @@ import { CheckboxPicker } from "../../components/CheckboxPicker";
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, useErrorText, useIsSuperadmin } from "./shared";
+import { Notice, PageHeader, useErrorText, useCanAdministerTask } from "./shared";
 import "./person-profile.css";
 
 /**
@@ -93,7 +93,7 @@ function AnimationSettings({ me }: { me: Me }) {
         <input
           aria-describedby={id}
           checked={enabled}
-          disabled={update.isPending || Boolean(me.lens)}
+          disabled={update.isPending}
           onChange={(event) => update.mutate(event.currentTarget.checked)}
           type="checkbox"
         />
@@ -126,24 +126,13 @@ function Field({ label, children, locked = false }: { label: string; children: R
 
 function CatalogCard({ person }: { person: Person }) {
   const { t, locale } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
-  const me = useMe();
-  const lens = useLens();
+  const isSuperadmin = useCanAdministerTask();
   const profile: CatalogProfile | null = person.catalog;
   return (
     <Card className="person-card profile-card">
       <div className="person-card__head">
         <h2>{t("people.profile")}</h2>
         {person.deactivated ? <Badge variant="warning">{t("people.deactivated")}</Badge> : null}
-        {isSuperadmin && !person.deactivated && me.data?.user.id !== person.id ? (
-          <Button
-            loading={lens.on.isPending}
-            onClick={() => lens.on.mutate({ kind: "person", id: person.id })}
-            variant="secondary"
-          >
-            <Eye aria-hidden="true" size={16} /> {t("lens.viewAsPerson")}
-          </Button>
-        ) : null}
       </div>
       {person.deactivated ? <p className="person-card__note">{t("people.deactivatedNote")}</p> : null}
       {!profile ? (
@@ -220,8 +209,7 @@ function CatalogCard({ person }: { person: Person }) {
 
 function PersonWorkspace({ person }: { person: Person }) {
   const { t } = useI18n();
-  const me = useMe();
-  const canEdit = me.data?.user.role === "superadmin" && !me.data.lens;
+  const canEdit = useCanAdministerTask();
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -255,7 +243,7 @@ function PersonWorkspace({ person }: { person: Person }) {
         <dl className="fields">
           <Field label={t("people.locale")}>{t(`language.${person.locale}`)}</Field>
           <Field label={t("people.wip")}>{person.wipLimit}</Field>
-          <Field label={t("people.teams")}>{person.teams.map((team) => team.name).join(", ") || null}</Field>
+          <Field label={t("people.teams")}>{personTeams(person, t("teams.head")) || null}</Field>
           <Field label={t("people.guilds")}>{person.guilds.map((guild) => guild.name).join(", ") || null}</Field>
         </dl>
       )}

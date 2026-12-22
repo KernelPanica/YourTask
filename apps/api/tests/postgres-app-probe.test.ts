@@ -1,11 +1,18 @@
-import { expect, test } from "vitest";
-import { PostgresSliceDatabase } from "../../../tools/database-postgres/client.mjs";
+import { isolatedPostgres } from "./postgres-isolation.js";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { createApp } from "../src/app.js";
 import { testConfig } from "../src/config.js";
 import type { Database } from "../src/db/index.js";
 const url = process.env.TEST_POSTGRES_URL;
+let isolated: Awaited<ReturnType<typeof isolatedPostgres>>;
+beforeEach(async () => {
+  if (url) isolated = await isolatedPostgres(url);
+});
+afterEach(async () => {
+  await isolated?.close();
+});
 test.skipIf(!url)("test-only PostgreSQL gateway starts the full app and exposes health", async () => {
-  const db = new PostgresSliceDatabase(url!);
+  const db = isolated.db;
   const app = await createApp({
     webRoot: "/nonexistent",
     config: testConfig({
@@ -34,8 +41,7 @@ test.skipIf(!url)("full PostgreSQL app reads and revokes an ORM-created session"
   const { users } = await import("../src/db/schema.js");
   const { SessionStore, sessionCookie } = await import("../src/auth/sessions.js");
   const { randomUUID } = await import("node:crypto");
-  const { eq } = await import("drizzle-orm");
-  const db = new PostgresSliceDatabase(url!),
+  const db = isolated.db,
     database = db as unknown as Database;
   const config = testConfig({
     seedTestData: false,
@@ -52,12 +58,12 @@ test.skipIf(!url)("full PostgreSQL app reads and revokes an ORM-created session"
   const sql = orm(database),
     id = randomUUID(),
     now = Date.now();
-  sql
+  await sql
     .insert(users)
     .values({ id, name: "Native PostgreSQL session", role: "member", createdAt: now, updatedAt: now })
     .run();
   const store = new SessionStore(sql, config.secretKey, 1, 30);
-  const token = store.create({ userId: id, method: "password", mfa: true });
+  const token = await store.create({ userId: id, method: "password", mfa: true });
   let app: Awaited<ReturnType<typeof createApp>> | undefined;
   try {
     app = await createApp({ webRoot: "/nonexistent", config, databaseProbe: { database, migrate: () => {} } });
@@ -66,10 +72,9 @@ test.skipIf(!url)("full PostgreSQL app reads and revokes an ORM-created session"
     expect(response.statusCode).toBe(200);
     expect(response.json().user.id).toBe(id);
     expect((await app.inject({ url: "/api/v1/me/sessions", headers: { cookie } })).json().items).toHaveLength(1);
-    store.revokeAll(id);
+    await store.revokeAll(id);
     expect((await app.inject({ url: "/api/v1/me", headers: { cookie } })).statusCode).toBe(401);
   } finally {
-    sql.delete(users).where(eq(users.id, id)).run();
     if (app) await app.close();
     else await db.close();
   }
@@ -78,7 +83,7 @@ test.skipIf(!url)("full PostgreSQL app reads and revokes an ORM-created session"
 test.skipIf(!url)("full PostgreSQL app completes OIDC callback and persists/revokes its session", async () => {
   const { randomUUID } = await import("node:crypto");
   const { client, location, me, csrf } = await import("./helpers.js");
-  const db = new PostgresSliceDatabase(url!),
+  const db = isolated.db,
     database = db as unknown as Database;
   const subject = randomUUID(),
     issuer = "https://identity.example.test";
@@ -118,15 +123,21 @@ test.skipIf(!url)("full PostgreSQL app completes OIDC callback and persists/revo
     expect((await user.request("POST", "/api/v1/auth/logout", undefined, await csrf(user))).statusCode).toBe(204);
     expect((await me(user)).statusCode).toBe(401);
   } finally {
-    const row = db
-      .prepare("SELECT user_id FROM identity_bindings WHERE issuer = ? AND subject = ?")
-      .get(issuer, subject) as { user_id: string } | undefined;
-    if (row) {
-      db.prepare("DELETE FROM identity_bindings WHERE issuer = ? AND subject = ?").run(issuer, subject);
-      db.prepare("DELETE FROM security_events WHERE actor_id = ?").run(row.user_id);
-      db.prepare("DELETE FROM users WHERE id = ?").run(row.user_id);
-    }
     if (app) await app.close();
     else await db.close();
   }
+});
+
+test.skipIf(!url)("search remains available when a second fixture migrates and closes", async () => {
+  const other = await isolatedPostgres(url!);
+  try {
+    expect(await other.db.prepare("SELECT tql_contains(?, ?) AS ok").get("Проверка", "вер")).toMatchObject({
+      ok: true,
+    });
+  } finally {
+    await other.close();
+  }
+  expect(await isolated.db.prepare("SELECT tql_contains(?, ?) AS ok").get("Проверка", "вер")).toMatchObject({
+    ok: true,
+  });
 });

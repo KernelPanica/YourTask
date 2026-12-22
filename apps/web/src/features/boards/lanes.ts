@@ -1,4 +1,4 @@
-import type { BoardCard, BoardFilter, BoardLanes } from "@yourtask/contracts";
+import type { BoardCard, BoardCreationLane, BoardFilter, BoardLanes } from "@yourtask/contracts";
 
 export interface Lane {
   id: string;
@@ -10,6 +10,21 @@ export interface Lane {
   /** Дорожка-фильтр TQL («Срочно»): всегда сверху. */
   pinned: string | null;
   cards: { card: BoardCard; repeat: boolean }[];
+}
+
+export interface CreationTarget {
+  label: string;
+  lane: BoardCreationLane;
+}
+
+export function creationTarget(lane: Lane, mode: BoardLanes): CreationTarget | undefined {
+  if (lane.id === "all" && !lane.title) return;
+  const label = lane.key ? `${lane.key} · ${lane.title}` : lane.title;
+  if (lane.pinned !== null) return { label, lane: { mode: "filter", value: lane.id.slice(4) } };
+  if (lane.id === "__shared" && ["team", "none", "parent"].includes(mode))
+    return { label, lane: { mode: "shared", value: null } };
+  if (mode === "parent" && !lane.rest && !lane.key) return;
+  return { label, lane: { mode, value: lane.rest ? null : mode === "parent" ? lane.key : lane.id } };
 }
 
 export interface LaneLabels {

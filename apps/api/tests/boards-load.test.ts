@@ -1,5 +1,5 @@
 import { recordLoadMeasurement } from "./load-measure.js";
-import { randomUUID } from "node:crypto";
+import { insertLoadTickets } from "./load-tickets.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Board, BoardView, FeatureTeam, Guild, Person, Space } from "@yourtask/contracts";
@@ -33,62 +33,30 @@ beforeAll(async () => {
     (item) => item.slug === "production",
   ) as Space;
   const db = app.db;
-  const statuses = db
+  const statuses = (await db
     .prepare(
       `SELECT s.id, s.category FROM scheme_statuses s JOIN status_schemes sc ON sc.id = s.scheme_id
        WHERE sc.type_id = 'type-story' AND sc.space_id IS NULL ORDER BY s.position`,
     )
-    .all() as { id: string; category: string }[];
+    .all()) as { id: string; category: string }[];
   const active = statuses.filter((status) => status.category !== "done");
-  const insert = db.prepare(
-    `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, description, checklist, field_values,
-       priority, tags, is_test, created_by, updated_by, created_at, updated_at, status_changed_at, root_position)
-     VALUES (?, ?, ?, ?, 'type-story', ?, ?, '', '[]', ?, 'normal', '[]', 0, NULL, NULL, ?, ?, ?, ?)`,
-  );
-  const assign = db.prepare(
-    "INSERT INTO ticket_people (ticket_id, user_id, role, position) VALUES (?, ?, 'assignee', 0)",
-  );
-  const closure = db.prepare("INSERT INTO ticket_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)");
-  const link = db.prepare(
-    "INSERT INTO ticket_parents (parent_id, child_id, position, created_by, created_at) VALUES (?, ?, ?, NULL, ?)",
-  );
-  const start = (db.prepare("SELECT last_number AS n FROM ticket_counter WHERE id = 1").get() as { n: number }).n;
-  const now = Date.now();
   const parents: string[] = [];
-  db.transaction(() => {
-    for (let index = 1; index <= COUNT; index += 1) {
-      const id = randomUUID();
-      const number = start + index;
-      const mine = index <= ON_BOARD;
-      const status = (mine ? active[index % active.length] : statuses[index % statuses.length]) as { id: string };
-      const values = mine
+  await insertLoadTickets(db, space.id, COUNT, (index, id) => {
+    const mine = index <= ON_BOARD;
+    // Дорожки по родителю: 20 родителей по 25 карточек.
+    if (mine && index <= 20) parents.push(id);
+    return {
+      statusId: (mine ? active[index % active.length] : statuses[index % statuses.length])!.id,
+      title: "Карточка " + index,
+      fields: mine
         ? { team: frogs.id, stream: [guild.id], due_date: "2026-12-01" }
         : index % 2
           ? { team: pigs.id }
-          : {};
-      insert.run(
-        id,
-        number,
-        `AOS-${number}`,
-        space.id,
-        status.id,
-        `Карточка ${index}`,
-        JSON.stringify(values),
-        now,
-        now,
-        now,
-        index,
-      );
-      closure.run(id, id);
-      if (mine) {
-        assign.run(id, annaId);
-        // Дорожки по родителю: 20 эпиков-родителей по 25 карточек.
-        if (index <= 20) parents.push(id);
-        else link.run(parents[index % 20], id, index, now);
-      }
-    }
-    db.prepare("UPDATE ticket_counter SET last_number = ? WHERE id = 1").run(start + COUNT);
-  })();
+          : {},
+      assignee: mine ? annaId : undefined,
+      parent: mine && index > 20 ? parents[index % 20] : undefined,
+    };
+  });
   const board = (
     await admin.request(
       "POST",

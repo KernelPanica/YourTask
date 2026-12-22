@@ -1,8 +1,12 @@
 import { createPublicKey, verify, type JsonWebKeyInput } from "node:crypto";
 import { isLocale } from "@yourtask/contracts";
 import type { YourSpaceConfig } from "../config.js";
-import { withSigningKeyRefresh } from "./sdk-signing-keys.js";
-import { externalSubjectStatus, identityCheckIsFresh, yourSpaceSubjectStatus } from "./sdk-identity-freshness.js";
+import { withSigningKeyRefresh } from "@yourworkspace/service/signing-keys";
+import {
+  externalSubjectStatus,
+  identityCheckIsFresh,
+  yourSpaceSubjectStatus,
+} from "@yourworkspace/service/identity-freshness";
 import {
   IdentityProviderError,
   type AuthorizationRequest,
@@ -316,7 +320,50 @@ export class OidcYourSpace implements IdentityProvider {
     if (response.status >= 500) throw new IdentityProviderError(`Token endpoint returned ${response.status}`, false);
     if (!response.ok) throw new IdentityProviderError("Authorization code was rejected", true);
 
-    const tokens = (await response.json()) as { id_token?: unknown; access_token?: unknown; expires_in?: unknown };
+    return this.tokenIdentity(await response.json(), nonce);
+  }
+
+  async refresh(refreshToken: string, nonce: string, subject: string, requireMfa: boolean): Promise<Identity> {
+    if (this.external) throw new IdentityProviderError("External refresh is disabled", true);
+    const { token_endpoint } = await this.metadata();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(token_endpoint, {
+        ...oidcRequest(),
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Basic ${Buffer.from(`${encodeURIComponent(this.config.clientId)}:${encodeURIComponent(this.config.clientSecret)}`).toString("base64")}`,
+        },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
+      });
+    } catch {
+      throw new IdentityProviderError("Refresh endpoint unavailable", false);
+    }
+    if (!response.ok) throw new IdentityProviderError("Refresh rejected", response.status < 500);
+    const tokens = (await response.json()) as Record<string, unknown>;
+    if (
+      typeof tokens.access_token !== "string" ||
+      !tokens.access_token.trim() ||
+      typeof tokens.expires_in !== "number" ||
+      !Number.isFinite(tokens.expires_in) ||
+      tokens.expires_in <= 0
+    )
+      throw new IdentityProviderError("Refresh credentials are invalid", true);
+    const identity = await this.tokenIdentity(tokens, nonce, true);
+    if (identity.subject !== subject || (requireMfa && !identity.mfa) || !identity.accessToken)
+      throw new IdentityProviderError("Refresh identity mismatch", true);
+    return identity;
+  }
+
+  private async tokenIdentity(value: unknown, nonce: string, refreshing = false): Promise<Identity> {
+    const tokens = value as {
+      id_token?: unknown;
+      access_token?: unknown;
+      expires_in?: unknown;
+      refresh_token?: unknown;
+    };
     if (typeof tokens.id_token !== "string") throw new IdentityProviderError("id_token is missing", true);
     await this.verifySignature(tokens.id_token);
     const claims = decodePart(tokens.id_token.split(".")[1]);
@@ -344,7 +391,8 @@ export class OidcYourSpace implements IdentityProvider {
     ) {
       throw new IdentityProviderError("id_token is not yet valid", true);
     }
-    if (claims.nonce !== nonce) throw new IdentityProviderError("id_token nonce mismatch", true);
+    if ((!refreshing || claims.nonce !== undefined) && claims.nonce !== nonce)
+      throw new IdentityProviderError("id_token nonce mismatch", true);
     if (typeof claims.sub !== "string" || !claims.sub || (!this.external && typeof claims.email !== "string")) {
       throw new IdentityProviderError("id_token lacks sub or email", true);
     }
@@ -353,6 +401,15 @@ export class OidcYourSpace implements IdentityProvider {
     const locale = typeof claims.locale === "string" ? claims.locale.slice(0, 2) : undefined;
     const role = claims.yourspace_role;
     return {
+      refreshToken:
+        !this.external && typeof tokens.refresh_token === "string" && tokens.refresh_token
+          ? tokens.refresh_token
+          : undefined,
+      tokenNonce: nonce,
+      authenticatedAt:
+        typeof claims.auth_time === "number" && Number.isSafeInteger(claims.auth_time * 1000)
+          ? claims.auth_time * 1000
+          : undefined,
       subject: claims.sub,
       email: typeof claims.email === "string" ? claims.email.toLowerCase() : "",
       name:

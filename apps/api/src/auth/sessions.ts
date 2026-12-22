@@ -5,6 +5,7 @@ import { CSRF_HEADER, type LoginMethod, type SessionInfo } from "@yourtask/contr
 import type { Orm } from "../db/index.js";
 import { type sessions, users } from "../db/schema.js";
 import { createSessionRepository } from "./installed-sessions.js";
+import type { Identity } from "./provider.js";
 import { AppError } from "../errors.js";
 
 export const SESSION_COOKIE = "yourtask_session";
@@ -13,19 +14,12 @@ export function sessionCookieName(secure: boolean) {
 }
 const TOUCH_INTERVAL_MS = 60_000;
 
-/**
- * Человек, глазами которого отвечает API. В «Смотреть как» и «Режиме показа» (docs/adr/0014) это не тот,
- * кто вошёл: при взгляде роли — сам человек без роли суперадмина и с профилем-линзой, при взгляде человека — тот человек.
- */
-export type UserRow = typeof users.$inferSelect & { lensProfileId?: string | null };
+export type UserRow = typeof users.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
 
 export interface Auth {
   session: SessionRow;
-  /** Чьими глазами отвечает API (с учётом «Смотреть как»). */
   user: UserRow;
-  /** Кто вошёл на самом деле. */
-  realUser: UserRow;
 }
 
 declare module "fastify" {
@@ -54,11 +48,12 @@ function safeEqual(a: string, b: string) {
 }
 
 export interface SessionRepository {
-  insert(session: SessionRow): void;
-  find(tokenHash: string): SessionRow | undefined;
-  list(userId: string): SessionRow[];
-  patch(id: string, values: Partial<SessionRow>): void;
-  revoke(userId: string, sessionId?: string, exceptSessionId?: string): number;
+  insert(session: SessionRow): Promise<void>;
+  find(tokenHash: string): Promise<SessionRow | undefined>;
+  list(userId: string): Promise<SessionRow[]>;
+  patch(id: string, values: Partial<SessionRow>): Promise<void>;
+  revoke(userId: string, sessionId?: string, exceptSessionId?: string): Promise<number>;
+  close(): Promise<void>;
 }
 
 export class SessionStore {
@@ -66,7 +61,7 @@ export class SessionStore {
     private readonly orm: Orm,
     private readonly secretKey: string,
     private readonly ttlHours: number,
-    private readonly idleMinutes = 30,
+    private readonly idleMinutes = ttlHours * 60,
     private readonly repository: SessionRepository = createSessionRepository(orm),
   ) {}
 
@@ -86,37 +81,82 @@ export class SessionStore {
     return [iv, cipher.getAuthTag(), data].map((part) => part.toString("base64url")).join(".");
   }
 
-  /** Токен доступа YourSpace этой сессии, пока он не истёк; иначе null. */
-  yourspaceToken(session: SessionRow): string | null {
-    if (!session.yourspaceToken || !session.yourspaceTokenExpiresAt || session.yourspaceTokenExpiresAt <= Date.now())
-      return null;
+  private readonly renewals = new Map<string, Promise<boolean>>();
+
+  private credentials(session: SessionRow): { access: string; refresh?: string; nonce?: string } | null {
+    if (!session.yourspaceToken) return null;
     try {
       const [iv, tag, data] = session.yourspaceToken.split(".").map((part) => Buffer.from(part, "base64url"));
       const decipher = createDecipheriv("aes-256-gcm", this.tokenKey(), iv as Buffer);
       decipher.setAuthTag(tag as Buffer);
-      return Buffer.concat([decipher.update(data as Buffer), decipher.final()]).toString("utf8");
+      const text = Buffer.concat([decipher.update(data as Buffer), decipher.final()]).toString("utf8");
+      return text.startsWith("{") ? JSON.parse(text) : { access: text };
     } catch {
       return null;
     }
   }
 
-  create(input: {
+  async renew(session: SessionRow, refresh: (token: string, nonce: string) => Promise<Identity>): Promise<boolean> {
+    const pending = this.renewals.get(session.id);
+    if (pending) return pending;
+    const work = (async () => {
+      const current = await this.repository.find(session.tokenHash);
+      const now = Date.now();
+      if (
+        !current ||
+        current.revokedAt !== null ||
+        current.expiresAt <= now ||
+        now - current.lastSeenAt >= this.idleMinutes * 60_000 ||
+        this.yourspaceToken(current)
+      )
+        return false;
+      const tokens = this.credentials(current);
+      if (!tokens?.refresh || !tokens.nonce) return false;
+      const identity = await refresh(tokens.refresh, tokens.nonce);
+      await this.repository.patch(current.id, {
+        yourspaceToken: this.seal(
+          JSON.stringify({
+            access: identity.accessToken,
+            refresh: identity.refreshToken ?? tokens.refresh,
+            nonce: tokens.nonce,
+          }),
+        ),
+        yourspaceTokenExpiresAt: identity.accessTokenExpiresAt ?? null,
+      });
+      return true;
+    })();
+    this.renewals.set(session.id, work);
+    try {
+      return await work;
+    } finally {
+      this.renewals.delete(session.id);
+    }
+  }
+
+  /** Токен доступа YourSpace этой сессии, пока он не истёк; иначе null. */
+  yourspaceToken(session: SessionRow): string | null {
+    if (!session.yourspaceToken || !session.yourspaceTokenExpiresAt || session.yourspaceTokenExpiresAt <= Date.now())
+      return null;
+    return this.credentials(session)?.access ?? null;
+  }
+
+  async create(input: {
     userId: string;
+    authenticatedAt?: number | undefined;
     method: LoginMethod;
     mfa: boolean;
     userAgent?: string | undefined;
     ip?: string;
     yourspaceToken?: string | undefined;
+    yourspaceRefreshToken?: string | undefined;
+    tokenNonce?: string | undefined;
     yourspaceTokenExpiresAt?: number | undefined;
   }) {
     const token = randomBytes(32).toString("base64url");
     const now = Date.now();
-    const expiresAt = now + this.ttlHours * 3_600_000;
+    const expiresAt = Math.min(input.authenticatedAt ?? now, now) + this.ttlHours * 3_600_000;
     const record: SessionRow = {
       revokedAt: null,
-      lensKind: null,
-      lensId: null,
-      lensShow: false,
       id: randomBytes(16).toString("hex"),
       userId: input.userId,
       tokenHash: this.hash(token),
@@ -128,38 +168,49 @@ export class SessionStore {
       createdAt: now,
       lastSeenAt: now,
       expiresAt,
-      yourspaceToken: input.yourspaceToken ? this.seal(input.yourspaceToken) : null,
+      yourspaceToken: input.yourspaceToken
+        ? this.seal(
+            input.yourspaceRefreshToken
+              ? JSON.stringify({
+                  access: input.yourspaceToken,
+                  refresh: input.yourspaceRefreshToken,
+                  nonce: input.tokenNonce,
+                })
+              : input.yourspaceToken,
+          )
+        : null,
       yourspaceTokenExpiresAt: input.yourspaceToken ? (input.yourspaceTokenExpiresAt ?? null) : null,
     };
-    this.repository.insert(record);
+    await this.repository.insert(record);
     return { token, maxAgeSeconds: Math.floor((expiresAt - now) / 1000) };
   }
 
   /** Активная сессия по токену из cookie или null (отозванные и истёкшие — не активны). */
-  resolve(token: string | undefined, touch = true): Auth | null {
+  async resolve(token: string | undefined, touch = true): Promise<Auth | null> {
     if (!token) return null;
-    const session = this.repository.find(this.hash(token));
-    const user = session ? this.orm.select().from(users).where(eq(users.id, session.userId)).get() : undefined;
+    const session = await this.repository.find(this.hash(token));
+    const user = session ? await this.orm.select().from(users).where(eq(users.id, session.userId)).get() : undefined;
     const row = session && user ? { session, user } : undefined;
     const now = Date.now();
     if (!row || row.session.revokedAt !== null || row.session.expiresAt <= now) return null;
+    // Old Redis records carrying a different viewing identity must sign in again.
+    if ("lensKind" in row.session && row.session.lensKind) return null;
     if (now - row.session.lastSeenAt >= this.idleMinutes * 60_000) {
-      this.revoke(row.user.id, row.session.id);
+      await this.revoke(row.user.id, row.session.id);
       return null;
     }
     // Деактивированный в каталоге человек не входит, даже если сессию не успели отозвать (R-2.2).
     if (row.user.deactivatedAt !== null) return null;
     if (touch && now - row.session.lastSeenAt >= Math.min(TOUCH_INTERVAL_MS, (this.idleMinutes * 60_000) / 2)) {
-      this.repository.patch(row.session.id, { lastSeenAt: now });
+      await this.repository.patch(row.session.id, { lastSeenAt: now });
       row.session.lastSeenAt = now;
     }
-    return { session: row.session, realUser: row.user, user: this.lensUser(row.session, row.user) };
+    return { session: row.session, user: row.user };
   }
 
-  identityTokens(userId: string): string[] {
+  async identityTokens(userId: string): Promise<string[]> {
     const now = Date.now();
-    return this.repository
-      .list(userId)
+    return (await this.repository.list(userId))
       .filter(
         (session) =>
           session.revokedAt === null && session.expiresAt > now && now - session.lastSeenAt < this.idleMinutes * 60_000,
@@ -171,35 +222,8 @@ export class SessionStore {
       });
   }
 
-  /** Зритель с учётом «Смотреть как» / «Режима показа». Линза на недоступного человека снимается. */
-  private lensUser(session: SessionRow, user: UserRow): UserRow {
-    if (session.lensKind === "profile" && session.lensId) {
-      return { ...user, role: "member", lensProfileId: session.lensId };
-    }
-    if (session.lensKind === "person" && session.lensId && user.role === "superadmin") {
-      const target = this.orm.select().from(users).where(eq(users.id, session.lensId)).get();
-      if (target && target.deactivatedAt === null) return target;
-    }
-    if (session.lensKind) {
-      this.repository.patch(session.id, { lensKind: null, lensId: null, lensShow: false });
-      session.lensKind = null;
-      session.lensId = null;
-      session.lensShow = false;
-    }
-    return user;
-  }
-
-  setLens(sessionId: string, lens: { kind: "profile" | "person"; id: string; show: boolean } | null) {
-    this.repository.patch(sessionId, {
-      lensKind: lens?.kind ?? null,
-      lensId: lens?.id ?? null,
-      lensShow: lens?.show ?? false,
-    });
-  }
-
-  list(userId: string, currentId: string): SessionInfo[] {
-    return this.repository
-      .list(userId)
+  async list(userId: string, currentId: string): Promise<SessionInfo[]> {
+    return (await this.repository.list(userId))
       .filter(
         (session) => session.expiresAt > Date.now() && Date.now() - session.lastSeenAt < this.idleMinutes * 60_000,
       )
@@ -217,12 +241,12 @@ export class SessionStore {
       }));
   }
 
-  revoke(userId: string, sessionId: string): boolean {
-    return this.repository.revoke(userId, sessionId) > 0;
+  async revoke(userId: string, sessionId: string): Promise<boolean> {
+    return (await this.repository.revoke(userId, sessionId)) > 0;
   }
 
-  revokeAll(userId: string, exceptSessionId?: string): number {
-    return this.repository.revoke(userId, undefined, exceptSessionId);
+  async revokeAll(userId: string, exceptSessionId?: string): Promise<number> {
+    return await this.repository.revoke(userId, undefined, exceptSessionId);
   }
 }
 
@@ -235,15 +259,6 @@ export function requireAuth(request: FastifyRequest): Auth {
     if (typeof header !== "string" || !safeEqual(header, auth.session.csrfToken)) {
       throw new AppError(403, "csrf_invalid", `Send the ${CSRF_HEADER} header from GET /api/v1/me`);
     }
-    // Глазами другого человека только смотрят: менять от его имени нельзя (docs/adr/0014).
-    const path = request.url.split("?")[0] ?? "";
-    if (auth.session.lensKind === "person" && !path.startsWith("/api/v1/me") && !path.startsWith("/api/v1/auth/")) {
-      throw new AppError(
-        403,
-        "view_as_read_only",
-        "You are looking through another person's eyes. Leave «View as» to make changes.",
-      );
-    }
   }
   return auth;
 }
@@ -251,8 +266,7 @@ export function requireAuth(request: FastifyRequest): Auth {
 /** Администратор с подтверждённой второй проверкой в этой сессии (R-2.1, docs/adr/0003). */
 export function requireSuperadmin(request: FastifyRequest): Auth {
   const auth = requireAuth(request);
-  if (auth.session.lensKind || auth.realUser.role !== "superadmin" || auth.user.role !== "superadmin")
-    throw new AppError(403, "forbidden", "Superadmin role required");
+  if (auth.user.role !== "superadmin") throw new AppError(403, "forbidden", "Superadmin role required");
   if (!auth.session.mfa) throw new AppError(403, "mfa_required", "Sign in again with a second factor");
   return auth;
 }

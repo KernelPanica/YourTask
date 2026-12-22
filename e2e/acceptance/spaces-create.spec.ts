@@ -33,6 +33,7 @@ for (const width of [390, 1440]) {
     await expect(cells.first().getByRole("link")).toBeVisible();
     await expect(add).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Название", exact: true })).toHaveCount(0);
+    await add.scrollIntoViewIfNeeded();
     const before = await tile.boundingBox();
     const first = await cells.first().boundingBox();
     expect(before).not.toBeNull();

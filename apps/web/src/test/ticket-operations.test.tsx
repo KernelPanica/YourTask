@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Space, Ticket } from "@yourtask/contracts";
-import { BulkActions } from "../features/tickets/BulkActions";
+import { BulkActions, useBulkSelection } from "../features/tickets/BulkActions";
 import { MergeTicket } from "../features/tickets/MergeTicket";
 import { CloneTicket } from "../features/tickets/CloneTicket";
 import { I18nProvider } from "../i18n";
@@ -45,6 +45,56 @@ function routes(extra: Parameters<typeof mockApi>[0] = {}) {
 
 describe("ticket operations", () => {
   beforeEach(() => sessionStorage.clear());
+  test("selection loads each ticket once, uses branch bulk rights and refreshes grants", async () => {
+    const counts = [0, 0, 0];
+    let permitted = true;
+    routes({
+      "GET /api/v1/spaces": () => ({ status: 200, body: { items: [{ ...space, rights: [] }] } }),
+      ...Object.fromEntries(
+        counts.map((_, index) => [
+          `GET /api/v1/tickets/AOS-${index + 1}`,
+          () => {
+            counts[index] = (counts[index] ?? 0) + 1;
+            const item = ticket(`AOS-${index + 1}`, 1);
+            item.permissions.bulk = index < 2 && permitted;
+            return { status: 200, body: item };
+          },
+        ]),
+      ),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result, rerender } = renderHook(({ keys }) => useBulkSelection(keys), {
+      initialProps: { keys: ["AOS-1"] },
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    await waitFor(() => expect(result.current.can("edit")).toBe(true));
+    rerender({ keys: ["AOS-1", "AOS-2"] });
+    await waitFor(() => expect(result.current.can("edit")).toBe(true));
+    rerender({ keys: ["AOS-1", "AOS-2", "AOS-3"] });
+    await waitFor(() => expect(result.current.items).toHaveLength(3));
+    expect(result.current.can("edit")).toBe(false);
+    expect(counts).toEqual([1, 1, 1]);
+    rerender({ keys: ["AOS-2", "AOS-1"] });
+    await waitFor(() => expect(result.current.can("edit")).toBe(true));
+    expect(counts).toEqual([1, 1, 1]);
+    permitted = false;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["tickets"] });
+    });
+    await waitFor(() => expect(result.current.can("edit")).toBe(false));
+    expect(counts).toEqual([2, 2, 1]);
+  });
+
+  test("failed selected ticket fails closed and exposes the error", async () => {
+    routes({ "GET /api/v1/tickets/AOS-2": () => ({ status: 403, body: { code: "forbidden", title: "Denied" } }) });
+    const client = new QueryClient();
+    const { result } = renderHook(() => useBulkSelection(["AOS-1", "AOS-2"]), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    await waitFor(() => expect(result.current.tickets.error).toBeTruthy());
+    expect(result.current.can("edit")).toBe(false);
+  });
+
   test("bulk priority sends one request with every selected ticket version", async () => {
     let body: unknown;
     const clear = vi.fn();
@@ -349,7 +399,7 @@ test("command preview requires confirmation and only sends eligible versions", a
   const clear = vi.fn();
   mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={clear} />);
   fireEvent.change(screen.getByLabelText("Action"), { target: { value: "command" } });
-  fireEvent.change(screen.getByLabelText("Command"), { target: { value: "priority high assignee me" } });
+  fireEvent.change(await screen.findByLabelText("Command"), { target: { value: "priority high assignee me" } });
   const preview = screen.getByRole("button", { name: "Preview" });
   await waitFor(() => expect(preview).toBeEnabled());
   fireEvent.click(preview);

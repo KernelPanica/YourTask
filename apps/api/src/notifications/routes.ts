@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { maintenanceJob } from "../maintenance.js";
+import { scheduleMaintenance } from "../maintenance.js";
 import {
   NOTIFICATION_KINDS,
   type NotificationEmailPreferences,
@@ -71,12 +71,12 @@ export const notificationRoutes: FastifyPluginAsync<{
     `UPDATE event_queue SET next_attempt_at = NULL
      WHERE channel = 'email' AND user_id = ? AND delivered_at IS NULL AND attempts = 0 AND lease_until IS NULL`,
   );
-  function settings(userId: string) {
-    const row = readEmail.get(userId) as
+  async function settings(userId: string) {
+    const row = (await readEmail.get(userId)) as
       | { enabled: number; mode: NotificationEmailPreferences["mode"]; timezone: string }
       | undefined;
     return {
-      items: service.settings(userId),
+      items: await service.settings(userId),
       email: {
         enabled: Boolean(row?.enabled),
         mode: row?.mode ?? "batched",
@@ -85,7 +85,7 @@ export const notificationRoutes: FastifyPluginAsync<{
       },
     };
   }
-  const updateSettings = db.transaction((userId: string, { items, email }: NotificationSettingsInput) => {
+  const updateSettings = db.transaction(async (userId: string, { items, email }: NotificationSettingsInput) => {
     if (email) {
       let timeZone: string;
       try {
@@ -96,23 +96,23 @@ export const notificationRoutes: FastifyPluginAsync<{
       if (/^[+-]/.test(timeZone)) {
         throw new AppError(400, "validation_failed", "Use a valid IANA time zone, for example Europe/Moscow.");
       }
-      const previous = settings(userId).email;
-      saveEmail.run(userId, Number(email.enabled), email.mode, timeZone);
-      if (!email.enabled) clearPendingEmail.run(userId);
-      else if (email.mode !== previous.mode || timeZone !== previous.timeZone) resetEmailSchedule.run(userId);
+      const previous = (await settings(userId)).email;
+      await saveEmail.run(userId, Number(email.enabled), email.mode, timeZone);
+      if (!email.enabled) await clearPendingEmail.run(userId);
+      else if (email.mode !== previous.mode || timeZone !== previous.timeZone) await resetEmailSchedule.run(userId);
     }
-    if (items) service.saveSettings(userId, items);
-    return settings(userId);
+    if (items) await service.saveSettings(userId, items);
+    return await settings(userId);
   });
 
   // Канал, который не ответил, получит сообщение позже.
-  const timer = setInterval(() => {
-    void maintenanceJob(db, () => service.dispatch()).catch((error) =>
-      app.log.error({ err: error }, "Notification retry failed"),
-    );
-  }, retryMs);
-  timer.unref();
-  app.addHook("onClose", async () => clearInterval(timer));
+  const retries = scheduleMaintenance(
+    db,
+    retryMs,
+    () => service.dispatch(),
+    (error) => app.log.error({ err: error }, "Notification retry failed"),
+  );
+  app.addHook("onClose", retries.stop);
 
   app.get(
     "/api/v1/notifications",
@@ -134,7 +134,7 @@ export const notificationRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       const auth = requireAuth(request);
-      const items = service.list(auth.realUser.id, auth.user);
+      const items = await service.list(auth.user.id, auth.user);
       return { items, unread: items.filter((item) => !item.read).length };
     },
   );
@@ -154,7 +154,7 @@ export const notificationRoutes: FastifyPluginAsync<{
       },
     },
     async (request, reply) => {
-      service.markRead(requireAuth(request).realUser.id, (request.body as { ids?: string[] } | undefined)?.ids);
+      await service.markRead(requireAuth(request).user.id, (request.body as { ids?: string[] } | undefined)?.ids);
       return reply.status(204).send();
     },
   );
@@ -168,7 +168,7 @@ export const notificationRoutes: FastifyPluginAsync<{
         response: { 200: settingsResponse, ...problemResponses },
       },
     },
-    async (request) => settings(requireAuth(request).realUser.id),
+    async (request) => await settings(requireAuth(request).user.id),
   );
 
   app.put(
@@ -181,7 +181,7 @@ export const notificationRoutes: FastifyPluginAsync<{
         response: { 200: settingsResponse, ...problemResponses },
       },
     },
-    async (request) => updateSettings(requireAuth(request).realUser.id, request.body as NotificationSettingsInput),
+    async (request) => await updateSettings(requireAuth(request).user.id, request.body as NotificationSettingsInput),
   );
 
   // Демо и разработка: что получил тестовый адаптер очереди (те же сообщения, что колокольчик).

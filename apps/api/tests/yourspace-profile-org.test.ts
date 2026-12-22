@@ -31,35 +31,37 @@ let app: FastifyInstance;
 beforeEach(async () => {
   app = await createTestApp({ yourSpaceDelegationPublicKey: publicKey });
   for (const id of ["viewer", "member", "outsider", "lead-only", "inactive", "test"]) {
-    app.db
+    await app.db
       .prepare(
         `INSERT INTO users (id,yourspace_subject,name,is_test,deactivated_at,wip_limit,created_at,updated_at)
       VALUES (?, ?, ?, ?, ?, 4, 0, 0)`,
       )
       .run(id, `sub-${id}`, id, id === "test" ? 1 : 0, id === "inactive" ? 1 : null);
   }
-  app.db.prepare(`INSERT INTO users (id,name,created_at,updated_at) VALUES ('unlinked','unlinked',0,0)`).run();
+  await app.db.prepare(`INSERT INTO users (id,name,created_at,updated_at) VALUES ('unlinked','unlinked',0,0)`).run();
   for (const [id, pm, isTest] of [
     ["managed", "viewer", 0],
     ["other", "outsider", 0],
     ["test-team", "viewer", 1],
   ] as const) {
-    app.db
+    await app.db
       .prepare(`INSERT INTO feature_teams (id,name,pm_id,is_test,created_at,updated_at) VALUES (?,?,?,?,0,0)`)
       .run(id, id, pm, isTest);
   }
   for (const id of ["member", "inactive", "test", "unlinked"]) {
-    app.db.prepare("INSERT INTO feature_team_members (team_id,user_id,created_at) VALUES ('managed',?,0)").run(id);
+    await app.db
+      .prepare("INSERT INTO feature_team_members (team_id,user_id,created_at) VALUES ('managed',?,0)")
+      .run(id);
   }
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO feature_team_members (team_id,user_id,created_at) VALUES ('other','member',0),('test-team','outsider',0)",
     )
     .run();
-  app.db
+  await app.db
     .prepare(`INSERT INTO guilds (id,name,lead_id,created_at,updated_at) VALUES ('well','well','viewer',0,0)`)
     .run();
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO guild_members (guild_id,user_id,created_at) VALUES ('well','lead-only',0),('well','member',0)",
     )
@@ -93,17 +95,19 @@ test("projects only visible groups and current PM membership, with no profile PI
   });
   const self = await request(assertion({ subject: "sub-viewer" }), "sub-viewer");
   expect(self.json()).toMatchObject({ teams: [{ id: "managed", name: "managed" }], managesFeatureTeam: false });
-  app.db.prepare("UPDATE users SET wip_limit = NULL WHERE id = 'member'").run();
+  await app.db.prepare("UPDATE users SET wip_limit = NULL WHERE id = 'member'").run();
   expect((await request()).json().wipLimit).toBeNull();
 });
 
 test("membership removal and PM reassignment immediately revoke the PM flag", async () => {
-  app.db.prepare("DELETE FROM feature_team_members WHERE team_id = 'managed' AND user_id = 'member'").run();
+  await app.db.prepare("DELETE FROM feature_team_members WHERE team_id = 'managed' AND user_id = 'member'").run();
   expect((await request()).json()).toMatchObject({ teams: [], managesFeatureTeam: false });
-  app.db.prepare("INSERT INTO feature_team_members (team_id,user_id,created_at) VALUES ('managed','member',0)").run();
-  app.db.prepare("UPDATE feature_teams SET pm_id = 'outsider' WHERE id = 'managed'").run();
+  await app.db
+    .prepare("INSERT INTO feature_team_members (team_id,user_id,created_at) VALUES ('managed','member',0)")
+    .run();
+  await app.db.prepare("UPDATE feature_teams SET pm_id = 'outsider' WHERE id = 'managed'").run();
   expect((await request()).json()).toMatchObject({ teams: [], managesFeatureTeam: false });
-  app.db.prepare("DELETE FROM guild_members WHERE user_id = 'member'").run();
+  await app.db.prepare("DELETE FROM guild_members WHERE user_id = 'member'").run();
   expect((await request()).statusCode).toBe(404);
 });
 
@@ -120,8 +124,8 @@ test("out-of-scope, test, inactive, unlinked and unavailable viewers share a hid
 });
 
 test("active linked superadmin sees all target groups and WIP, without an implied PM relationship", async () => {
-  app.db.prepare("UPDATE users SET role = 'superadmin' WHERE id = 'viewer'").run();
-  app.db.prepare("UPDATE feature_teams SET pm_id = 'outsider' WHERE id = 'managed'").run();
+  await app.db.prepare("UPDATE users SET role = 'superadmin' WHERE id = 'viewer'").run();
+  await app.db.prepare("UPDATE feature_teams SET pm_id = 'outsider' WHERE id = 'managed'").run();
   const member = await request();
   expect(member.statusCode).toBe(200);
   expect(member.json()).toEqual({
@@ -145,7 +149,7 @@ test("active linked superadmin sees all target groups and WIP, without an implie
   for (const subject of ["sub-inactive", "sub-test", "unlinked", "missing"]) {
     expect((await request(assertion({ subject }), subject)).statusCode).toBe(404);
   }
-  app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE id = 'viewer'").run();
+  await app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE id = 'viewer'").run();
   expect((await request()).statusCode).toBe(404);
 });
 

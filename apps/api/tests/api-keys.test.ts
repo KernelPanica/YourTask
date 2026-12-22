@@ -5,8 +5,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { client, createTestApp, csrf, me, signIn, type Client } from "./helpers.js";
-import { apiKeyCssPath } from "../src/sdk-api-key-management.js";
+import { apiKeyCssPath } from "@yourworkspace/service/api-key-management";
 import { productApiKeys } from "../src/api-keys/service.js";
+import { importLegacySpacePolicies } from "../src/access/upgrade.js";
 import type { Database } from "../src/db/index.js";
 import { OidcYourSpace } from "../src/auth/oidc-provider.js";
 let app: FastifyInstance;
@@ -15,7 +16,17 @@ const future = "2100-05-01T10:30";
 async function issue(user: Client, fields: Record<string, string> = {}) {
   const page = await user.request("GET", "/API");
   const csrfToken = /name="csrfToken" value="([^"]+)"/.exec(page.body)?.[1] ?? "";
-  return user.form("/API", { action: "issue", label: "Team <report>", expiresAt: future, csrfToken, ...fields });
+  return user.form("/API", {
+    action: "issue",
+    label: "Team <report>",
+    expiresAt: future,
+    csrfToken,
+    "grant.space.space-production": "1",
+    "grant.field.title": "1",
+    "grant.field.statusId": "1",
+    "grant.field.typeId": "1",
+    ...fields,
+  });
 }
 function secret(body: string) {
   const result = /value="(ytt_[A-Za-z0-9_-]{43})"/.exec(body)?.[1];
@@ -61,7 +72,7 @@ test("local /API issues one-time scoped credentials, reads real ticket summaries
   const token = secret(created.body);
   expect(created.body).toContain("Team &lt;report&gt;");
   expect(created.headers["referrer-policy"]).toBe("same-origin");
-  const row = app.db.prepare("SELECT * FROM product_api_keys").get() as {
+  const row = (await app.db.prepare("SELECT * FROM product_api_keys").get()) as {
     id: string;
     token_hash: string;
     expires_at: number;
@@ -94,7 +105,7 @@ test("local /API issues one-time scoped credentials, reads real ticket summaries
   expect((await admin.form("/API", { action: "revoke", id: row.id, csrfToken })).statusCode).toBe(303);
   expect((await read(token, target.key)).statusCode).toBe(401);
   const audit = JSON.stringify(
-    app.db.prepare("SELECT action,detail FROM security_events WHERE action LIKE 'api_key.%'").all(),
+    await app.db.prepare("SELECT action,detail FROM security_events WHERE action LIKE 'api_key.%'").all(),
   );
   expect(audit).toContain("api_key.issue");
   expect(audit).toContain("api_key.revoke");
@@ -133,11 +144,13 @@ test("management rejects anonymous/member, missing CSRF, bad origins, invalid da
       })
     ).statusCode,
   ).toBe(400);
-  expect(app.db.prepare("SELECT count(*) AS n FROM product_api_keys").get()).toEqual({ n: 0 });
+  expect(await app.db.prepare("SELECT count(*) AS n FROM product_api_keys").get()).toEqual({ n: 0 });
   const sessionId = (await me(admin)).json().session.id;
-  app.db.prepare("UPDATE sessions SET lens_kind='profile',lens_id='profile-superadmin' WHERE id=?").run(sessionId);
-  expect((await admin.request("GET", "/API")).statusCode).toBe(403);
-  app.db.prepare("UPDATE sessions SET lens_kind=NULL,lens_id=NULL,mfa=0 WHERE id=?").run(sessionId);
+  expect(
+    (await admin.request("PUT", "/api/v1/me/lens", { kind: "profile", id: "profile-superadmin" }, await csrf(admin)))
+      .statusCode,
+  ).toBe(404);
+  await app.db.prepare("UPDATE sessions SET mfa=0 WHERE id=?").run(sessionId);
   expect((await admin.request("GET", "/API")).statusCode).toBe(403);
 });
 
@@ -146,23 +159,23 @@ test("expired, foreign-audience, wrong-scope, ineligible-owner and deleted-ticke
   const admin = (await signIn(app, { login: "admin" })).user,
     target = await ticket(admin);
   const token = secret((await issue(admin)).body),
-    row = app.db.prepare("SELECT id,owner_id FROM product_api_keys").get() as { id: string; owner_id: string };
-  app.db.prepare("UPDATE product_api_keys SET operations='[\"tickets:write\"]'").run();
+    row = (await app.db.prepare("SELECT id,owner_id FROM product_api_keys").get()) as { id: string; owner_id: string };
+  await app.db.prepare("UPDATE product_api_keys SET operations='[\"tickets:write\"]'").run();
   expect((await read(token, target.key)).statusCode).toBe(401);
-  app.db.prepare("UPDATE product_api_keys SET operations='[\"tickets:read\"]',audience='yourwiki'").run();
+  await app.db.prepare("UPDATE product_api_keys SET operations='[\"tickets:read\"]',audience='yourwiki'").run();
   expect((await read(token, target.key)).statusCode).toBe(401);
-  app.db.prepare("UPDATE product_api_keys SET audience='yourtask',expires_at=?").run(Date.now() - 1);
+  await app.db.prepare("UPDATE product_api_keys SET audience='yourtask',expires_at=?").run(Date.now() - 1);
   expect((await read(token, target.key)).statusCode).toBe(401);
-  app.db.prepare("UPDATE product_api_keys SET expires_at=?").run(Date.parse(future + "Z"));
-  app.db.prepare("UPDATE tickets SET deleted_at=? WHERE key=?").run(Date.now(), target.key);
+  await app.db.prepare("UPDATE product_api_keys SET expires_at=?").run(Date.parse(future + "Z"));
+  await app.db.prepare("UPDATE tickets SET deleted_at=? WHERE key=?").run(Date.now(), target.key);
   expect((await read(token, target.key)).statusCode).toBe(404);
-  app.db.prepare("UPDATE users SET role='member' WHERE id=?").run(row.owner_id);
-  app.db.prepare("UPDATE users SET role='superadmin' WHERE id=?").run(row.owner_id);
+  await app.db.prepare("UPDATE users SET role='member' WHERE id=?").run(row.owner_id);
+  await app.db.prepare("UPDATE users SET role='superadmin' WHERE id=?").run(row.owner_id);
   expect((await read(token, target.key)).statusCode).toBe(401);
   const deactivatedToken = secret((await issue(admin)).body);
-  app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), row.owner_id);
+  await app.db.prepare("UPDATE users SET deactivated_at=? WHERE id=?").run(Date.now(), row.owner_id);
   expect((await read(deactivatedToken, target.key)).statusCode).toBe(401);
-  app.db.prepare("UPDATE users SET deactivated_at=NULL WHERE id=?").run(row.owner_id);
+  await app.db.prepare("UPDATE users SET deactivated_at=NULL WHERE id=?").run(row.owner_id);
   expect((await read(deactivatedToken, target.key)).statusCode).toBe(401);
 });
 
@@ -294,7 +307,7 @@ test.skipIf(!process.env.TEST_POSTGRES_SUITE_URL)(
     const admin = (await signIn(app, { login: "admin" })).user,
       target = await ticket(admin);
     const token = secret((await issue(admin)).body),
-      schema = (app.db.prepare("SELECT current_schema() AS name").get() as { name: string }).name;
+      schema = ((await app.db.prepare("SELECT current_schema() AS name").get()) as { name: string }).name;
     const url = new URL(process.env.TEST_POSTGRES_SUITE_URL!);
     url.searchParams.set("options", "-csearch_path=" + schema + ",public");
     const { PostgresSliceDatabase } = await import("../../../tools/database-postgres/client.mjs");
@@ -303,9 +316,12 @@ test.skipIf(!process.env.TEST_POSTGRES_SUITE_URL)(
     connection = new PostgresSliceDatabase(url.href);
     try {
       const service = productApiKeys(connection as unknown as Database);
-      expect(service.ticket(token, target.key).key).toBe(target.key);
-      const row = app.db.prepare("SELECT id,owner_id FROM product_api_keys").get() as { id: string; owner_id: string };
-      service.revoke({ id: row.owner_id, name: "Admin" }, row.id);
+      expect((await service.ticket(token, target.key)).key).toBe(target.key);
+      const row = (await app.db.prepare("SELECT id,owner_id FROM product_api_keys").get()) as {
+        id: string;
+        owner_id: string;
+      };
+      await service.revoke({ id: row.owner_id, name: "Admin" }, row.id);
       expect((await read(token, target.key)).statusCode).toBe(401);
     } finally {
       await connection.close();
@@ -318,16 +334,16 @@ test.skipIf(!!process.env.TEST_POSTGRES_SUITE_URL)(
   async () => {
     app = await createTestApp();
     const admin = (await signIn(app, { login: "admin" })).user;
-    app.db.exec(
+    await app.db.exec(
       "CREATE TRIGGER reject_api_key_audit BEFORE INSERT ON security_events WHEN NEW.action='api_key.issue' BEGIN SELECT RAISE(ABORT,'audit failure'); END",
     );
     expect((await issue(admin)).statusCode).toBe(500);
-    expect(app.db.prepare("SELECT count(*) AS n FROM product_api_keys").get()).toEqual({ n: 0 });
-    app.db.exec("DROP TRIGGER reject_api_key_audit");
+    expect(await app.db.prepare("SELECT count(*) AS n FROM product_api_keys").get()).toEqual({ n: 0 });
+    await app.db.exec("DROP TRIGGER reject_api_key_audit");
     const token = secret((await issue(admin)).body),
       target = await ticket(admin);
-    const row = app.db.prepare("SELECT id FROM product_api_keys").get() as { id: string };
-    app.db.exec(
+    const row = (await app.db.prepare("SELECT id FROM product_api_keys").get()) as { id: string };
+    await app.db.exec(
       "CREATE TRIGGER reject_api_key_audit BEFORE INSERT ON security_events WHEN NEW.action='api_key.revoke' BEGIN SELECT RAISE(ABORT,'audit failure'); END",
     );
     expect(
@@ -337,3 +353,97 @@ test.skipIf(!!process.env.TEST_POSTGRES_SUITE_URL)(
     expect((await read(token, target.key)).statusCode).toBe(200);
   },
 );
+
+test("selected spaces and fields restrict external reads; old tokens do not expand", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const target = await ticket(admin);
+  const form = {
+    action: "issue",
+    label: "Status only",
+    expiresAt: future,
+    csrfToken: (await me(admin)).json().csrfToken,
+  };
+  const issueScoped = (options: Record<string, string>) => admin.form("/API", { ...form, ...options });
+  expect((await issueScoped({})).statusCode).toBe(400);
+  expect((await issueScoped({ "grant.space.missing": "1" })).statusCode).toBe(400);
+  expect((await issueScoped({ "grant.space.space-production": "1", "grant.field.description": "1" })).statusCode).toBe(
+    400,
+  );
+  const other = secret((await issueScoped({ "grant.space.space-core": "1" })).body);
+  expect((await read(other, target.key)).statusCode).toBe(404);
+  const result = await issueScoped({ "grant.space.space-production": "1", "grant.field.statusId": "1" });
+  const scoped = secret(result.body);
+  expect((await read(scoped, target.key)).json()).toEqual({ key: target.key, statusId: target.statusId });
+  const onlyKey = secret((await issueScoped({ "grant.space.space-production": "1" })).body);
+  expect((await read(onlyKey, target.key)).json()).toEqual({ key: target.key });
+  await app.db
+    .prepare("UPDATE product_api_keys SET operations=? WHERE token_hash=?")
+    .run('["tickets:read"]', createHash("sha256").update(onlyKey).digest("hex"));
+  // A raw legacy record has no implicit runtime scope. Simulate the upgrade
+  // transaction of an installation with one old and two explicitly scoped keys.
+  expect((await read(onlyKey, target.key)).statusCode).toBe(404);
+  await app.db.prepare("UPDATE spaces SET access_policy='direct' WHERE id='space-direction'").run();
+  await app.db.prepare("UPDATE access_bootstrap SET key_scopes_imported_at=NULL").run();
+  await importLegacySpacePolicies(app.db, {});
+  const savedOps = async () =>
+    JSON.parse(
+      (
+        (await app.db
+          .prepare("SELECT operations FROM product_api_keys WHERE token_hash=?")
+          .get(createHash("sha256").update(onlyKey).digest("hex"))) as { operations: string }
+      ).operations,
+    ) as string[];
+  const original = await savedOps();
+  expect(original).toContain("space.space-production");
+  expect(original).not.toContain("space.space-direction");
+  expect((await read(onlyKey, target.key)).json()).toEqual({
+    key: target.key,
+    statusId: target.statusId,
+    title: target.title,
+    typeId: target.typeId,
+  });
+  await app.db
+    .prepare("INSERT INTO spaces(id,slug,name,created_at,updated_at) VALUES('space-future','future','Future',1,1)")
+    .run();
+  await app.db.prepare("UPDATE spaces SET access_policy='open' WHERE id='space-direction'").run();
+  await importLegacySpacePolicies(app.db, {});
+  expect(await savedOps()).toEqual(original);
+  expect((await read(scoped, target.key)).json()).toEqual({ key: target.key, statusId: target.statusId });
+  await app.db.prepare("UPDATE tickets SET space_id='space-future' WHERE key=?").run(target.key);
+  expect((await read(onlyKey, target.key)).statusCode).toBe(404);
+  await app.db.prepare("UPDATE tickets SET space_id='space-direction' WHERE key=?").run(target.key);
+  expect((await read(onlyKey, target.key)).statusCode).toBe(404);
+  await app.db.prepare("UPDATE spaces SET access_policy='direct' WHERE id='space-core'").run();
+  await app.db.prepare("UPDATE tickets SET space_id='space-production' WHERE key=?").run(target.key);
+  expect((await read(onlyKey, target.key)).statusCode).toBe(200);
+  await app.db.prepare("UPDATE spaces SET access_policy='direct' WHERE id='space-production'").run();
+  expect((await read(onlyKey, target.key)).statusCode).toBe(404);
+  expect((await admin.request("GET", "/API")).body).not.toContain(scoped);
+});
+
+test("restricted spaces are excluded from API key selection and legacy reads", async () => {
+  vi.stubEnv("YOURTASK_SUPERADMIN_SPACE_IDS", "space-production");
+  try {
+    app = await createTestApp();
+    const admin = (await signIn(app, { login: "admin" })).user;
+    const target = await ticket(admin);
+    expect((await admin.request("GET", "/API")).body).not.toContain("grant.space.space-production");
+    expect((await issue(admin)).statusCode).toBe(400);
+    const token = secret(
+      (
+        await admin.form("/API", {
+          action: "issue",
+          label: "Core",
+          expiresAt: future,
+          csrfToken: (await me(admin)).json().csrfToken,
+          "grant.space.space-core": "1",
+        })
+      ).body,
+    );
+    await app.db.prepare("UPDATE product_api_keys SET operations=?").run('["tickets:read"]');
+    expect((await read(token, target.key)).statusCode).toBe(404);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

@@ -1,3 +1,4 @@
+import { makeReader } from "./scenario-rights.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Ticket } from "@yourtask/contracts";
@@ -35,25 +36,29 @@ test("merge transfers mutable data, retains immutable journals and legacy number
   const source = await create("Duplicate");
   const external = await create("Other");
   const child = await create("Child", source.key);
-  const anna = app.db.prepare("SELECT id FROM users WHERE email LIKE 'anna@%' LIMIT 1").get() as { id: string };
-  app.db.prepare("UPDATE tickets SET legacy_number = 'General #57' WHERE id = ?").run(source.id);
-  app.db.prepare("INSERT INTO ticket_people (ticket_id,user_id,role) VALUES (?,?,'watcher')").run(source.id, anna.id);
+  const anna = (await app.db.prepare("SELECT id FROM users WHERE email LIKE 'anna@%' LIMIT 1").get()) as { id: string };
+  await app.db.prepare("UPDATE tickets SET legacy_number = 'General #57' WHERE id = ?").run(source.id);
+  await app.db
+    .prepare("INSERT INTO ticket_people (ticket_id,user_id,role) VALUES (?,?,'watcher')")
+    .run(source.id, anna.id);
   const comment = await send("POST", `/api/v1/tickets/${source.key}/comments`, { body: "Keep this comment" });
   expect(comment.status).toBe(201);
-  app.db
+  await app.db
     .prepare("INSERT INTO ticket_links (id,type_id,from_id,to_id,created_at) VALUES ('merge-link','link-blocks',?,?,1)")
     .run(source.id, external.id);
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO attachments (id,ticket_id,name,kind,mime,size,sha256,storage_key,created_at) VALUES ('merge-file',?,'test.txt','txt','text/plain',3,'abc','fake',1)",
     )
     .run(source.id);
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO ticket_web_links (id,ticket_id,kind,url,position,created_at) VALUES ('merge-web',?,'web','https://example.org',0,1)",
     )
     .run(source.id);
-  const historyBefore = app.db.prepare("SELECT * FROM ticket_history WHERE ticket_id = ? ORDER BY id").all(source.id);
+  const historyBefore = await app.db
+    .prepare("SELECT * FROM ticket_history WHERE ticket_id = ? ORDER BY id")
+    .all(source.id);
   const input = {
     version: (await fresh(master)).version,
     requestId: "merge-once",
@@ -71,21 +76,25 @@ test("merge transfers mutable data, retains immutable journals and legacy number
     ["ticket_web_links", "merge-web"],
     ["ticket_comments", comment.body.id],
   ]) {
-    expect(app.db.prepare(`SELECT ticket_id FROM ${table} WHERE id = ?`).get(id)).toEqual({ ticket_id: master.id });
+    expect(await app.db.prepare(`SELECT ticket_id FROM ${table} WHERE id = ?`).get(id)).toEqual({
+      ticket_id: master.id,
+    });
   }
   expect(
-    app.db.prepare("SELECT ticket_id FROM ticket_people WHERE user_id = ? AND role = 'watcher'").all(anna.id),
+    await app.db.prepare("SELECT ticket_id FROM ticket_people WHERE user_id = ? AND role = 'watcher'").all(anna.id),
   ).toContainEqual({ ticket_id: master.id });
-  expect(app.db.prepare("SELECT from_id,to_id FROM ticket_links WHERE id = 'merge-link'").get()).toEqual({
+  expect(await app.db.prepare("SELECT from_id,to_id FROM ticket_links WHERE id = 'merge-link'").get()).toEqual({
     from_id: master.id,
     to_id: external.id,
   });
-  expect(app.db.prepare("SELECT outcome FROM tickets WHERE id = ?").get(source.id)).toEqual({ outcome: "duplicate" });
+  expect(await app.db.prepare("SELECT outcome FROM tickets WHERE id = ?").get(source.id)).toEqual({
+    outcome: "duplicate",
+  });
   expect(
-    app.db
-      .prepare("SELECT * FROM ticket_history WHERE ticket_id = ? ORDER BY id")
-      .all(source.id)
-      .slice(0, historyBefore.length),
+    (await app.db.prepare("SELECT * FROM ticket_history WHERE ticket_id = ? ORDER BY id").all(source.id)).slice(
+      0,
+      historyBefore.length,
+    ),
   ).toEqual(historyBefore);
   for (const q of ['legacyNumber = "General #57"', `key = "${source.key}"`, "General #57"]) {
     const found = await send("GET", `/api/v1/search?q=${encodeURIComponent(q)}`);
@@ -96,8 +105,10 @@ test("merge transfers mutable data, retains immutable journals and legacy number
   const history = (await send("GET", `/api/v1/tickets/${master.key}/history`)).body.items;
   for (const entry of historyBefore as { id: number }[])
     expect(history.some((h: { id: number }) => h.id === entry.id)).toBe(true);
-  expect(() => app.db.prepare("UPDATE ticket_history SET field = 'edited' WHERE ticket_id = ?").run(source.id)).toThrow(
-    "append-only",
+  await expect(
+    app.db.prepare("UPDATE ticket_history SET field = 'edited' WHERE ticket_id = ?").run(source.id),
+  ).rejects.toMatchObject(
+    app.db.dialect === "postgres" ? { code: "P0001" } : { message: expect.stringMatching(/append-only/) },
   );
   const replay = await send("POST", `/api/v1/tickets/${master.key}/merge`, input);
   expect(replay.status).toBe(200);
@@ -120,7 +131,7 @@ test("bulk merge stale member rolls back all changes; ancestor merges are reject
   });
   expect(result.status).toBe(409);
   expect((await fresh(a)).key).toBe(a.key);
-  expect(app.db.prepare("SELECT count(*) AS n FROM ticket_redirects").get()).toEqual({ n: 0 });
+  expect(await app.db.prepare("SELECT count(*) AS n FROM ticket_redirects").get()).toEqual({ n: 0 });
   const child = await create("child", master.key);
   const cycle = await send("POST", `/api/v1/tickets/${master.key}/merge`, {
     version: (await fresh(master)).version,
@@ -135,13 +146,16 @@ test("bulk permission is enforced and replay rechecks master rights", async () =
   const a = await create("A");
   const b = await create("B");
   const anna = (await signIn(app, { login: "anna" })).user;
-  const person = app.db.prepare("SELECT id FROM users WHERE email LIKE 'anna@%' LIMIT 1").get() as { id: string };
-  app.db
+  await makeReader(app, anna, master.spaceId);
+  const person = (await app.db.prepare("SELECT id FROM users WHERE email LIKE 'anna@%' LIMIT 1").get()) as {
+    id: string;
+  };
+  await app.db
     .prepare(
       "INSERT INTO access_profiles (id,key,name,rights,created_at,updated_at) VALUES ('merge-no-bulk','merge-no-bulk','Merge editor',?,1,1)",
     )
     .run(JSON.stringify({ view: ["all"], edit: ["all"], status: ["all"], move: ["all"] }));
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO access_grants (id,subject_kind,subject_id,space_id,profile_id,created_at) VALUES ('merge-grant','person',?,?,'merge-no-bulk',1)",
     )
@@ -156,12 +170,12 @@ test("bulk permission is enforced and replay rechecks master rights", async () =
   };
   const refused = await anna.request("POST", `/api/v1/tickets/${master.key}/merge`, input, await csrf(anna));
   expect(refused.statusCode).toBe(403);
-  expect(app.db.prepare("SELECT count(*) AS n FROM ticket_redirects").get()).toEqual({ n: 0 });
+  expect(await app.db.prepare("SELECT count(*) AS n FROM ticket_redirects").get()).toEqual({ n: 0 });
   const single = { ...input, duplicates: [input.duplicates[0]] };
   expect((await anna.request("POST", `/api/v1/tickets/${master.key}/merge`, single, await csrf(anna))).statusCode).toBe(
     200,
   );
-  app.db.prepare("DELETE FROM access_grants WHERE id = 'merge-grant'").run();
+  await app.db.prepare("DELETE FROM access_grants WHERE id = 'merge-grant'").run();
   expect((await anna.request("POST", `/api/v1/tickets/${master.key}/merge`, single, await csrf(anna))).statusCode).toBe(
     403,
   );
@@ -172,9 +186,12 @@ test("a late database failure rolls back transfers, journals, relations and retr
   const source = await create("Source");
   const child = await create("Child", source.key);
   await send("POST", `/api/v1/tickets/${source.key}/comments`, { body: "Must remain on source" });
-  const before = app.db.prepare("SELECT count(*) AS n FROM ticket_history").get();
-  app.db.exec(
-    "CREATE TRIGGER merge_failure BEFORE INSERT ON ticket_redirects BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END",
+  const before = await app.db.prepare("SELECT count(*) AS n FROM ticket_history").get();
+  await app.db.exec(
+    app.db.dialect === "postgres"
+      ? `CREATE FUNCTION merge_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated storage failure'; END; $$;
+         CREATE TRIGGER merge_failure BEFORE INSERT ON ticket_redirects FOR EACH ROW EXECUTE FUNCTION merge_failure()`
+      : "CREATE TRIGGER merge_failure BEFORE INSERT ON ticket_redirects BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END",
   );
   const result = await send("POST", `/api/v1/tickets/${master.key}/merge`, {
     version: (await fresh(master)).version,
@@ -182,14 +199,18 @@ test("a late database failure rolls back transfers, journals, relations and retr
     duplicates: [{ key: source.key, version: (await fresh(source)).version }],
   });
   expect(result.status).toBe(500);
-  expect(app.db.prepare("SELECT count(*) AS n FROM ticket_history").get()).toEqual(before);
-  expect(app.db.prepare("SELECT ticket_id FROM ticket_comments WHERE body = 'Must remain on source'").get()).toEqual({
+  expect(await app.db.prepare("SELECT count(*) AS n FROM ticket_history").get()).toEqual(before);
+  expect(
+    await app.db.prepare("SELECT ticket_id FROM ticket_comments WHERE body = 'Must remain on source'").get(),
+  ).toEqual({
     ticket_id: source.id,
   });
   expect((await fresh(child)).relations.parents).toEqual(
     expect.arrayContaining([expect.objectContaining({ key: source.key })]),
   );
-  expect(app.db.prepare("SELECT count(*) AS n FROM ticket_operations WHERE request_id = 'failure'").get()).toEqual({
+  expect(
+    await app.db.prepare("SELECT count(*) AS n FROM ticket_operations WHERE request_id = 'failure'").get(),
+  ).toEqual({
     n: 0,
   });
   expect((await fresh(source)).key).toBe(source.key);
@@ -205,13 +226,13 @@ test("bulk clone is atomic, versioned, idempotent and always requires bulk right
     ],
     requestId: "bulk-clone",
   };
-  const before = app.db.prepare("SELECT count(*) AS n FROM tickets").get();
+  const before = await app.db.prepare("SELECT count(*) AS n FROM tickets").get();
   const stale = await send("POST", "/api/v1/tickets/bulk/clone", {
     ...input,
     tickets: [input.tickets[0], { key: b.key, version: b.version + 1 }],
   });
   expect(stale.status).toBe(409);
-  expect(app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
+  expect(await app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
   const cloned = await send("POST", "/api/v1/tickets/bulk/clone", input);
   expect(cloned.status, JSON.stringify(cloned.body)).toBe(200);
   expect(cloned.body.items).toHaveLength(2);
@@ -236,11 +257,14 @@ test("bulk clone is atomic, versioned, idempotent and always requires bulk right
 test("bulk clone rolls back an earlier clone when a later graph fails validation", async () => {
   const a = await create("First");
   const b = await create("Later");
-  app.db.exec(
-    "CREATE TRIGGER fail_second_clone BEFORE INSERT ON tickets WHEN new.title = 'Later' BEGIN SELECT RAISE(ABORT, 'simulated late clone failure'); END",
+  await app.db.exec(
+    app.db.dialect === "postgres"
+      ? `CREATE FUNCTION fail_second_clone() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated late clone failure'; END; $$;
+         CREATE TRIGGER fail_second_clone BEFORE INSERT ON tickets FOR EACH ROW WHEN (new.title = 'Later') EXECUTE FUNCTION fail_second_clone()`
+      : "CREATE TRIGGER fail_second_clone BEFORE INSERT ON tickets WHEN new.title = 'Later' BEGIN SELECT RAISE(ABORT, 'simulated late clone failure'); END",
   );
-  const before = app.db.prepare("SELECT count(*) AS n FROM tickets").get();
-  const operations = app.db.prepare("SELECT count(*) AS n FROM ticket_operations").get();
+  const before = await app.db.prepare("SELECT count(*) AS n FROM tickets").get();
+  const operations = await app.db.prepare("SELECT count(*) AS n FROM ticket_operations").get();
   const result = await send("POST", "/api/v1/tickets/bulk/clone", {
     tickets: [
       { key: a.key, version: a.version },
@@ -249,8 +273,8 @@ test("bulk clone rolls back an earlier clone when a later graph fails validation
     requestId: "rollback-clone",
   });
   expect(result.status).toBe(500);
-  expect(app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
-  expect(app.db.prepare("SELECT count(*) AS n FROM ticket_operations").get()).toEqual(operations);
+  expect(await app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
+  expect(await app.db.prepare("SELECT count(*) AS n FROM ticket_operations").get()).toEqual(operations);
 });
 
 test.each(["clone", "bulk clone"])("%s replay survives source edits and a later merge", async (operation) => {
@@ -264,7 +288,7 @@ test.each(["clone", "bulk clone"])("%s replay survives source edits and a later 
       : { tickets: sources.map(({ key, version }) => ({ key, version })), requestId: "lost-clone-result" };
   const result = await send("POST", url, input);
   expect(result.status).toBe(200);
-  app.db.prepare("UPDATE tickets SET version = version + 1 WHERE id = ?").run(source.id);
+  await app.db.prepare("UPDATE tickets SET version = version + 1 WHERE id = ?").run(source.id);
   const editedReplay = await send("POST", url, input);
   expect(editedReplay.status).toBe(200);
   expect(editedReplay.body).toEqual(result.body);
@@ -276,7 +300,7 @@ test.each(["clone", "bulk clone"])("%s replay survives source edits and a later 
     ),
   });
   expect(merged.status, JSON.stringify(merged.body)).toBe(200);
-  const before = app.db.prepare("SELECT count(*) AS n FROM tickets").get();
+  const before = await app.db.prepare("SELECT count(*) AS n FROM tickets").get();
   const replay = await send("POST", url, input);
   expect(replay.status, JSON.stringify(replay.body)).toBe(200);
   if (operation === "clone") expect(replay.body.key).toBe(result.body.key);
@@ -284,7 +308,7 @@ test.each(["clone", "bulk clone"])("%s replay survives source edits and a later 
     expect(replay.body.items.map((ticket: Ticket) => ticket.key)).toEqual(
       result.body.items.map((ticket: Ticket) => ticket.key),
     );
-  expect(app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
+  expect(await app.db.prepare("SELECT count(*) AS n FROM tickets").get()).toEqual(before);
 });
 
 test("merge replay survives later edits and redirection of its master", async () => {
@@ -297,7 +321,7 @@ test("merge replay survives later edits and redirection of its master", async ()
   };
   const result = await send("POST", `/api/v1/tickets/${master.key}/merge`, input);
   expect(result.status).toBe(200);
-  app.db.prepare("UPDATE tickets SET version = version + 1 WHERE id IN (?, ?)").run(master.id, duplicate.id);
+  await app.db.prepare("UPDATE tickets SET version = version + 1 WHERE id IN (?, ?)").run(master.id, duplicate.id);
   const edited = await send("POST", `/api/v1/tickets/${master.key}/merge`, input);
   expect(edited.status).toBe(200);
   expect(edited.body.version).toBe(result.body.version + 1);
@@ -316,7 +340,7 @@ test("merge replay survives later edits and redirection of its master", async ()
 test.each(["clone", "bulk clone"])("%s request ids are scoped to the authenticated actor", async (operation) => {
   const source = await create("Shared source");
   const anna = (await signIn(app, { login: "anna" })).user;
-  app.db
+  await app.db
     .prepare(
       "INSERT INTO access_grants (id,subject_kind,subject_id,space_id,profile_id,created_at) SELECT 'retry-actor-grant','person',id,?,'profile-space-admin',1 FROM users WHERE email LIKE 'anna@%'",
     )
@@ -334,16 +358,18 @@ test.each(["clone", "bulk clone"])("%s request ids are scoped to the authenticat
   if (operation === "clone") expect(result.key).not.toBe(first.body.key);
   else expect(result.items[0].key).not.toBe(first.body.items[0].key);
   expect(
-    app.db.prepare("SELECT count(*) AS n FROM ticket_operations WHERE request_id = ?").get(input.requestId),
+    await app.db.prepare("SELECT count(*) AS n FROM ticket_operations WHERE request_id = ?").get(input.requestId),
   ).toEqual({ n: 2 });
 });
 
 test("bulk status changes produce one notification per recipient with every selected ticket", async () => {
   const a = await create("Notify A");
   const b = await create("Notify B");
-  const person = app.db.prepare("SELECT id FROM users WHERE email LIKE 'anna@%' LIMIT 1").get() as { id: string };
+  const person = (await app.db.prepare("SELECT id FROM users WHERE email LIKE 'anna@%' LIMIT 1").get()) as {
+    id: string;
+  };
   for (const ticket of [a, b])
-    app.db
+    await app.db
       .prepare("INSERT INTO ticket_people (ticket_id,user_id,role) VALUES (?,?,'watcher')")
       .run(ticket.id, person.id);
   const result = await send("POST", "/api/v1/tickets/bulk", {

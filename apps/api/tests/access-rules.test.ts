@@ -1,28 +1,22 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
   accessLevel,
   computeProgress,
   datesRollup,
   ownRestrictions,
-  R52_MATRIX,
+  mergeRights,
+  roleRank,
   RIGHTS,
   rightAllows,
   starterRights,
   STARTER_PROFILE_KEYS,
   statusRollup,
-  type Right,
   type ScopeContext,
   type ScopeTicket,
   type StarterProfileKey,
 } from "@yourtask/contracts";
-import BetterSqlite3 from "better-sqlite3";
+import { openDatabase } from "../src/db/index.js";
 import { migrate } from "../src/db/index.js";
-
-/**
- * Модульные тесты бизнес-правил (R-3.5): права по каждой строке матрицы R-5.2 (YT-08),
- * видимость, свёртки прогресса, статуса и дат (YT-10).
- */
 
 // Контекст выдачи: человек в команде «Жабы» и в колодце «ГД».
 const me: ScopeContext = { userId: "me", teams: new Set(["toads"]), guilds: new Set(["gd"]) };
@@ -46,76 +40,55 @@ const CASES = {
 } as const;
 type Case = keyof typeof CASES;
 
-/** Что ожидаем от области, записанной в матрице, на каждом тикете. */
-const EXPECTED: Record<string, Case[]> = {
-  all: Object.keys(CASES) as Case[],
-  team: ["ownTeam"],
-  stream: ["otherTeamMyStream", "noTeamMyStream"],
-  no_team: ["noTeamMyStream"],
-  own_queued: ["mineQueued"],
-  own_deleted: ["deletedByMe"],
-};
-
-describe("R-5.2: every row of the rights matrix", () => {
-  for (const right of RIGHTS) {
-    test(`row «${right}»`, () => {
-      for (const profile of STARTER_PROFILE_KEYS) {
+describe("space roles and legacy scopes", () => {
+  for (const [profile, expected] of [
+    ["reader", ["view"]],
+    ["observer", ["view", "comment"]],
+    ["member", ["view", "comment", "attach", "create", "edit", "status"]],
+  ] as const) {
+    test("permits only explicit actions for " + profile, () => {
+      for (const item of Object.values(CASES)) {
         const rights = starterRights(profile);
-        const scopes = R52_MATRIX[right][profile];
-        for (const [name, subject] of Object.entries(CASES) as [Case, ScopeTicket][]) {
-          const expected = scopes
-            ? scopes.some(
-                (scope) => (EXPECTED[scope] ?? []).includes(name) || (scope === "own" && subject.createdBy === "me"),
-              )
-            : false;
-          expect(rightAllows(rights, right, me, subject), `${profile} · ${right} · ${name}`).toBe(expected);
-        }
+        expect(RIGHTS.filter((right) => rightAllows(rights, right, me, item))).toEqual(expected);
       }
     });
   }
-
-  test("the matrix says what R-5.2 says (spot checks of the document)", () => {
-    const allows = (profile: StarterProfileKey, right: Right, at: Case) =>
-      rightAllows(starterRights(profile), right, me, CASES[at]);
-    // Участник правит тикеты своей команды, но не меняет видимость и не удаляет чужой тикет в работе.
-    expect(allows("member", "edit", "ownTeam")).toBe(true);
-    expect(allows("member", "visibility", "ownTeam")).toBe(false);
-    expect(allows("member", "trash", "ownTeam")).toBe(false);
-    expect(allows("member", "trash", "mineQueued")).toBe(true);
-    expect(allows("member", "trash", "mineInWork")).toBe(false);
-    // Лид колодца правит описание тикета своего стрима в чужой команде, но не исполнителя.
-    expect(allows("guild_lead", "edit", "otherTeamMyStream")).toBe(true);
-    expect(allows("guild_lead", "assign", "otherTeamMyStream")).toBe(false);
-    // В тикетах без команды лид колодца имеет права ПМа.
-    for (const right of ["status", "assign", "dates"] as const)
-      expect(allows("guild_lead", right, "noTeamMyStream")).toBe(true);
-    // Наблюдатель только смотрит и комментирует.
-    expect(allows("observer", "comment", "foreign")).toBe(true);
-    expect(allows("observer", "create", "foreign")).toBe(false);
-    // Окончательно удаляет только суперадмин; экспорт — суперадмин и админ пространства.
-    expect(STARTER_PROFILE_KEYS.filter((profile) => allows(profile, "purge", "foreign"))).toEqual(["superadmin"]);
-    expect(STARTER_PROFILE_KEYS.filter((profile) => allows(profile, "export", "foreign"))).toEqual([
-      "superadmin",
-      "space_admin",
+  test("merges without dropping inherited scope restrictions", () => {
+    const rights = mergeRights([
+      starterRights("observer"),
+      { attach: ["team"], edit: ["own_queued"] },
+      { attach: ["stream"] },
+    ]);
+    expect(rights).toEqual({ view: ["all"], comment: ["all"], attach: ["team", "stream"], edit: ["own_queued"] });
+    for (const [name, item] of Object.entries(CASES) as [Case, ScopeTicket][]) {
+      expect(rightAllows(rights, "attach", me, item)).toBe(
+        ["ownTeam", "otherTeamMyStream", "noTeamMyStream"].includes(name),
+      );
+      expect(rightAllows(rights, "edit", me, item)).toBe(name === "mineQueued");
+    }
+  });
+  test("role management follows capabilities, not the profile label", () => {
+    const pm = starterRights("team_pm"),
+      lead = starterRights("guild_lead"),
+      admin = starterRights("administrator");
+    for (const rights of [pm, lead, admin]) expect(rights.manage_types).toEqual(["all"]);
+    expect(pm.manage_roles).toBeUndefined();
+    expect(lead.manage_roles).toEqual(["all"]);
+    expect(lead.administer).toBeUndefined();
+    expect([roleRank(pm), roleRank(lead), roleRank(admin), roleRank(starterRights("superadmin"), 90)]).toEqual([
+      60, 70, 80, 90,
     ]);
   });
-
-  test("the migration creates the six starter profiles exactly as the matrix", () => {
-    const db = new BetterSqlite3(":memory:");
-    migrate(db);
-    const rows = db.prepare("SELECT key, rights FROM access_profiles WHERE is_system = 1").all() as {
+  test("the migration persists the same rights as the contracts", async () => {
+    const db = openDatabase(":memory:");
+    await migrate(db);
+    const rows = (await db.prepare("SELECT key, rights FROM access_profiles WHERE is_system = 1").all()) as {
       key: StarterProfileKey;
       rights: string;
     }[];
     expect(rows.map((row) => row.key).sort()).toEqual([...STARTER_PROFILE_KEYS].sort());
     for (const row of rows) expect(JSON.parse(row.rights), row.key).toEqual(starterRights(row.key));
-    db.close();
-  });
-
-  test("the migration file is the source the test above reads", () => {
-    expect(readFileSync(new URL("../drizzle/0007_access.sql", import.meta.url), "utf8")).toContain(
-      "profile-guild-lead",
-    );
+    await db.close();
   });
 });
 

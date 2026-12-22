@@ -50,7 +50,7 @@ for (const width of [360, 1440]) {
       if (width === 360) {
         expect(
           await boardScroll.evaluate((el) => {
-            el.scrollLeft = 32;
+            el.scrollLeft = el.clientWidth;
             const moved = el.scrollLeft > 0;
             el.scrollLeft = 0;
             return moved;
@@ -74,22 +74,22 @@ for (const width of [360, 1440]) {
       await expect(skip).toHaveCSS("clip-path", "inset(50%)");
       await page.evaluate(() => history.replaceState(history.state, "", location.pathname));
       const settingsButton = page.getByRole("button", { name: "Настроить", exact: true });
-      await expect(settingsButton).toHaveClass(/yws-button/);
+      await expect(settingsButton).toHaveAttribute("aria-haspopup", "dialog");
       await settingsButton.focus();
       await page.keyboard.press("Enter");
-      const settings = page.getByRole("region", { name: "Настроить", exact: true });
-      await expect(settings).toHaveClass(/yws-card/);
+      const settings = page.getByRole("dialog", { name: "Настроить", exact: true });
+      await expect(settings.locator(".board-settings")).toHaveClass(/yws-card/);
+      await settings.getByRole("tab", { name: "Основное" }).click();
       const title = settings.getByLabel("Название доски", { exact: true });
       await title.fill("SDK renamed board " + width);
       const save = settings.getByRole("button", { name: "Сохранить", exact: true });
       await save.focus();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("heading", { name: "SDK renamed board " + width, exact: true })).toBeVisible();
-      await settings.getByRole("button", { name: "Закрыть", exact: true }).click();
+      await settings.getByRole("button", { name: "Закрыть", exact: true }).first().click();
+      await expect(settings).toBeHidden();
 
-      const create = page
-        .getByRole("button", { name: width === 360 ? "Создать" : "Создать в «Бэклог»", exact: true })
-        .first();
+      const create = page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first();
       await create.scrollIntoViewIfNeeded();
       await create.focus();
       await page.keyboard.press("Enter");
@@ -184,10 +184,10 @@ for (const width of [360, 1440]) {
       const ticket = page.getByRole("article", { name: new RegExp(" Проверить сборку перед релизом$") }).first();
       await expect(ticket).toBeVisible();
       await expect(page).toHaveURL(new RegExp("/boards/" + board.id + "$"));
-      const typeMark = ticket.locator(".board-tag .type-mark").first();
-      await expect(typeMark).toHaveCSS("width", "14px");
-      await expect(typeMark).toHaveCSS("height", "14px");
-      await expect(typeMark.locator("svg")).toHaveCSS("width", "12px");
+      const typeMark = ticket.locator(".board-card__type .type-mark").first();
+      await expect(typeMark).toHaveCSS("width", "16px");
+      await expect(typeMark).toHaveCSS("height", "16px");
+      await expect(typeMark.locator("svg")).toHaveCSS("width", "13px");
       await expect(typeMark).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await page.evaluate(() => window.scrollTo(0, 0));
       await expect(skip).toHaveCSS("clip-path", "inset(50%)");

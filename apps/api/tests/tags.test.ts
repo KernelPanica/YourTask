@@ -1,3 +1,4 @@
+import { grantScenarioRights } from "./scenario-rights.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Ticket } from "@yourtask/contracts";
@@ -43,7 +44,7 @@ test("global Cyrillic tag suggestions reuse existing spelling and an admin merge
   expect(current.version).toBe(two.version + 1);
   expect((await admin.request("GET", `/api/v1/tickets/${one.key}`)).json().tags).toEqual(["Веха"]);
   expect(
-    app.db
+    await app.db
       .prepare("SELECT COUNT(*) AS n FROM ticket_history WHERE ticket_id = ? AND source_detail = 'tag maintenance'")
       .get(two.id),
   ).toEqual({ n: 1 });
@@ -54,6 +55,7 @@ test("global Cyrillic tag suggestions reuse existing spelling and an admin merge
 
 test("a team participant can add a free global tag", async () => {
   const member = (await signIn(app, { login: "anna" })).user;
+  await grantScenarioRights(admin, member, "space-production", { edit: ["all"], tags: ["all"] });
   const people = (await admin.request("GET", "/api/v1/people")).json().items as {
     id: string;
     catalog?: { username?: string };

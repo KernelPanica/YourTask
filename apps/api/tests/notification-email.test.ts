@@ -22,9 +22,15 @@ describe("notification email", () => {
   async function fixture(extra: { mode?: string; timezone?: string; morningHour?: number } = {}) {
     app = await createTestApp();
     const admin = (await signIn(app, { login: "admin" })).user;
-    const user = app.db.prepare("SELECT id FROM users WHERE role = 'superadmin' LIMIT 1").get() as { id: string };
-    const type = app.db.prepare("SELECT id FROM ticket_types WHERE key = 'task' LIMIT 1").get() as { id: string };
-    const space = app.db.prepare("SELECT id FROM spaces WHERE slug = 'production' LIMIT 1").get() as { id: string };
+    const user = (await app.db.prepare("SELECT id FROM users WHERE role = 'superadmin' LIMIT 1").get()) as {
+      id: string;
+    };
+    const type = (await app.db.prepare("SELECT id FROM ticket_types WHERE key = 'task' LIMIT 1").get()) as {
+      id: string;
+    };
+    const space = (await app.db.prepare("SELECT id FROM spaces WHERE slug = 'production' LIMIT 1").get()) as {
+      id: string;
+    };
     const created = await admin.request(
       "POST",
       "/api/v1/tickets",
@@ -33,13 +39,13 @@ describe("notification email", () => {
     );
     expect(created.statusCode).toBe(201);
     const ticket = created.json() as { id: string; key: string };
-    app.db.prepare("UPDATE users SET email = 'recipient@example.test' WHERE id = ?").run(user.id);
-    app.db
+    await app.db.prepare("UPDATE users SET email = 'recipient@example.test' WHERE id = ?").run(user.id);
+    await app.db
       .prepare("INSERT INTO notification_email_settings(user_id,enabled,mode,timezone,morning_hour) VALUES (?,1,?,?,?)")
       .run(user.id, extra.mode ?? "batched", extra.timezone ?? "UTC", extra.morningHour ?? 9);
-    const queue = (createdAt: number, kind = "assigned", payload: Record<string, unknown> = {}) => {
+    const queue = async (createdAt: number, kind = "assigned", payload: Record<string, unknown> = {}) => {
       const id = randomUUID();
-      app.db
+      await app.db
         .prepare("INSERT INTO event_queue(id,channel,user_id,kind,payload,created_at) VALUES (?,'email',?,?,?,?)")
         .run(id, user.id, kind, JSON.stringify({ entries: [{ ticketId: ticket.id }], ...payload }), createdAt);
       return id;
@@ -79,8 +85,8 @@ describe("notification email", () => {
 
   test("waits fifteen minutes then combines due events into one message per recipient", async () => {
     const f = await fixture();
-    f.queue(f.now);
-    f.queue(f.now + 60_000, "commented");
+    await f.queue(f.now);
+    await f.queue(f.now + 60_000, "commented");
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
     f.time(f.now + 15 * 60_000);
@@ -95,35 +101,37 @@ describe("notification email", () => {
   test("rechecks opt-in, active status, event preferences, and ticket access", async () => {
     const f = await fixture();
     const expired = f.now - 16 * 60_000;
-    f.queue(expired);
-    app.db.prepare("UPDATE notification_email_settings SET enabled = 0").run();
+    await f.queue(expired);
+    await app.db.prepare("UPDATE notification_email_settings SET enabled = 0").run();
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
-    app.db.prepare("UPDATE notification_email_settings SET enabled = 1").run();
-    f.queue(expired);
-    app.db.prepare("UPDATE users SET deactivated_at = ? WHERE id = ?").run(f.now, f.user.id);
+    await app.db.prepare("UPDATE notification_email_settings SET enabled = 1").run();
+    await f.queue(expired);
+    await app.db.prepare("UPDATE users SET deactivated_at = ? WHERE id = ?").run(f.now, f.user.id);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
-    app.db.prepare("UPDATE users SET deactivated_at = NULL WHERE id = ?").run(f.user.id);
-    f.queue(expired);
-    app.db.prepare("INSERT INTO notification_prefs(user_id,kind,enabled) VALUES (?,'assigned',0)").run(f.user.id);
+    await app.db.prepare("UPDATE users SET deactivated_at = NULL WHERE id = ?").run(f.user.id);
+    await f.queue(expired);
+    await app.db.prepare("INSERT INTO notification_prefs(user_id,kind,enabled) VALUES (?,'assigned',0)").run(f.user.id);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
-    app.db.prepare("DELETE FROM notification_prefs").run();
-    f.queue(expired);
-    app.db.prepare("UPDATE tickets SET purged_at = ? WHERE id = ?").run(f.now, f.ticket.id);
+    await app.db.prepare("DELETE FROM notification_prefs").run();
+    await f.queue(expired);
+    await app.db.prepare("UPDATE tickets SET purged_at = ? WHERE id = ?").run(f.now, f.ticket.id);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
     expect(
-      app.db.prepare("SELECT count(*) AS n FROM event_queue WHERE channel='email' AND delivered_at IS NULL").get(),
+      await app.db
+        .prepare("SELECT count(*) AS n FROM event_queue WHERE channel='email' AND delivered_at IS NULL")
+        .get(),
     ).toEqual({ n: 0 });
   });
 
   test("rights revoked while queued prevent disclosure", async () => {
     const f = await fixture();
-    f.queue(f.now - 16 * 60_000);
-    app.db.prepare("UPDATE users SET role = 'member' WHERE id = ?").run(f.user.id);
-    app.db.prepare("DELETE FROM access_grants").run();
+    await f.queue(f.now - 16 * 60_000);
+    await app.db.prepare("UPDATE users SET role = 'member' WHERE id = ?").run(f.user.id);
+    await app.db.prepare("DELETE FROM access_grants").run();
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
   });
@@ -131,7 +139,7 @@ describe("notification email", () => {
   test("morning digest waits until the next recipient-local morning", async () => {
     const f = await fixture({ mode: "morning", timezone: "Europe/Moscow" });
     const eventTime = Date.parse("2026-11-29T05:00:00Z");
-    f.queue(eventTime);
+    await f.queue(eventTime);
     f.time(eventTime);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
@@ -142,10 +150,10 @@ describe("notification email", () => {
 
   test("retries with backoff without storing transport diagnostics", async () => {
     const f = await fixture();
-    const id = f.queue(f.now - 16 * 60_000);
+    const id = await f.queue(f.now - 16 * 60_000);
     f.fail();
     await f.worker.run();
-    expect(app.db.prepare("SELECT attempts,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
+    expect(await app.db.prepare("SELECT attempts,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
       attempts: 1,
       last_error: "Email delivery failed",
     });
@@ -159,21 +167,21 @@ describe("notification email", () => {
 
   test("missing opted-in settings never send historical queue entries", async () => {
     const f = await fixture();
-    f.queue(f.now - 16 * 60_000);
-    app.db.prepare("DELETE FROM notification_email_settings").run();
+    await f.queue(f.now - 16 * 60_000);
+    await app.db.prepare("DELETE FROM notification_email_settings").run();
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
   });
   test("future morning rows cannot starve scheduled ready email", async () => {
     const f = await fixture({ mode: "morning" });
-    app.db.transaction(() => {
-      for (let index = 0; index < 1001; index++) f.queue(f.now);
+    await app.db.transaction(async () => {
+      for (let index = 0; index < 1001; index++) await f.queue(f.now);
     })();
-    const ready = f.queue(f.now - 24 * 3_600_000);
-    app.db.prepare("UPDATE event_queue SET next_attempt_at = ? WHERE id = ?").run(f.now, ready);
+    const ready = await f.queue(f.now - 24 * 3_600_000);
+    await app.db.prepare("UPDATE event_queue SET next_attempt_at = ? WHERE id = ?").run(f.now, ready);
     await f.worker.run();
     expect(f.sent).toHaveLength(1);
-    expect(app.db.prepare("SELECT delivered_at FROM event_queue WHERE id = ?").get(ready)).toEqual({
+    expect(await app.db.prepare("SELECT delivered_at FROM event_queue WHERE id = ?").get(ready)).toEqual({
       delivered_at: f.now,
     });
   });
@@ -182,26 +190,26 @@ describe("notification email", () => {
     const f = await fixture();
     const filterId = randomUUID();
     const subscriptionId = randomUUID();
-    app.db
+    await app.db
       .prepare(
         "INSERT INTO saved_filters(id,name,query,owner_id,created_at,updated_at) VALUES (?,'Selection','status = Backlog',?,?,?)",
       )
       .run(filterId, f.user.id, f.now, f.now);
-    app.db
+    await app.db
       .prepare(
         "INSERT INTO filter_subscriptions(id,filter_id,user_id,query_snapshot,created_at,updated_at) VALUES (?,?,?,'status = Backlog',?,?)",
       )
       .run(subscriptionId, filterId, f.user.id, f.now, f.now);
-    f.queue(f.now - 16 * 60_000, "filter_matched", {
+    await f.queue(f.now - 16 * 60_000, "filter_matched", {
       entries: [{ ticketId: f.ticket.id, filterSubscriptionId: subscriptionId }],
     });
-    app.db.prepare("UPDATE saved_filters SET query = 'status = Creation' WHERE id=?").run(filterId);
+    await app.db.prepare("UPDATE saved_filters SET query = 'status = Creation' WHERE id=?").run(filterId);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
-    f.queue(f.now - 16 * 60_000, "filter_matched", {
+    await f.queue(f.now - 16 * 60_000, "filter_matched", {
       entries: [{ ticketId: f.ticket.id, filterSubscriptionId: subscriptionId }],
     });
-    app.db.prepare("DELETE FROM filter_subscriptions WHERE id=?").run(subscriptionId);
+    await app.db.prepare("DELETE FROM filter_subscriptions WHERE id=?").run(subscriptionId);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
   });
@@ -221,7 +229,7 @@ describe("notification email", () => {
   });
   test("leases prevent competing sends and close waits for active delivery", async () => {
     const f = await fixture();
-    f.queue(f.now - 16 * 60_000);
+    await f.queue(f.now - 16 * 60_000);
     let release!: () => void;
     let entered!: () => void;
     const entering = new Promise<void>((resolve) => {
@@ -256,13 +264,15 @@ describe("notification email", () => {
     expect(closed).toBe(true);
     await owner.run();
     expect(
-      app.db.prepare("SELECT count(*) AS n FROM event_queue WHERE channel='email' AND delivered_at IS NULL").get(),
+      await app.db
+        .prepare("SELECT count(*) AS n FROM event_queue WHERE channel='email' AND delivered_at IS NULL")
+        .get(),
     ).toEqual({ n: 0 });
   });
 
   test("a replacement reclaims expired delivery and the previous owner cannot schedule a retry", async () => {
     const f = await fixture();
-    const id = f.queue(f.now - 16 * 60_000);
+    const id = await f.queue(f.now - 16 * 60_000);
     let started!: (message: EmailMessage) => void;
     let failDelivery!: (error: Error) => void;
     const pending = new Promise<EmailMessage>((resolve) => {
@@ -288,22 +298,24 @@ describe("notification email", () => {
     expect(f.sent.map(({ messageId }) => messageId)).toEqual([message.messageId]);
     failDelivery(new Error("worker lost"));
     await delivery;
-    expect(app.db.prepare("SELECT delivered_at,attempts,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
-      delivered_at: replacementTime,
-      attempts: 2,
-      last_error: null,
-    });
+    expect(await app.db.prepare("SELECT delivered_at,attempts,last_error FROM event_queue WHERE id=?").get(id)).toEqual(
+      {
+        delivered_at: replacementTime,
+        attempts: 2,
+        last_error: null,
+      },
+    );
   });
 
   test("an expired final attempt exhausts the retry budget", async () => {
     const f = await fixture();
-    const id = f.queue(f.now - 16 * 60_000);
-    app.db
+    const id = await f.queue(f.now - 16 * 60_000);
+    await app.db
       .prepare("UPDATE event_queue SET attempts=10,lease_until=?,next_attempt_at=? WHERE id=?")
       .run(f.now, f.now - 5000, id);
     await f.worker.run();
     expect(f.sent).toHaveLength(0);
-    expect(app.db.prepare("SELECT lease_until,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
+    expect(await app.db.prepare("SELECT lease_until,last_error FROM event_queue WHERE id=?").get(id)).toEqual({
       lease_until: null,
       last_error: "Email retries exhausted",
     });

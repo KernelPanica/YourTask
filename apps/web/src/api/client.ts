@@ -1,4 +1,4 @@
-import { decodeApiError } from "../sdk/api-error.js";
+import { createWorkspaceClient, decodeApiError } from "@yourworkspace/client";
 import { CSRF_HEADER, ERROR_CODES, type ErrorCode, type Problem } from "@yourtask/contracts";
 
 /** Ошибка API в едином формате (docs/adr/0004): интерфейс показывает текст по `code`. */
@@ -19,6 +19,7 @@ export function isErrorCode(value: unknown): value is ErrorCode {
 
 let csrfToken: string | null = null;
 let sessionExpired = false;
+const http = createWorkspaceClient({ csrf: () => csrfToken, csrfHeader: CSRF_HEADER });
 export function setSessionExpired(expired: boolean) {
   sessionExpired = expired;
 }
@@ -28,16 +29,13 @@ export function setCsrfToken(token: string | null) {
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (sessionExpired) throw new ApiError(401, "unauthenticated");
-  const method = (init.method ?? "GET").toUpperCase();
   let response: Response;
   try {
-    response = await fetch(path, {
-      credentials: "same-origin",
+    response = await http.request(path, {
       ...init,
       headers: {
         Accept: "application/json",
         ...(init.body ? { "Content-Type": "application/json" } : {}),
-        ...(method !== "GET" && csrfToken ? { [CSRF_HEADER]: csrfToken } : {}),
         ...init.headers,
       },
     });
@@ -82,12 +80,14 @@ export function reportClientError(message: string, stack?: string) {
   } catch {
     // ниже — запасной путь
   }
-  void fetch("/api/v1/client-errors", {
-    method: "POST",
-    body,
-    headers: { "Content-Type": "application/json" },
-    keepalive: true,
-  }).catch(() => undefined);
+  void http
+    .request("/api/v1/client-errors", {
+      method: "POST",
+      body,
+      headers: { "Content-Type": "application/json" },
+      keepalive: true,
+    })
+    .catch(() => undefined);
 }
 
 export function installClientErrorReporting() {

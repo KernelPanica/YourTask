@@ -12,7 +12,7 @@ import "./backup-settings.css";
 export function BackupSettingsPage() {
   const { t } = useI18n();
   const me = useMe();
-  const allowed = me.data?.user.role === "superadmin" && !me.data.lens;
+  const allowed = me.data?.user.role === "superadmin" && me.data.session.mfa;
   const settings = useBackupSettings(allowed);
   if (me.isPending) return <Loading />;
   if (!allowed) return <ErrorState error={new ApiError(403, "forbidden")} />;

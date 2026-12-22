@@ -18,7 +18,7 @@ import { useFields, useResetScheme, useSaveScheme, useScheme, useSpaces, useTick
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, ReadOnlyNote, useErrorText, useCanAdministerTask } from "../directory/shared";
 import { TypeMark } from "./shared";
 
 type Draft = Omit<WorkflowStatusInput, "category"> & { draftId: string; category: StatusCategory | "" };
@@ -159,7 +159,7 @@ function SchemeEditor({
           noTransitions: "No other statuses",
           unnamed: "Unnamed status",
         };
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const fields = useFields();
   const save = useSaveScheme();
   const reset = useResetScheme();

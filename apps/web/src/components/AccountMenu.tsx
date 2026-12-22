@@ -7,8 +7,8 @@ import type { User } from "@yourtask/contracts";
 import { useLogout } from "../api/hooks";
 import { useI18n } from "../i18n";
 import { useErrorText } from "../features/directory/shared";
-import { bindShellMenu, renderAvatar, renderProfileMenu } from "../sdk/shell-ui.js";
-import "../sdk/shell-ui.css";
+import { bindShellMenu, renderAvatar, renderProfileMenu } from "@yourworkspace/shell-ui";
+import "@yourworkspace/shell-ui/styles.css";
 import "./account-menu.css";
 
 export function AccountMenu({ user, onOpen }: { user: User; onOpen(): void }) {

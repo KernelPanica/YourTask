@@ -156,6 +156,24 @@ describe("directory", () => {
     expect(screen.getByRole("heading", { name: "Пётр" })).toBeInTheDocument();
   });
 
+  test("opening a profile from a scrolled directory starts the new page at its heading", async () => {
+    mockApi({
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru", "member") }),
+      "GET /api/v1/people": () => ({ status: 200, body: people }),
+      "GET /api/v1/people/p1": () => ({ status: 200, body: person }),
+    });
+    renderApp("/people");
+    const link = await screen.findByRole("link", { name: "Пётр" });
+    document.documentElement.scrollTop = 470;
+    try {
+      await userEvent.click(link);
+      await screen.findByRole("heading", { name: "Пётр", level: 1 });
+      expect(document.documentElement.scrollTop).toBe(0);
+    } finally {
+      document.documentElement.scrollTop = 0;
+    }
+  });
+
   test("people list hides the deactivated until asked and has no add form", async () => {
     const calls = mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru", "superadmin") }),
@@ -215,7 +233,7 @@ describe("directory", () => {
     });
   });
 
-  test("changing a guild lead sends leadId", async () => {
+  test("administrators explicitly designate game design separately from the guild name", async () => {
     const calls = mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru", "superadmin") }),
       "GET /api/v1/guilds/w1": () => ({ status: 200, body: guilds.items[0] }),
@@ -226,10 +244,14 @@ describe("directory", () => {
     const lead = await screen.findByLabelText("Лид");
     await waitFor(() => expect(within(lead).getByRole("option", { name: "Нина" })).toBeInTheDocument());
     await userEvent.selectOptions(lead, "p2");
+    const design = screen.getByRole("checkbox", { name: /Геймдизайн/ });
+    expect(design).not.toBeChecked();
+    await userEvent.click(design);
     await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(calls.some((call) => call.method === "PATCH")).toBe(true));
     expect(JSON.parse(String(calls.find((call) => call.method === "PATCH")?.init?.body))).toMatchObject({
       leadId: "p2",
+      isGameDesign: true,
     });
   });
 
@@ -240,7 +262,7 @@ describe("directory", () => {
       "GET /api/v1/people": () => ({ status: 200, body: people }),
     });
     renderApp("/guilds/w1");
-    expect(await screen.findByText("Only a superadmin can change the directory.")).toBeInTheDocument();
+    expect(await screen.findByText("You have read access to this directory.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Lead")).toBeDisabled();
   });

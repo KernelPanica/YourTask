@@ -39,7 +39,7 @@ RUN if [ "$YWS_CACHE_TYPE" = redis ] || [ "$YWS_SESSION_TYPE" = redis ]; then np
     && node tools/install-sessions.mjs --type "$YWS_SESSION_TYPE" \
     && node tools/install-database.mjs --type "$YWS_DATABASE_TYPE" \
     && if [ "$YWS_CACHE_TYPE" != redis ] && [ "$YWS_SESSION_TYPE" != redis ]; then rm -rf node_modules/@redis/client; fi \
-    && if [ "$YWS_DATABASE_TYPE" = postgres ]; then npm ci --prefix tools/database-postgres --omit=dev --ignore-scripts && cp -a tools/database-postgres/node_modules/* node_modules/ && rm -rf node_modules/better-sqlite3 node_modules/bindings node_modules/file-uri-to-path apps/api/drizzle; else rm -rf apps/api/postgres; fi
+    && if [ "$YWS_DATABASE_TYPE" = postgres ]; then npm ci --prefix tools/database-postgres --omit=dev --ignore-scripts && cp -a tools/database-postgres/node_modules/* node_modules/ && rm -rf node_modules/better-sqlite3 node_modules/bindings node_modules/file-uri-to-path apps/api/drizzle; else rm -rf apps/api/postgres node_modules/@yourworkspace/postgres apps/api/node_modules/@yourworkspace/postgres node_modules/pg; fi
 
 # Only selected migrations and recovery assets cross the runtime stage boundary.
 COPY tools/database-postgres/snapshot.mjs tools/database-postgres/libpq-options.json /tmp/

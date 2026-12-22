@@ -1,9 +1,10 @@
+import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { FIELD_KINDS, type FieldKind, type TicketField, type TicketFieldInput } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireAuth, requireSuperadmin, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import { createdAsTest, idParams, isUniqueViolation, nameSchema, visibleSql } from "../directory/common.js";
 import { normalizeLabels, placeholders, systemKey, writeLabels } from "./common.js";
 
@@ -58,14 +59,14 @@ const invalid = (field: string, message: string, detail = message) => {
 };
 
 export function fieldService(db: Database) {
-  function hydrate(rows: FieldRow[]): TicketField[] {
+  async function hydrate(rows: FieldRow[]): Promise<TicketField[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
-    const options = db
+    const options = (await db
       .prepare(
         `SELECT id, field_id AS "fieldId", label FROM ticket_field_options WHERE field_id IN (${placeholders(ids)}) ORDER BY position`,
       )
-      .all(...ids) as { id: string; fieldId: string; label: string }[];
+      .all(...ids)) as { id: string; fieldId: string; label: string }[];
     return rows.map((row) => ({
       id: row.id,
       key: row.key,
@@ -82,17 +83,21 @@ export function fieldService(db: Database) {
   const select = "SELECT id, key, name, kind, multiple, scale_id, dimension_id, is_system FROM ticket_fields";
 
   const service = {
-    list(viewer: UserRow) {
-      return hydrate(
-        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`).all() as FieldRow[],
+    async list(viewer: UserRow) {
+      return await hydrate(
+        (await db
+          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`)
+          .all()) as FieldRow[],
       );
     },
-    get(viewer: UserRow, id: string) {
-      const row = db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as FieldRow | undefined;
+    async get(viewer: UserRow, id: string) {
+      const row = (await db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
+        | FieldRow
+        | undefined;
       if (!row) throw new AppError(404, "not_found", "Field not found");
-      return hydrate([row])[0] as TicketField;
+      return (await hydrate([row]))[0] as TicketField;
     },
-    create(viewer: UserRow, input: TicketFieldInput) {
+    async create(viewer: UserRow, input: TicketFieldInput) {
       const options = normalizeLabels(input.options ?? []);
       if (input.kind === "list" && options.length === 0) invalid("options", "a list needs at least one value");
       if (input.kind !== "list" && options.length) invalid("options", "only a list has values");
@@ -100,14 +105,14 @@ export function fieldService(db: Database) {
         invalid("multiple", "only a list or a person can be multiple");
       if (input.kind === "estimate") {
         if (!input.scaleId) invalid("scaleId", "an estimate field needs a scale");
-        const scale = db
+        const scale = await db
           .prepare(`SELECT id FROM estimate_scales WHERE id = ? AND ${visibleSql(viewer)}`)
           .get(input.scaleId);
         if (!scale) invalid("scaleId", "unknown scale");
       } else if (input.scaleId) invalid("scaleId", "only an estimate field has a scale");
       if (input.kind === "dimension") {
         if (!input.dimensionId) invalid("dimensionId", "a dimension field needs a dimension");
-        const dimension = db
+        const dimension = await db
           .prepare(`SELECT id FROM dimensions WHERE id = ? AND ${visibleSql(viewer)}`)
           .get(input.dimensionId);
         if (!dimension) invalid("dimensionId", "unknown dimension");
@@ -117,54 +122,56 @@ export function fieldService(db: Database) {
       const now = Date.now();
       const key = systemKey(input.name, input.key, "field");
       try {
-        db.transaction(() => {
-          db.prepare(
-            `INSERT INTO ticket_fields (id, key, name, kind, multiple, scale_id, dimension_id, is_system, is_test, created_at, updated_at)
+        await db.transaction(async () => {
+          await db
+            .prepare(
+              `INSERT INTO ticket_fields (id, key, name, kind, multiple, scale_id, dimension_id, is_system, is_test, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-          ).run(
-            id,
-            key,
-            input.name.trim(),
-            input.kind,
-            input.multiple ? 1 : 0,
-            input.kind === "estimate" ? input.scaleId : null,
-            input.kind === "dimension" ? input.dimensionId : null,
-            createdAsTest(viewer),
-            now,
-            now,
-          );
-          if (input.kind === "list") writeLabels(db, "ticket_field_options", "field_id", id, options);
+            )
+            .run(
+              id,
+              key,
+              input.name.trim(),
+              input.kind,
+              input.multiple ? 1 : 0,
+              input.kind === "estimate" ? input.scaleId : null,
+              input.kind === "dimension" ? input.dimensionId : null,
+              createdAsTest(viewer),
+              now,
+              now,
+            );
+          if (input.kind === "list") await writeLabels(db, "ticket_field_options", "field_id", id, options);
         })();
       } catch (error) {
         if (isUniqueViolation(error)) throw new AppError(409, "conflict", `Field system name "${key}" is already used`);
         throw error;
       }
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    update(viewer: UserRow, id: string, patch: { name?: string; options?: string[]; multiple?: boolean }) {
-      const current = service.get(viewer, id);
+    async update(viewer: UserRow, id: string, patch: { name?: string; options?: string[]; multiple?: boolean }) {
+      const current = await service.get(viewer, id);
       if (patch.options && current.kind !== "list") invalid("options", "only a list has values");
       if (patch.multiple !== undefined && !["list", "person"].includes(current.kind)) {
         invalid("multiple", "only a list or a person can be multiple");
       }
       const options = patch.options ? normalizeLabels(patch.options) : undefined;
       if (options && options.length === 0) invalid("options", "a list needs at least one value");
-      db.transaction(() => {
+      await db.transaction(async () => {
         if (patch.name !== undefined)
-          db.prepare("UPDATE ticket_fields SET name = ? WHERE id = ?").run(patch.name.trim(), id);
+          await db.prepare("UPDATE ticket_fields SET name = ? WHERE id = ?").run(patch.name.trim(), id);
         if (patch.multiple !== undefined)
-          db.prepare("UPDATE ticket_fields SET multiple = ? WHERE id = ?").run(Number(patch.multiple), id);
-        if (options) writeLabels(db, "ticket_field_options", "field_id", id, options);
-        db.prepare("UPDATE ticket_fields SET updated_at = ? WHERE id = ?").run(Date.now(), id);
+          await db.prepare("UPDATE ticket_fields SET multiple = ? WHERE id = ?").run(Number(patch.multiple), id);
+        if (options) await writeLabels(db, "ticket_field_options", "field_id", id, options);
+        await db.prepare("UPDATE ticket_fields SET updated_at = ? WHERE id = ?").run(Date.now(), id);
       })();
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    remove(viewer: UserRow, id: string) {
-      const field = service.get(viewer, id);
+    async remove(viewer: UserRow, id: string) {
+      const field = await service.get(viewer, id);
       if (field.system) throw new AppError(409, "conflict", "System fields cannot be deleted");
-      const types = db
+      const types = (await db
         .prepare("SELECT t.name FROM ticket_type_fields f JOIN ticket_types t ON t.id = f.type_id WHERE f.field_id = ?")
-        .all(id) as { name: string }[];
+        .all(id)) as { name: string }[];
       if (types.length) {
         throw new AppError(
           409,
@@ -172,7 +179,7 @@ export function fieldService(db: Database) {
           `Remove the field from types first: ${types.map((type) => type.name).join(", ")}`,
         );
       }
-      db.prepare("DELETE FROM ticket_fields WHERE id = ?").run(id);
+      await db.prepare("DELETE FROM ticket_fields WHERE id = ?").run(id);
     },
   };
   return service;
@@ -194,13 +201,13 @@ export const fieldRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         },
       },
     },
-    async (request) => ({ items: fields.list(requireAuth(request).user) }),
+    async (request) => ({ items: await fields.list(requireAuth(request).user) }),
   );
 
   app.get(
     "/api/v1/fields/:id",
     { schema: { tags, summary: "One field", params: idParams, response: { 200: fieldSchema, ...problemResponses } } },
-    async (request) => fields.get(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await fields.get(requireAuth(request).user, (request.params as { id: string }).id),
   );
 
   app.post(
@@ -208,7 +215,7 @@ export const fieldRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Create a field (superadmin)",
+        summary: "Create a field (application administrator)",
         description: "`key` is the Latin system name for TQL; made from the name when omitted.",
         body: {
           type: "object",
@@ -228,8 +235,8 @@ export const fieldRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      const field = fields.create(user, request.body as TicketFieldInput);
+      const { user } = await requireAdministrator(request, db);
+      const field = await fields.create(user, request.body as TicketFieldInput);
       request.log.info({ adminId: user.id, fieldId: field.id, kind: field.kind }, "Field created");
       return reply.code(201).send(field);
     },
@@ -241,7 +248,7 @@ export const fieldRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       schema: {
         tags,
         summary:
-          "Rename a field, change list values or multiple choice (superadmin). Kind, system name, scale and dimension are fixed.",
+          "Rename a field, change list values or multiple choice (application administrator). Kind, system name, scale and dimension are fixed.",
         params: idParams,
         body: {
           type: "object",
@@ -253,8 +260,8 @@ export const fieldRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return fields.update(user, (request.params as { id: string }).id, request.body as { name?: string });
+      const { user } = await requireAdministrator(request, db);
+      return await fields.update(user, (request.params as { id: string }).id, request.body as { name?: string });
     },
   );
 
@@ -263,14 +270,14 @@ export const fieldRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Delete a custom field that no type uses (superadmin)",
+        summary: "Delete a custom field that no type uses (application administrator)",
         params: idParams,
         response: { 204: { type: "null" }, ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      fields.remove(user, (request.params as { id: string }).id);
+      const { user } = await requireAdministrator(request, db);
+      await fields.remove(user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );

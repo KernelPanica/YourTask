@@ -1,27 +1,40 @@
 import { fileURLToPath } from "node:url";
-import type BetterSqlite3 from "better-sqlite3";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { BetterSQLiteSession } from "drizzle-orm/better-sqlite3/session";
-import { BaseSQLiteDatabase, SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
-import {
-  type ExtractTablesWithRelations,
-  createTableRelationsHelpers,
-  extractTablesRelationalConfig,
-} from "drizzle-orm/relations";
+import { drizzle, type SqliteRemoteDatabase } from "drizzle-orm/sqlite-proxy";
 import * as schema from "./schema.js";
+import type { PostgresDatabase } from "./postgres.js";
+import type { SqliteDatabase } from "./sqlite.js";
+
 export { openDatabase, migrate } from "./installed-database.js";
-export type Database = BetterSqlite3.Database;
-export type Orm = BetterSQLite3Database<typeof schema>;
-// Both installed adapters expose synchronous prepared statements. Construct the
-// session around that client so loading the ORM does not import a native driver.
-const tables = extractTablesRelationalConfig<ExtractTablesWithRelations<typeof schema>>(
-  schema,
-  createTableRelationsHelpers,
-);
-const relations = { fullSchema: schema, schema: tables.tables, tableNamesMap: tables.tableNamesMap };
-export function orm(db: Database): Orm {
-  const dialect = new SQLiteSyncDialect();
-  const session = new BetterSQLiteSession<typeof schema, typeof relations.schema>(db, dialect, relations);
-  return new BaseSQLiteDatabase<"sync", BetterSqlite3.RunResult, typeof schema>("sync", dialect, session, relations);
+export type Database = SqliteDatabase | PostgresDatabase;
+
+type Statements = Pick<SqliteRemoteDatabase<typeof schema>, "select" | "insert" | "update" | "delete">;
+export interface Orm extends Statements {
+  transaction<T>(callback: () => T | Promise<T>): Promise<T>;
 }
+
+/** Drizzle's async driver compiles the product's positional queries without loading SQLite in PG builds.
+ * The connection owns transaction boundaries, including calls made through the query builder. */
+export function orm(db: Database): Orm {
+  const builder = drizzle(
+    async (sql, params, method) => {
+      const statement = db.prepare(sql);
+      if (method === "run") {
+        await statement.run(...params);
+        return { rows: [] };
+      }
+      const raw = statement.raw();
+      if (method === "get") return { rows: (await raw.get(...params)) as unknown[] };
+      return { rows: await raw.all(...params) };
+    },
+    { schema },
+  );
+  return {
+    select: builder.select.bind(builder),
+    insert: builder.insert.bind(builder),
+    update: builder.update.bind(builder),
+    delete: builder.delete.bind(builder),
+    transaction: (callback) => db.transaction(callback)(),
+  };
+}
+
 export const migrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));

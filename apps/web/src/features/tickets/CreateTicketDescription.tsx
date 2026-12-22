@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { TicketMarkdownEditor } from "./TicketMarkdownEditor";
 import "./create-description.css";
+import "./ticket-detail.css";
 
 export const DESCRIPTION_LIMIT = 100_000;
 
@@ -47,7 +48,7 @@ export function CreateTicketDescription({
         </span>
         {!open && (
           <span className="create-description__preview" aria-hidden="true">
-            {value || (locale === "ru" ? "Добавить описание…" : "Add a description…")}
+            {value || (locale === "ru" ? "Контекст и ожидаемый результат" : "Context and expected result")}
           </span>
         )}
       </button>

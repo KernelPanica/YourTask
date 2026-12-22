@@ -12,7 +12,7 @@ import type { Database } from "../db/index.js";
 import { AppError } from "../errors.js";
 import { recordSecurityEvent, type SecurityActor } from "../security/audit.js";
 import { maintenanceService } from "../maintenance.js";
-import { withBackupStage } from "./sdk-backup-stage.js";
+import { withBackupStage } from "@yourworkspace/service/backup-stage";
 
 export interface BackupConfig {
   destination: string;
@@ -54,6 +54,7 @@ const systemActor = { id: null, name: "Backup scheduler" };
 /** Copy SQLite and attachment bytes only after the caller has acquired and drained maintenance. */
 async function stageSnapshot(db: Database, attachmentsPath: string, staging: string, signal?: AbortSignal) {
   const database = join(staging, "yourtask.db");
+  if (db.dialect !== "sqlite") throw new Error("SQLite backup requires an integrated database");
   await db.backup(database, {
     progress() {
       signal?.throwIfAborted();
@@ -124,29 +125,30 @@ async function stageSnapshot(db: Database, attachmentsPath: string, staging: str
 
 /** Direct staging is also a live backup entrypoint and must fence all application processes. */
 export async function stageBackup(db: Database, attachmentsPath: string, staging: string, signal?: AbortSignal) {
-  const maintenance = maintenanceService(db);
-  const token = maintenance.acquireBackup();
+  const maintenance = await maintenanceService(db);
+  const token = await maintenance.acquireBackup();
   try {
     await maintenance.drain(signal);
     await stageSnapshot(db, attachmentsPath, staging, signal);
   } finally {
-    maintenance.releaseBackup(token);
+    await maintenance.releaseBackup(token);
   }
 }
 
-export function backupService(
+export async function backupService(
   db: Database,
   config: BackupConfig,
   databasePath: string,
   attachmentsPath: string,
   databaseUrl?: string,
 ) {
-  const maintenance = maintenanceService(db);
+  const maintenance = await maintenanceService(db);
   let active: Promise<void> | undefined;
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
-  const row = () => db.prepare("SELECT * FROM backup_settings WHERE id = 1").get() as Row;
+  let scheduledTick: Promise<void> | undefined;
+  const row = async () => (await db.prepare("SELECT * FROM backup_settings WHERE id = 1").get()) as Row;
   const configured = () => {
     try {
       if (!config.destination || !config.keyFile || !config.offHost || databasePath === ":memory:") return false;
@@ -169,8 +171,8 @@ export function backupService(
       return false;
     }
   };
-  function state(now = Date.now()): BackupState {
-    const saved = row();
+  async function state(now = Date.now()): Promise<BackupState> {
+    const saved = await row();
     const ready = configured();
     let nextRunAt: string | null = null;
     if (saved.enabled && ready) {
@@ -193,7 +195,7 @@ export function backupService(
       destinationLabel: config.destination ? basename(resolve(config.destination)) : null,
     };
   }
-  function patch(input: Partial<BackupSettings>, actor: SecurityActor) {
+  async function patch(input: Partial<BackupSettings>, actor: SecurityActor) {
     if (
       (input.enabled !== undefined && typeof input.enabled !== "boolean") ||
       (input.hourUtc !== undefined && (!Number.isInteger(input.hourUtc) || input.hourUtc < 0 || input.hourUtc > 23)) ||
@@ -201,17 +203,19 @@ export function backupService(
         (!Number.isInteger(input.retentionDays) || input.retentionDays < 1 || input.retentionDays > 365))
     )
       throw new AppError(400, "validation_failed", "Invalid backup schedule");
-    db.transaction(() => {
-      db.prepare(
-        "UPDATE backup_settings SET enabled = coalesce(?, enabled), hour_utc = coalesce(?, hour_utc), retention_days = coalesce(?, retention_days) WHERE id = 1",
-      ).run(
-        input.enabled === undefined ? null : Number(input.enabled),
-        input.hourUtc ?? null,
-        input.retentionDays ?? null,
-      );
-      recordSecurityEvent(db, actor, "backup.settings", { ...input });
+    await db.transaction(async () => {
+      await db
+        .prepare(
+          "UPDATE backup_settings SET enabled = coalesce(?, enabled), hour_utc = coalesce(?, hour_utc), retention_days = coalesce(?, retention_days) WHERE id = 1",
+        )
+        .run(
+          input.enabled === undefined ? null : Number(input.enabled),
+          input.hourUtc ?? null,
+          input.retentionDays ?? null,
+        );
+      await recordSecurityEvent(db, actor, "backup.settings", { ...input });
     })();
-    return state();
+    return await state();
   }
   async function execute(actor: SecurityActor, token: string) {
     try {
@@ -292,35 +296,37 @@ export function backupService(
         });
         return name;
       });
-      const cutoff = Date.now() - row().retention_days * 86_400_000;
+      const cutoff = Date.now() - (await row()).retention_days * 86_400_000;
       for (const file of readdirSync(config.destination)) {
         if (!/^yourtask-auto-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.tar\.gpg$/.test(file)) continue;
         const path = join(config.destination, file);
         const info = lstatSync(path);
         if (info.isFile() && info.mtimeMs < cutoff) unlinkSync(path);
       }
-      db.prepare("UPDATE backup_settings SET last_success_at = ?, last_error = NULL WHERE id = 1").run(Date.now());
-      recordSecurityEvent(db, actor, "backup.completed", { archive: name });
+      await db
+        .prepare("UPDATE backup_settings SET last_success_at = ?, last_error = NULL WHERE id = 1")
+        .run(Date.now());
+      await recordSecurityEvent(db, actor, "backup.completed", { archive: name });
     } catch (error) {
       const safeOption =
         error instanceof Error &&
         /^Unsupported PostgreSQL backup connection option: (?:[A-Za-z0-9_.?-]{1,96}|\(empty\))$/.test(error.message)
           ? error.message
           : null;
-      db.prepare("UPDATE backup_settings SET last_error = ? WHERE id = 1").run(
-        stopped ? "backup_interrupted" : (safeOption ?? "backup_failed"),
-      );
-      recordSecurityEvent(db, actor, "backup.failed", { reason: stopped ? "shutdown" : "operation_failed" });
+      await db
+        .prepare("UPDATE backup_settings SET last_error = ? WHERE id = 1")
+        .run(stopped ? "backup_interrupted" : (safeOption ?? "backup_failed"));
+      await recordSecurityEvent(db, actor, "backup.failed", { reason: stopped ? "shutdown" : "operation_failed" });
     } finally {
       try {
-        db.prepare("UPDATE backup_settings SET running_since = NULL WHERE id = 1").run();
+        await db.prepare("UPDATE backup_settings SET running_since = NULL WHERE id = 1").run();
       } finally {
-        maintenance.releaseBackup(token);
+        await maintenance.releaseBackup(token);
         controller = undefined;
       }
     }
   }
-  function run(actor: SecurityActor = systemActor, scheduledDay?: string) {
+  async function run(actor: SecurityActor = systemActor, scheduledDay?: string) {
     if (stopped) throw new AppError(503, "integration_unavailable", "Backup runner is stopping");
     if (!configured())
       throw new AppError(
@@ -330,33 +336,35 @@ export function backupService(
       );
     const now = Date.now();
     let token: string;
-    db.transaction(() => {
-      const claim = db
-        .prepare(
-          "UPDATE backup_settings SET running_since = ?, last_run_at = ?, last_error = NULL, last_scheduled_day = coalesce(?, last_scheduled_day) WHERE id = 1 AND running_since IS NULL",
-        )
-        .run(now, now, scheduledDay ?? null);
-      if (!claim.changes) throw new AppError(409, "conflict", "A backup is already running");
-      token = maintenance.acquireBackup();
-      recordSecurityEvent(db, actor, "backup.started", { scheduled: scheduledDay !== undefined });
-    }).immediate();
+    await db
+      .transaction(async () => {
+        const claim = await db
+          .prepare(
+            "UPDATE backup_settings SET running_since = ?, last_run_at = ?, last_error = NULL, last_scheduled_day = coalesce(?, last_scheduled_day) WHERE id = 1 AND running_since IS NULL",
+          )
+          .run(now, now, scheduledDay ?? null);
+        if (!claim.changes) throw new AppError(409, "conflict", "A backup is already running");
+        token = await maintenance.acquireBackup();
+        await recordSecurityEvent(db, actor, "backup.started", { scheduled: scheduledDay !== undefined });
+      })
+      .immediate();
     active = Promise.resolve()
       .then(() => execute(actor, token))
       .catch(() => undefined)
       .finally(() => {
         active = undefined;
       });
-    return state();
+    return await state();
   }
-  function tick(now = Date.now()) {
-    const saved = row(),
+  async function tick(now = Date.now()) {
+    const saved = await row(),
       date = new Date(now),
       day = date.toISOString().slice(0, 10);
     // A crashed runner cannot hold the scheduler beyond its maximum execution window.
     if (saved.running_since !== null && now - saved.running_since > 4 * 60 * 60_000 && !active)
-      db.prepare(
-        "UPDATE backup_settings SET running_since = NULL, last_error = 'backup_interrupted' WHERE id = 1",
-      ).run();
+      await db
+        .prepare("UPDATE backup_settings SET running_since = NULL, last_error = 'backup_interrupted' WHERE id = 1")
+        .run();
     if (
       !stopped &&
       saved.enabled &&
@@ -365,7 +373,7 @@ export function backupService(
       saved.last_scheduled_day !== day &&
       configured()
     )
-      run(systemActor, day);
+      await run(systemActor, day);
   }
   return {
     state,
@@ -373,19 +381,23 @@ export function backupService(
     run,
     tick,
     start() {
-      if (timer) return;
+      if (timer || stopped) return;
       timer = setInterval(() => {
-        try {
-          tick();
-        } catch {
-          /* Persisted state is checked on the next tick. */
-        }
+        if (scheduledTick) return;
+        scheduledTick = tick()
+          .catch(() => {
+            /* Persisted state is checked on the next tick. */
+          })
+          .finally(() => {
+            scheduledTick = undefined;
+          });
       }, 60_000);
       timer.unref();
     },
     async stop() {
       stopped = true;
       if (timer) clearInterval(timer);
+      await scheduledTick;
       controller?.abort();
       await active;
     },

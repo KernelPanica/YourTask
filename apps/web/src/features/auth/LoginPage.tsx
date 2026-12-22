@@ -1,6 +1,6 @@
 import { ProviderLoginPage } from "@yourworkspace/ui";
 import { isTaskLoginScreen } from "@yourtask/contracts";
-import { safeLoginReturn } from "../../sdk/return-path";
+import { safeLoginReturn } from "@yourworkspace/client/return-path";
 import { useSearchParams } from "react-router-dom";
 import { api, isErrorCode } from "../../api/client";
 import { AppBar } from "../../components/AppBar";

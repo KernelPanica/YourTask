@@ -15,23 +15,25 @@ import type { Database } from "./index.js";
 export const databaseType = "postgres";
 export function openDatabase(_path: string, url?: string): Database {
  if (!url) throw Error("This image requires YOURTASK_DATABASE_TYPE=postgres and YOURTASK_DATABASE_URL");
- return new PostgresDatabase(url) as unknown as Database;
+ return new PostgresDatabase(url);
 }
-export function migrate(db: Database): void { migratePostgres(db as unknown as PostgresDatabase); }
+export async function migrate(db:Database){ if(db.dialect!=="postgres") throw Error("PostgreSQL required"); await migratePostgres(db); }
 `
-    : `import { openDatabase as openSqlite, migrate } from "./sqlite.js";
+    : `import { openDatabase as openSqlite } from "./sqlite.js";
+import type {Database} from "./index.js";
 export const databaseType = "integrated";
-export { migrate };
-export function openDatabase(path: string, url?: string) {
+export async function migrate(db:Database){if(db.dialect!=="sqlite") throw Error("SQLite required"); await db.migrate();}
+export function openDatabase(path: string, url?: string):Database {
  if (url) throw Error("This image contains the integrated database; select a PostgreSQL image");
  return openSqlite(path);
 }
 `;
 await writeFile(join(root, "apps/api/src/db/installed-database.ts"), source);
-const files =
-  type === "postgres"
-    ? ["sqlite"]
-    : ["postgres", "postgres-migrations", "sdk-postgres-transport", "sdk-postgres-migration-ledger"];
+const files = [
+  "sdk-postgres-async-transport",
+  "sdk-postgres-migration-ledger",
+  ...(type === "postgres" ? ["sqlite"] : ["postgres", "postgres-migrations"]),
+];
 for (const name of files)
   for (const ext of ["js", "d.ts", "js.map", "d.ts.map"])
     await rm(join(root, "apps/api/dist/db", name + "." + ext), { force: true });

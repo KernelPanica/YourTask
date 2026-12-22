@@ -1,3 +1,4 @@
+import { mapSeries } from "../db/series.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -15,9 +16,9 @@ import { requireAuth, type UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
 import { createdAsTest, isUniqueViolation, visibleSql } from "../directory/common.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import { ticketService } from "../tickets/service.js";
-import { tqlService } from "../tickets/tql.js";
+import { tqlService } from "../tickets/tql-service.js";
 import { boardService } from "./service.js";
 
 type ParameterKind = "team" | "guild";
@@ -69,39 +70,40 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
   const boards = boardService(db, keyPrefix);
   const access = accessService(db);
   const tql = tqlService(db, ticketService(db, keyPrefix));
-  const row = (id: string) =>
-    db.prepare("SELECT * FROM board_templates WHERE id = ?").get(id) as TemplateRow | undefined;
-  const canEdit = (viewer: UserRow, spaceId: string) => access.spaceRights(viewer, spaceId).has("boards_space");
-  const requireEdit = (viewer: UserRow, spaceId: string) => {
-    requireVisibleSpace(db, viewer, spaceId);
-    if (!canEdit(viewer, spaceId)) {
+  const row = async (id: string) =>
+    (await db.prepare("SELECT * FROM board_templates WHERE id = ?").get(id)) as TemplateRow | undefined;
+  const canEdit = async (viewer: UserRow, spaceId: string) =>
+    (await access.spaceRights(viewer, spaceId)).has("boards_space");
+  const requireEdit = async (viewer: UserRow, spaceId: string) => {
+    await requireVisibleSpace(db, viewer, spaceId);
+    if (!(await canEdit(viewer, spaceId))) {
       throw new AppError(403, "forbidden", "Board templates need the «Configure space boards» right");
     }
   };
-  const load = (viewer: UserRow, id: string) => {
-    const current = row(id);
+  const load = async (viewer: UserRow, id: string) => {
+    const current = await row(id);
     if (!current || (current.is_test && !viewer.isTest))
       throw new AppError(404, "not_found", "Board template not found");
-    requireVisibleSpace(db, viewer, current.space_id);
+    await requireVisibleSpace(db, viewer, current.space_id);
     return current;
   };
-  const output = (viewer: UserRow, current: TemplateRow) => ({
+  const output = async (viewer: UserRow, current: TemplateRow) => ({
     id: current.id,
     name: current.name,
     spaceId: current.space_id,
     parameterKind: current.parameter_kind,
     version: current.version,
     config: JSON.parse(current.config) as BoardTemplateConfig,
-    canEdit: canEdit(viewer, current.space_id),
+    canEdit: await canEdit(viewer, current.space_id),
     createdAt: new Date(current.created_at).toISOString(),
   });
-  const parse = (query: string): TqlQuery => {
+  const parse = async (query: string): Promise<TqlQuery> => {
     try {
-      const fields = db.prepare("SELECT key FROM ticket_fields").all() as { key: string }[];
+      const fields = (await db.prepare("SELECT key FROM ticket_fields").all()) as { key: string }[];
       return parseTql(query, { customFields: fields.map((field) => field.key) });
     } catch (error) {
       // Board filters also permit plain text search through the canonical search parser.
-      if (error instanceof TqlError) return tql.parse(query);
+      if (error instanceof TqlError) return await tql.parse(query);
       throw error;
     }
   };
@@ -116,19 +118,19 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
     tqlChips: board.tqlChips,
     zones: board.zones,
   });
-  function fromBoard(viewer: UserRow, id: string, spaceId?: string) {
-    const board = boards.get(viewer, id);
+  async function fromBoard(viewer: UserRow, id: string, spaceId?: string) {
+    const board = await boards.get(viewer, id);
     if (board.owner.kind !== "space") return invalid("sourceBoardId", "Save a space board as a template");
     if (spaceId && board.owner.spaceId !== spaceId) invalid("sourceBoardId", "Choose a board in the template's space");
-    requireEdit(viewer, board.owner.spaceId);
+    await requireEdit(viewer, board.owner.spaceId);
     return { board, config: snapshot(board) };
   }
-  function transform(
+  async function transform(
     query: string,
     kind: ParameterKind,
     value: string,
     includeShared = false,
-  ): { query: string; count: number } {
+  ): Promise<{ query: string; count: number }> {
     let count = 0;
     const matches = (field: string) =>
       kind === "team"
@@ -155,25 +157,25 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
       if (expr.kind === "not" || expr.kind === "group") return { ...expr, item: visit(expr.item) };
       return expr;
     };
-    const parsed = parse(query);
+    const parsed = await parse(query);
     const rendered = printTql({ ...parsed, where: parsed.where ? visit(parsed.where) : null });
-    parse(rendered);
+    await parse(rendered);
     return { query: rendered, count };
   }
-  function parameterize(config: BoardTemplateConfig, kind: ParameterKind | null, value: string) {
+  async function parameterize(config: BoardTemplateConfig, kind: ParameterKind | null, value: string) {
     if (!kind) return config;
     let count = 0;
-    const query = (text: string, includeShared = false) => {
-      const changed = transform(text, kind, value, includeShared);
+    const query = async (text: string, includeShared = false) => {
+      const changed = await transform(text, kind, value, includeShared);
       count += changed.count;
       return changed.query;
     };
     const changed: BoardTemplateConfig = {
       ...config,
-      query: query(config.query, kind === "team"),
+      query: await query(config.query, kind === "team"),
       lanes: kind === "team" && config.lanes === "none" ? "parent" : config.lanes,
-      tqlLanes: config.tqlLanes.map((filter) => ({ ...filter, query: query(filter.query) })),
-      tqlChips: config.tqlChips.map((filter) => ({ ...filter, query: query(filter.query) })),
+      tqlLanes: await mapSeries(config.tqlLanes, async (filter) => ({ ...filter, query: await query(filter.query) })),
+      tqlChips: await mapSeries(config.tqlChips, async (filter) => ({ ...filter, query: await query(filter.query) })),
     };
     if (!count) {
       invalid(
@@ -198,87 +200,90 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
     throw error;
   };
   return {
-    list(viewer: UserRow, spaceId?: string) {
-      if (spaceId) requireVisibleSpace(db, viewer, spaceId);
-      const rows = db
+    async list(viewer: UserRow, spaceId?: string) {
+      if (spaceId) await requireVisibleSpace(db, viewer, spaceId);
+      const rows = (await db
         .prepare(
           `SELECT * FROM board_templates WHERE ${visibleSql(viewer)} ${spaceId ? "AND space_id = ?" : ""} ORDER BY lower(name)`,
         )
-        .all(...(spaceId ? [spaceId] : [])) as TemplateRow[];
-      const visible = access.visibleSpaceIds(viewer);
-      return rows
-        .filter((current) => visible === "all" || visible.has(current.space_id))
-        .map((current) => output(viewer, current));
+        .all(...(spaceId ? [spaceId] : []))) as TemplateRow[];
+      const visible = await access.visibleSpaceIds(viewer);
+      return await mapSeries(
+        rows.filter((current) => visible === "all" || visible.has(current.space_id)),
+        async (current) => await output(viewer, current),
+      );
     },
-    get(viewer: UserRow, id: string) {
-      return output(viewer, load(viewer, id));
+    async get(viewer: UserRow, id: string) {
+      return await output(viewer, await load(viewer, id));
     },
-    capture(viewer: UserRow, boardId: string, input: CaptureInput) {
+    async capture(viewer: UserRow, boardId: string, input: CaptureInput) {
       try {
-        return db.transaction(() => {
-          const { board, config } = fromBoard(viewer, boardId);
+        return await db.transaction(async () => {
+          const { board, config } = await fromBoard(viewer, boardId);
           if (board.owner.kind !== "space") throw new Error("Expected a space board");
           const kind = input.parameterKind ?? null;
-          parameterize(config, kind, "template-parameter");
+          await parameterize(config, kind, "template-parameter");
           const name = input.name.trim();
           if (!name) invalid("name", "A template name is required");
           const id = randomUUID();
           const now = Date.now();
-          db.prepare(
-            `INSERT INTO board_templates (id,name,space_id,config,parameter_kind,version,created_by,is_test,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?,?)`,
-          ).run(
-            id,
-            name,
-            board.owner.spaceId,
-            JSON.stringify(config),
-            kind,
-            viewer.id,
-            createdAsTest(viewer),
-            now,
-            now,
-          );
-          return output(viewer, load(viewer, id));
+          await db
+            .prepare(
+              `INSERT INTO board_templates (id,name,space_id,config,parameter_kind,version,created_by,is_test,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?,?)`,
+            )
+            .run(
+              id,
+              name,
+              board.owner.spaceId,
+              JSON.stringify(config),
+              kind,
+              viewer.id,
+              createdAsTest(viewer),
+              now,
+              now,
+            );
+          return await output(viewer, await load(viewer, id));
         })();
       } catch (error) {
         return unique(error);
       }
     },
-    update(viewer: UserRow, id: string, input: UpdateInput) {
+    async update(viewer: UserRow, id: string, input: UpdateInput) {
       try {
-        return db.transaction(() => {
-          const current = load(viewer, id);
-          requireEdit(viewer, current.space_id);
+        return await db.transaction(async () => {
+          const current = await load(viewer, id);
+          await requireEdit(viewer, current.space_id);
           checkVersion(current, input.version);
           const config = input.sourceBoardId
-            ? fromBoard(viewer, input.sourceBoardId, current.space_id).config
+            ? (await fromBoard(viewer, input.sourceBoardId, current.space_id)).config
             : (JSON.parse(current.config) as BoardTemplateConfig);
           const kind = input.parameterKind === undefined ? current.parameter_kind : input.parameterKind;
-          parameterize(config, kind, "template-parameter");
+          await parameterize(config, kind, "template-parameter");
           const name = (input.name ?? current.name).trim();
           if (!name) invalid("name", "A template name is required");
-          const updated = db
+          const updated = await db
             .prepare(
               "UPDATE board_templates SET name=?,config=?,parameter_kind=?,version=version+1,updated_at=? WHERE id=? AND version=?",
             )
             .run(name, JSON.stringify(config), kind, Date.now(), id, input.version);
-          if (!updated.changes) checkVersion(load(viewer, id), input.version);
-          return output(viewer, load(viewer, id));
+          if (!updated.changes) checkVersion(await load(viewer, id), input.version);
+          return await output(viewer, await load(viewer, id));
         })();
       } catch (error) {
         return unique(error);
       }
     },
-    remove(viewer: UserRow, id: string) {
-      db.transaction(() => {
-        const current = load(viewer, id);
-        requireEdit(viewer, current.space_id);
-        db.prepare("DELETE FROM board_templates WHERE id=?").run(id);
+    async remove(viewer: UserRow, id: string) {
+      await db.transaction(async () => {
+        const current = await load(viewer, id);
+        await requireEdit(viewer, current.space_id);
+        await db.prepare("DELETE FROM board_templates WHERE id=?").run(id);
       })();
     },
-    instantiate(viewer: UserRow, id: string, input: InstantiateInput): Board {
-      return db.transaction(() => {
-        const current = load(viewer, id);
-        if (input.spaceId) requireEdit(viewer, input.spaceId);
+    async instantiate(viewer: UserRow, id: string, input: InstantiateInput): Promise<Board> {
+      return await db.transaction(async () => {
+        const current = await load(viewer, id);
+        if (input.spaceId) await requireEdit(viewer, input.spaceId);
         const fingerprint = JSON.stringify({
           id,
           name: input.name.trim(),
@@ -286,35 +291,41 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
           parameterId: input.parameterId ?? null,
           version: input.version ?? null,
         });
-        const replay = db
+        const replay = (await db
           .prepare("SELECT fingerprint,board_id FROM board_template_instances WHERE actor_id=? AND request_id=?")
-          .get(viewer.id, input.requestId) as { fingerprint: string; board_id: string } | undefined;
+          .get(viewer.id, input.requestId)) as { fingerprint: string; board_id: string } | undefined;
         if (replay) {
           if (replay.fingerprint !== fingerprint)
             throw new AppError(409, "conflict", "Request id was already used with different board template options");
-          return boards.get(viewer, replay.board_id);
+          return await boards.get(viewer, replay.board_id);
         }
         checkVersion(current, input.version);
         let value = "";
         if (current.parameter_kind) {
           if (!input.parameterId) invalid("parameterId", "Choose the team or well for the new board");
           const table = current.parameter_kind === "team" ? "feature_teams" : "guilds";
-          const group = db
+          const group = (await db
             .prepare(`SELECT name,is_test FROM ${table} WHERE id=? AND ${visibleSql(viewer)}`)
-            .get(input.parameterId) as { name: string; is_test: number } | undefined;
+            .get(input.parameterId)) as { name: string; is_test: number } | undefined;
           if (!group) return invalid("parameterId", "The selected team or well is unavailable");
           if (group.is_test && !createdAsTest(viewer))
             invalid("parameterId", "Test groups cannot be used by a production board");
           value = group.name;
         } else if (input.parameterId) invalid("parameterId", "This template has no team or well parameter");
-        const config = parameterize(JSON.parse(current.config) as BoardTemplateConfig, current.parameter_kind, value);
+        const config = await parameterize(
+          JSON.parse(current.config) as BoardTemplateConfig,
+          current.parameter_kind,
+          value,
+        );
         if (config.schemaVersion !== 1) throw new AppError(409, "conflict", "Unsupported board template version");
-        const board = boards.create(viewer, { ...config, name: input.name, spaceId: input.spaceId ?? null });
-        boards.setZones(viewer, board.id, config.zones);
-        db.prepare(
-          "INSERT INTO board_template_instances (actor_id,request_id,template_id,fingerprint,board_id,created_at) VALUES (?,?,?,?,?,?)",
-        ).run(viewer.id, input.requestId, id, fingerprint, board.id, Date.now());
-        return boards.get(viewer, board.id);
+        const board = await boards.create(viewer, { ...config, name: input.name, spaceId: input.spaceId ?? null });
+        await boards.setZones(viewer, board.id, config.zones);
+        await db
+          .prepare(
+            "INSERT INTO board_template_instances (actor_id,request_id,template_id,fingerprint,board_id,created_at) VALUES (?,?,?,?,?,?)",
+          )
+          .run(viewer.id, input.requestId, id, fingerprint, board.id, Date.now());
+        return await boards.get(viewer, board.id);
       })();
     },
   };
@@ -352,13 +363,13 @@ export const boardTemplateRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: 
       },
     },
     async (request) => ({
-      items: service.list(requireAuth(request).user, (request.query as { spaceId?: string }).spaceId),
+      items: await service.list(requireAuth(request).user, (request.query as { spaceId?: string }).spaceId),
     }),
   );
   app.get(
     "/api/v1/board-templates/:id",
     { schema: { tags, params: idParams, response: { 200: loose, ...problemResponses } } },
-    async (request) => service.get(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await service.get(requireAuth(request).user, (request.params as { id: string }).id),
   );
   app.post(
     "/api/v1/boards/:id/templates",
@@ -374,7 +385,7 @@ export const boardTemplateRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: 
       reply
         .code(201)
         .send(
-          service.capture(
+          await service.capture(
             requireAuth(request).user,
             (request.params as { id: string }).id,
             request.body as CaptureInput,
@@ -402,13 +413,17 @@ export const boardTemplateRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: 
       },
     },
     async (request) =>
-      service.update(requireAuth(request).user, (request.params as { id: string }).id, request.body as UpdateInput),
+      await service.update(
+        requireAuth(request).user,
+        (request.params as { id: string }).id,
+        request.body as UpdateInput,
+      ),
   );
   app.delete(
     "/api/v1/board-templates/:id",
     { schema: { tags, params: idParams, response: problemResponses } },
     async (request, reply) => {
-      service.remove(requireAuth(request).user, (request.params as { id: string }).id);
+      await service.remove(requireAuth(request).user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );
@@ -437,7 +452,7 @@ export const boardTemplateRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: 
       reply
         .code(201)
         .send(
-          service.instantiate(
+          await service.instantiate(
             requireAuth(request).user,
             (request.params as { id: string }).id,
             request.body as InstantiateInput,

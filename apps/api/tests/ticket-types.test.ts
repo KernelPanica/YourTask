@@ -1,3 +1,5 @@
+import { makeReader } from "./scenario-rights.js";
+import { grantManagement, revokeManagement } from "./role-fixtures.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Converter, EstimateScale, Space, TicketField, TicketTemplate, TicketType } from "@yourtask/contracts";
@@ -361,6 +363,7 @@ describe("rights and isolation", () => {
 
     await send(admin, "POST", "/api/v1/ticket-types", { name: "Тестовый тип", color: "#123456", icon: "cube" });
     const vera = (await signIn(app, { login: "vera" })).user;
+    await makeReader(app, vera);
     expect((await items<TicketType>(vera, "/api/v1/ticket-types")).map((item) => item.name)).not.toContain(
       "Тестовый тип",
     );
@@ -388,4 +391,88 @@ describe("rights and isolation", () => {
       ).body.errors?.[0]?.field,
     ).toBe("fieldIds");
   });
+});
+
+describe("global type editors", () => {
+  test.each(["profile-team-pm", "profile-guild-lead"])(
+    "superadmin-issued %s creates and edits global types",
+    async (profileId) => {
+      const member = (await signIn(app, { login: "anna" })).user;
+      const id = (await get<{ user: { id: string } }>(member, "/api/v1/me")).user.id;
+      expect((await get<{ canEditTicketTypes: boolean }>(member, "/api/v1/me")).canEditTicketTypes).toBe(false);
+      const grant = await send<{ id: string }>(admin, "POST", "/api/v1/access/grants", {
+        subject: { kind: "person", id },
+        place: { spaceId: "space-production", branchKey: null, fieldKey: null, fieldValue: null },
+        profileId,
+      });
+      expect(grant.status).toBe(201);
+      expect((await get<{ canEditTicketTypes: boolean }>(member, "/api/v1/me")).canEditTicketTypes).toBe(true);
+      const { type } = await catalog();
+      const path = `/api/v1/ticket-types/${type("story").id}`;
+      expect((await send(member, "PATCH", path, { name: "Общая стори", color: "#123456" })).status).toBe(200);
+      expect(await get(admin, path)).toMatchObject({ name: "Общая стори", color: "#123456" });
+      expect(
+        (await send(member, "POST", "/api/v1/ticket-types", { name: "X", color: "#123456", icon: "flag" })).status,
+      ).toBe(201);
+      for (const [method, url, body] of [
+        ["DELETE", path, undefined],
+        ["POST", "/api/v1/fields", { name: "X", kind: "text" }],
+        ["POST", `${path}/templates`, { name: "X" }],
+      ] as const)
+        expect((await send(member, method, url, body)).status, url).toBe(403);
+      expect((await send(admin, "DELETE", `/api/v1/access/grants/${grant.body.id}`)).status).toBe(204);
+      expect((await send(member, "PATCH", path, { name: "Denied" })).status).toBe(403);
+    },
+  );
+
+  test("assigned rights determine type editing; superadmin MFA is retained", async () => {
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const id = (await get<{ user: { id: string } }>(anna, "/api/v1/me")).user.id;
+    const adminId = (await get<{ user: { id: string } }>(admin, "/api/v1/me")).user.id;
+    await app.db
+      .prepare(
+        `INSERT INTO access_grants (id,subject_kind,subject_id,space_id,profile_id,is_test,created_by,created_at)
+      VALUES ('local-type-editor','person',?,'space-production','profile-team-pm',1,?,?)`,
+      )
+      .run(id, id, Date.now());
+    const { type } = await catalog();
+    const path = `/api/v1/ticket-types/${type("story").id}`;
+    expect((await send(anna, "PATCH", path, { name: "Allowed" })).status).toBe(200);
+    await app.db.prepare("UPDATE sessions SET mfa=0 WHERE user_id=?").run(adminId);
+    expect((await get<{ canEditTicketTypes: boolean }>(admin, "/api/v1/me")).canEditTicketTypes).toBe(false);
+    expect((await send(admin, "PATCH", path, { name: "Denied" })).body.code).toBe("mfa_required");
+  });
+
+  test("a PM keeps type editing until the last personal PM role is revoked", async () => {
+    const ben = (await signIn(app, { login: "ben" })).user;
+    const id = (await get<{ user: { id: string } }>(ben, "/api/v1/me")).user.id;
+    expect((await get<{ canEditTicketTypes: boolean }>(ben, "/api/v1/me")).canEditTicketTypes).toBe(true);
+    const { type } = await catalog();
+    expect((await send(ben, "PATCH", `/api/v1/ticket-types/${type("story").id}`, { color: "#123456" })).status).toBe(
+      200,
+    );
+    await app.db.prepare("UPDATE feature_teams SET pm_id=NULL WHERE pm_id=?").run(id);
+    expect((await get<{ canEditTicketTypes: boolean }>(ben, "/api/v1/me")).canEditTicketTypes).toBe(true);
+    await revokeManagement(admin, id, "profile-team-pm", "space-production");
+    expect((await get<{ canEditTicketTypes: boolean }>(ben, "/api/v1/me")).canEditTicketTypes).toBe(true);
+    await revokeManagement(admin, id, "profile-team-pm", "space-core");
+    expect((await get<{ canEditTicketTypes: boolean }>(ben, "/api/v1/me")).canEditTicketTypes).toBe(false);
+  });
+});
+
+test("directory lead status alone never grants type editing", async () => {
+  const anna = (await signIn(app, { login: "anna" })).user;
+  const id = (await get<{ user: { id: string } }>(anna, "/api/v1/me")).user.id;
+  await app.db.prepare("UPDATE guilds SET lead_id=? WHERE id=(SELECT id FROM guilds LIMIT 1)").run(id);
+  expect((await get<{ canEditTicketTypes: boolean }>(anna, "/api/v1/me")).canEditTicketTypes).toBe(false);
+  await grantManagement(admin, id, "profile-guild-lead");
+  expect((await get<{ canEditTicketTypes: boolean }>(anna, "/api/v1/me")).canEditTicketTypes).toBe(true);
+  const { type } = await catalog();
+  const path = `/api/v1/ticket-types/${type("story").id}`;
+  expect((await send(anna, "PATCH", path, { color: "#112233" })).status).toBe(200);
+  await app.db.prepare("UPDATE guilds SET lead_id=NULL WHERE lead_id=?").run(id);
+  expect((await send(anna, "PATCH", path, { color: "#223344" })).status).toBe(200);
+  await revokeManagement(admin, id, "profile-guild-lead");
+  expect((await send(anna, "PATCH", path, { color: "#334455" })).status).toBe(403);
+  expect((await get<{ canEditTicketTypes: boolean }>(anna, "/api/v1/me")).canEditTicketTypes).toBe(false);
 });

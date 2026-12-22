@@ -223,8 +223,9 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   const boardUrl = page.url();
 
   // 2. Создание карточки прямо с доски: команда берётся из фильтра, карточка сразу на доске (всего 16 задач).
-  await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).click();
-  const createDialog = page.getByRole("dialog", { name: "Создать в «Бэклог»" });
+  const lane = page.getByRole("region", { name: /Боевая система e2e/ });
+  await lane.getByRole("button", { name: /^Создать в «Бэклог · .*Боевая система e2e»$/ }).click();
+  const createDialog = page.getByRole("dialog", { name: /Создать в «Бэклог/ });
   await createDialog.getByRole("combobox", { name: "Тип", exact: true }).click();
   await createDialog.getByRole("option", { name: "Стори", exact: true }).click();
   await createDialog.getByLabel("Название", { exact: true }).fill("Переключение персонажа в бою");
@@ -255,18 +256,24 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   await expect(cellOf(cardOf(page, "Камера дёргается при переключении"), "Бэклог")).toContainText("Камера дёргается");
 
   // 5. Детализация шапки: 3 — статусы; свернуть «Delivery» и развернуть обратно; 1 — только Discovery / Delivery / Done.
-  await page.getByRole("button", { name: "3", exact: true }).click();
+  await page.getByRole("button", { name: "Вид доски", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "3", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(headers(page).filter({ hasText: "Creation Done" })).toBeVisible();
   await page.getByRole("button", { name: "Свернуть зону «Delivery»" }).click();
   await expect(headers(page).filter({ hasText: "Производство" })).toHaveCount(0);
   await page.getByRole("button", { name: "Развернуть зону «Delivery»" }).click();
   await expect(headers(page).filter({ hasText: "Производство" }).first()).toBeVisible();
-  await page.getByRole("button", { name: "1", exact: true }).click();
+  await page.getByRole("button", { name: "Вид доски", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "1", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(headers(page)).toHaveCount(3);
   // У Анны доска не поменялась: её детализация — стартовая 2.
   await annaPage.reload();
   await expect(headers(annaPage).filter({ hasText: "Производство" })).toBeVisible();
-  await page.getByRole("button", { name: "2", exact: true }).click();
+  await page.getByRole("button", { name: "Вид доски", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "2", exact: true }).click();
+  await page.keyboard.press("Escape");
 
   // 6. Дальше по потоку: Тест → Готово (завершение, единственный исход «выполнено» — без вопросов).
   const moving = cardOf(page, "Скрипт смены камеры");

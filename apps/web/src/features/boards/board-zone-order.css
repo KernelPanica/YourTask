@@ -1,0 +1,108 @@
+.board-zone-order {
+  position: relative;
+  margin-inline-start: min(calc(var(--zone-depth, 0) * 1.25rem), 25%);
+  transition: border-color 120ms;
+}
+.board-zone-order__header {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.board-zone-order__header .board-settings__zone-summary {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.board-zone-order__grip,
+.board-zone-order__buttons button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 36px;
+  min-height: 44px;
+  padding: 0.25rem;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  font: inherit;
+}
+.board-zone-order__grip {
+  cursor: grab;
+}
+.board-zone-order__grip:active {
+  cursor: grabbing;
+}
+.board-zone-order__buttons {
+  display: flex;
+  align-items: center;
+}
+.board-zone-order__buttons button {
+  cursor: pointer;
+}
+.board-zone-order__buttons button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.board-zone-order__buttons button:hover:enabled {
+  background: var(--color-surface-hover);
+}
+.board-zone-order__buttons button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.board-zone-order--dragging {
+  opacity: 0.55;
+}
+.board-zone-order[data-drop-placement] {
+  border-color: var(--color-primary, #3567d6);
+}
+.board-zone-order[data-drop-placement="before"] {
+  box-shadow: 0 -3px 0 var(--color-primary, #3567d6);
+}
+.board-zone-order[data-drop-placement="after"] {
+  box-shadow: 0 3px 0 var(--color-primary, #3567d6);
+}
+.board-zone-order[data-drop-placement="inside"] > .board-zone-order__header {
+  outline: 2px dashed var(--color-primary, #3567d6);
+  outline-offset: -3px;
+  border-radius: inherit;
+}
+.board-zone-order__target {
+  position: absolute;
+  inset-inline-start: 0;
+  top: -1.25rem;
+  z-index: 1;
+  max-width: 100%;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-md);
+  background: var(--color-primary, #3567d6);
+  color: var(--color-on-primary, var(--color-surface));
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.board-zone-order__announcement:empty {
+  display: none;
+}
+.board-zone-order__announcement {
+  font-size: 0.875rem;
+}
+@media (max-width: 40rem) {
+  .board-zone-order {
+    margin-inline-start: min(calc(var(--zone-depth, 0) * 0.75rem), 18%);
+  }
+
+  .board-zone-order__buttons button {
+    min-width: 44px;
+  }
+  .board-zone-order__grip {
+    min-width: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-zone-order {
+    transition: none;
+  }
+}

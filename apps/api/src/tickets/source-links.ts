@@ -48,21 +48,18 @@ export const sourceLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
         throw new AppError(400, "validation_failed", "Use an absolute HTTP(S) source URL without credentials");
       }
       // Authorization is repeated even for retries, before consulting the deduplication ledger.
-      const loaded = tickets.load(viewer, key);
+      const loaded = await tickets.load(viewer, key);
       tickets.requireRight(loaded.acc, "comment");
-      const result = db.transaction(() => {
-        const existing = db
+      const result = await db.transaction(async () => {
+        const existing = (await db
           .prepare("SELECT comment_id FROM ticket_source_links WHERE ticket_id = ? AND provider = ? AND url = ?")
-          .get(loaded.row.id, provider, target.href) as { comment_id: string } | undefined;
+          .get(loaded.row.id, provider, target.href)) as { comment_id: string } | undefined;
         if (existing) return { commentId: existing.comment_id, created: false };
         const label = provider === "gitea" ? "Gitea" : "Perforce";
-        const comment = comments.create(viewer, key, `[${label}](<${target.href}>)`);
-        db.prepare("INSERT INTO ticket_source_links (ticket_id, provider, url, comment_id) VALUES (?, ?, ?, ?)").run(
-          loaded.row.id,
-          provider,
-          target.href,
-          comment.id,
-        );
+        const comment = await comments.create(viewer, key, `[${label}](<${target.href}>)`);
+        await db
+          .prepare("INSERT INTO ticket_source_links (ticket_id, provider, url, comment_id) VALUES (?, ?, ?, ?)")
+          .run(loaded.row.id, provider, target.href, comment.id);
         return { commentId: comment.id, created: true };
       })();
       return reply.code(result.created ? 201 : 200).send(result);

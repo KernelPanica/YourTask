@@ -360,31 +360,30 @@ describe("grouping, settings, queue", () => {
 });
 
 describe("rights", () => {
-  test("in show mode a notification about a «Direction» ticket is not shown in the bell", async () => {
+  test("notifications respect each real user’s access to Direction", async () => {
     const { create, person } = await world();
     const secret = await create("Бюджет студии", {}, "direction");
     const open = await create("Открытая задача", {}, "production");
     const adminId = (await get<{ user: { id: string } }>(admin, "/api/v1/me")).body.user.id;
-    void person;
-    // Событие системы (без автора): админ наблюдает оба тикета.
-    notifier(app.db).publish({
+    const annaId = person("anna").id;
+    // Deliver the same events to both accounts; visibility is checked per recipient.
+    await notifier(app.db).publish({
       kind: "status_changed",
       actorId: null,
-      recipients: [adminId],
+      recipients: [adminId, annaId],
       entries: [{ ticketId: secret.id, from: "Backlog", to: "To Do" }],
     });
-    notifier(app.db).publish({
+    await notifier(app.db).publish({
       kind: "status_changed",
       actorId: null,
-      recipients: [adminId],
+      recipients: [adminId, annaId],
       entries: [{ ticketId: open.id, from: "Backlog", to: "To Do" }],
     });
     expect((await bell(admin)).items.map((item) => item.tickets[0]?.title).sort()).toEqual([
       "Бюджет студии",
       "Открытая задача",
     ]);
-    await send(admin, "PUT", "/api/v1/me/lens", { kind: "profile", id: "profile-member", show: true });
-    const shown = await bell(admin);
+    const shown = await bell(anna);
     expect(shown.items.map((item) => item.tickets[0]?.title)).toEqual(["Открытая задача"]);
     expect(shown.unread).toBe(1);
     expect(JSON.stringify(shown)).not.toContain("Бюджет");

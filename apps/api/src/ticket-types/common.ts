@@ -1,3 +1,4 @@
+import { forEachSeries } from "../db/series.js";
 import { randomUUID } from "node:crypto";
 import { FIELD_KEY_PATTERN, RESERVED_FIELD_KEYS } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
@@ -22,14 +23,14 @@ export function normalizeLabels(labels: readonly string[]) {
  * Заменяет набор значений (варианты списка, значения шкалы), сохраняя id у значений с тем же текстом:
  * на id ссылаются конвертер, шаблоны и тикеты.
  */
-export function writeLabels(
+export async function writeLabels(
   db: Database,
   table: string,
   ownerColumn: string,
   ownerId: string,
   labels: readonly string[],
 ) {
-  const existing = db.prepare(`SELECT id, label FROM ${table} WHERE ${ownerColumn} = ?`).all(ownerId) as {
+  const existing = (await db.prepare(`SELECT id, label FROM ${table} WHERE ${ownerColumn} = ?`).all(ownerId)) as {
     id: string;
     label: string;
   }[];
@@ -40,14 +41,14 @@ export function writeLabels(
      ON CONFLICT(id) DO UPDATE SET label = excluded.label, position = excluded.position`,
   );
   // Сначала сдвигаем позиции и метки во временные, чтобы не упереться в уникальность (owner, label).
-  db.prepare(`UPDATE ${table} SET label = id || '#tmp' WHERE ${ownerColumn} = ?`).run(ownerId);
-  labels.forEach((label, position) => {
+  await db.prepare(`UPDATE ${table} SET label = id || '#tmp' WHERE ${ownerColumn} = ?`).run(ownerId);
+  await forEachSeries(labels, async (label, position) => {
     const id = byLabel.get(label.toLocaleLowerCase("ru")) ?? randomUUID();
     keep.add(id);
-    upsert.run(id, ownerId, label, position);
+    await upsert.run(id, ownerId, label, position);
   });
   for (const item of existing) {
-    if (!keep.has(item.id)) db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(item.id);
+    if (!keep.has(item.id)) await db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(item.id);
   }
 }
 

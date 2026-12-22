@@ -1,3 +1,4 @@
+import { mapSeries } from "../db/series.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import type { WikiDocument } from "@yourtask/contracts";
@@ -130,26 +131,28 @@ export class DevYourWiki implements YourWiki {
   constructor(
     private readonly db: Database,
     readonly baseUrl: string,
-  ) {
+  ) {}
+  static async create(db: Database, baseUrl: string) {
     const now = Date.now();
     const insert = db.prepare(
       `INSERT INTO dev_yourwiki_documents (id, title, state, open_to_all, original_url, updated_at) VALUES (?, ?, 'active', ?, ?, ?) ON CONFLICT DO NOTHING`,
     );
-    insert.run(
+    await insert.run(
       "gdd-combat",
       "ГДД: боевая система",
       1,
       "https://docs.google.com/document/d/gdd-combat-original/edit",
       now,
     );
-    insert.run("tech-camera", "ТехГДД: камера", 0, null, now);
-    insert.run("team-mechanics", "Механика работы фичекоманд", 1, null, now);
+    await insert.run("tech-camera", "ТехГДД: камера", 0, null, now);
+    await insert.run("team-mechanics", "Механика работы фичекоманд", 1, null, now);
     const grant = db.prepare(
       `INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
     );
-    grant.run("gdd-combat", "ys-test-admin", 1);
-    grant.run("gdd-combat", "ys-test-anna", 1);
-    grant.run("tech-camera", "ys-test-admin", 0);
+    await grant.run("gdd-combat", "ys-test-admin", 1);
+    await grant.run("gdd-combat", "ys-test-anna", 1);
+    await grant.run("tech-camera", "ys-test-admin", 0);
+    return new DevYourWiki(db, baseUrl);
   }
 
   owns(url: string) {
@@ -157,14 +160,16 @@ export class DevYourWiki implements YourWiki {
   }
 
   /** Как LinkedDocuments.metadata в WK-02. */
-  metadata(id: string | null, subject: string | null): WikiDocument {
+  async metadata(id: string | null, subject: string | null): Promise<WikiDocument> {
     if (!id) return hidden();
-    const row = this.db.prepare("SELECT * FROM dev_yourwiki_documents WHERE id = ?").get(id) as DocRow | undefined;
+    const row = (await this.db.prepare("SELECT * FROM dev_yourwiki_documents WHERE id = ?").get(id)) as
+      | DocRow
+      | undefined;
     if (!row) return hidden();
     const grant = subject
-      ? (this.db
+      ? ((await this.db
           .prepare("SELECT original FROM dev_yourwiki_access WHERE document_id = ? AND subject = ?")
-          .get(id, subject) as { original: number } | undefined)
+          .get(id, subject)) as { original: number } | undefined)
       : undefined;
     if (row.open_to_all !== 1 && !grant) return hidden();
     const state = row.state === "active" ? "available" : row.state;
@@ -191,27 +196,29 @@ export class DevYourWiki implements YourWiki {
   }
 
   async document(id: string, who: WikiCredential) {
-    return this.metadata(id, who.subject);
+    return await this.metadata(id, who.subject);
   }
 
   async resolve(url: string, who: WikiCredential) {
-    return this.metadata(documentIdFrom(this.baseUrl, url), who.subject);
+    return await this.metadata(documentIdFrom(this.baseUrl, url), who.subject);
   }
 
-  request(url: string, subject: string) {
+  async request(url: string, subject: string) {
     const id = documentIdFrom(this.baseUrl, url);
-    if (!id || !this.db.prepare("SELECT 1 FROM dev_yourwiki_documents WHERE id = ?").get(id)) return;
+    if (!id || !(await this.db.prepare("SELECT 1 FROM dev_yourwiki_documents WHERE id = ?").get(id))) return;
     if (
-      !this.db.prepare("SELECT 1 FROM dev_yourwiki_requests WHERE document_id = ? AND subject = ?").get(id, subject)
+      !(await this.db
+        .prepare("SELECT 1 FROM dev_yourwiki_requests WHERE document_id = ? AND subject = ?")
+        .get(id, subject))
     ) {
-      this.db
+      await this.db
         .prepare("INSERT INTO dev_yourwiki_requests (id, document_id, subject, created_at) VALUES (?, ?, ?, ?)")
         .run(randomUUID(), id, subject, Date.now());
     }
   }
 
   async requestAccess(url: string, _message: string, who: WikiCredential) {
-    if (who.subject) this.request(url, who.subject);
+    if (who.subject) await this.request(url, who.subject);
   }
 }
 
@@ -247,17 +254,17 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
     reply.code(status).header("Cache-Control", "no-store").type("text/html; charset=utf-8").send(body);
 
   app.get(P, { schema: { hide: true } }, async (_request, reply) => {
-    const docs = db.prepare("SELECT * FROM dev_yourwiki_documents ORDER BY title").all() as DocRow[];
+    const docs = (await db.prepare("SELECT * FROM dev_yourwiki_documents ORDER BY title").all()) as DocRow[];
     const access = db.prepare(
       "SELECT subject, original FROM dev_yourwiki_access WHERE document_id = ? ORDER BY subject",
     );
     const requests = db.prepare("SELECT subject FROM dev_yourwiki_requests WHERE document_id = ? ORDER BY created_at");
-    const rows = docs
-      .map((doc) => {
-        const subjects = (access.all(doc.id) as { subject: string; original: number }[]).map(
+    const rows = (
+      await mapSeries(docs, async (doc) => {
+        const subjects = ((await access.all(doc.id)) as { subject: string; original: number }[]).map(
           (row) => `${row.subject}${row.original ? " (+оригинал)" : ""}`,
         );
-        const asked = (requests.all(doc.id) as { subject: string }[]).map((row) => row.subject);
+        const asked = ((await requests.all(doc.id)) as { subject: string }[]).map((row) => row.subject);
         const states = ["active", "trashed", "deleted"]
           .map((state) => `<option ${state === doc.state ? "selected" : ""}>${state}</option>`)
           .join("");
@@ -268,7 +275,7 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
 <input name="grant" placeholder="выдать доступ: sub" aria-label="Выдать доступ ${escape(doc.id)}"> <button>Сохранить</button></form></td>
 <td>${subjects.map(escape).join(", ") || "—"}</td><td>${asked.map(escape).join(", ") || "—"}</td></tr>`;
       })
-      .join("");
+    ).join("");
     return html(
       reply,
       page(
@@ -282,25 +289,31 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
   app.post(`${P}/documents/:id`, { schema: { hide: true } }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = (request.body ?? {}) as { title?: string; state?: string; open?: string; grant?: string };
-    if (!db.prepare("SELECT 1 FROM dev_yourwiki_documents WHERE id = ?").get(id)) {
+    if (!(await db.prepare("SELECT 1 FROM dev_yourwiki_documents WHERE id = ?").get(id))) {
       return html(reply, page("Нет", "<h1>Нет документа</h1>"), 404);
     }
     const state = ["active", "trashed", "deleted"].includes(body.state ?? "") ? body.state : "active";
-    db.prepare(
-      "UPDATE dev_yourwiki_documents SET title = coalesce(nullif(trim(?), ''), title), state = ?, open_to_all = ?, updated_at = ? WHERE id = ?",
-    ).run(body.title ?? "", state, body.open ? 1 : 0, Date.now(), id);
+    await db
+      .prepare(
+        "UPDATE dev_yourwiki_documents SET title = coalesce(nullif(trim(?), ''), title), state = ?, open_to_all = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(body.title ?? "", state, body.open ? 1 : 0, Date.now(), id);
     if (body.grant?.trim()) {
-      db.prepare(
-        `INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0) ON CONFLICT DO NOTHING`,
-      ).run(id, body.grant.trim());
-      db.prepare("DELETE FROM dev_yourwiki_requests WHERE document_id = ? AND subject = ?").run(id, body.grant.trim());
+      await db
+        .prepare(
+          `INSERT INTO dev_yourwiki_access (document_id, subject, original) VALUES (?, ?, 0) ON CONFLICT DO NOTHING`,
+        )
+        .run(id, body.grant.trim());
+      await db
+        .prepare("DELETE FROM dev_yourwiki_requests WHERE document_id = ? AND subject = ?")
+        .run(id, body.grant.trim());
     }
     return reply.redirect(P, 303);
   });
 
   app.get(`${P}/documents/:id`, { schema: { hide: true } }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const doc = db.prepare("SELECT * FROM dev_yourwiki_documents WHERE id = ?").get(id) as DocRow | undefined;
+    const doc = (await db.prepare("SELECT * FROM dev_yourwiki_documents WHERE id = ?").get(id)) as DocRow | undefined;
     if (!doc || doc.state === "deleted") return html(reply, page("Документ удалён", "<h1>Документ удалён</h1>"), 404);
     const trash = doc.state === "trashed" ? "<p><strong>В корзине.</strong></p>" : "";
     return html(
@@ -331,7 +344,7 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
   app.get(`${API}/resolve`, { schema: { hide: true } }, async (request, reply) => {
     const subject = subjectOf(request);
     if (!subject) return unauthorized(reply);
-    return wiki.metadata(documentIdFrom(wiki.baseUrl, (request.query as { url?: string }).url ?? ""), subject);
+    return await wiki.metadata(documentIdFrom(wiki.baseUrl, (request.query as { url?: string }).url ?? ""), subject);
   });
 
   app.post(`${API}/access-requests`, { schema: { hide: true } }, async (request, reply) => {
@@ -339,13 +352,13 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
     if (!subject) return unauthorized(reply);
     const { url } = (request.body ?? {}) as { url?: string };
     if (!url) return reply.code(400).send({ error: { code: "INVALID_REQUEST" } });
-    wiki.request(url, subject);
+    await wiki.request(url, subject);
     return reply.code(201).send({ id: randomUUID(), status: "submitted" });
   });
 
   app.get(`${API}/:id`, { schema: { hide: true } }, async (request, reply) => {
     const subject = subjectOf(request);
     if (!subject) return unauthorized(reply);
-    return wiki.metadata((request.params as { id: string }).id, subject);
+    return await wiki.metadata((request.params as { id: string }).id, subject);
   });
 };

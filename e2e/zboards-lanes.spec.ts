@@ -115,11 +115,18 @@ test("the GD lead: lanes by team → switch «Frogs» off → lanes by stream �
 
   // Выключает чип «Жабы» — без перехода: дорожка исчезает, адрес тот же, состояние в адресе.
   const path = new URL(lead.url()).pathname;
+  const openMenu = async (p: Page, panel: "view" | "filters") => {
+    const name = panel === "view" ? /^(Вид доски|Board view)$/ : /^(Фильтры|Filters)$/;
+    await p.getByRole("button", { name }).click();
+    await expect(p.getByRole("dialog", { name })).toBeVisible();
+  };
+  await openMenu(lead, "filters");
   await lead
     .getByRole("group", { name: "Teams:" })
     .or(lead.getByRole("group", { name: "Команды:" }))
     .getByRole("button", { name: "Жабы" })
     .click();
+  await lead.keyboard.press("Escape");
   await expect(lanes(lead)).toHaveText(["Срочно", "Хрюшки", "Ящеры", /Без фичекоманды|No feature team/]);
   expect(new URL(lead.url()).pathname).toBe(path);
 
@@ -129,12 +136,19 @@ test("the GD lead: lanes by team → switch «Frogs» off → lanes by stream �
   await expect(card(lead, "Агро врагов e2e")).toHaveCount(0);
 
   // Дорожки по стриму: тикет с двумя стримами стоит в двух дорожках (а Жабы скрыты чипом — включим обратно).
+  await openMenu(lead, "filters");
   await lead.locator("button.board-chip", { hasText: "Жабы" }).click();
-  await lead.getByLabel(/Дорожки:|Lanes:/).selectOption("stream");
+  await lead.keyboard.press("Escape");
+  await openMenu(lead, "view");
+  await lead.getByLabel(/Дорожки|Lanes/).selectOption("stream");
+  await lead.keyboard.press("Escape");
   await expect(lanes(lead)).toContainText(["Срочно", "ГД", "Код"]);
   await expect(lead.getByRole("article", { name: / Баланс урона партии e2e$/ })).toHaveCount(2);
+  await openMenu(lead, "filters");
   await lead.locator("button.board-chip", { hasText: "Хрюшки" }).click();
 
+  await lead.keyboard.press("Escape");
+  await openMenu(lead, "view");
   // Ссылка коллеге: фильтр, чипы и дорожки — в адресе.
   await lead.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await lead.getByRole("button", { name: /Ссылка на доску|Link to the board/ }).click();
@@ -144,15 +158,22 @@ test("the GD lead: lanes by team → switch «Frogs» off → lanes by stream �
   // Анна открывает ссылку: те же дорожки и чипы, в пределах её прав; её собственные настройки не тронуты.
   const anna = await asUser(browser, "anna", baseURL);
   await anna.goto(link);
-  await expect(anna.getByLabel("Дорожки:")).toHaveValue("stream");
+  await openMenu(anna, "view");
+  await expect(anna.getByLabel(/Дорожки/)).toHaveValue("stream");
+  await anna.keyboard.press("Escape");
+  await openMenu(anna, "filters");
   await expect(anna.getByRole("group", { name: "Команды:" }).getByRole("button", { name: "Хрюшки" })).toHaveAttribute(
     "aria-pressed",
     "false",
   );
+  await anna.keyboard.press("Escape");
   await expect(card(anna, "Лут сундуков e2e")).toHaveCount(0);
   await expect(card(anna, "Экономика крепости e2e")).toBeVisible();
   await anna.goto(`/boards/${board.id}`);
-  await expect(anna.getByLabel("Дорожки:")).toHaveValue("team");
+  await openMenu(anna, "view");
+  await expect(anna.getByLabel(/Дорожки/)).toHaveValue("team");
+  await anna.keyboard.press("Escape");
+  await openMenu(anna, "filters");
   await expect(anna.getByRole("group", { name: "Команды:" }).getByRole("button", { name: "Хрюшки" })).toHaveAttribute(
     "aria-pressed",
     "true",

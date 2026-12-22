@@ -1,3 +1,4 @@
+import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -13,9 +14,9 @@ import {
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireAuth, requireSuperadmin, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import { createdAsTest, idParams, isUniqueViolation, nameSchema, visibleSql } from "../directory/common.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import { normalizeLabels, placeholders, systemKey, writeLabels } from "./common.js";
 
 /**
@@ -87,18 +88,22 @@ const estimateSchema = {
   type: "object",
   additionalProperties: false,
   required: ["scaleId", "value"],
-  properties: { scaleId: { type: "string", maxLength: 64 }, value: { type: ["string", "number"] } },
+  properties: {
+    scaleId: { type: "string", maxLength: 64 },
+    // Preserve ordinal IDs as strings. Numeric scales already normalize their value in toDays.
+    value: { anyOf: [{ type: "string" }, { type: "number" }] },
+  },
 } as const;
 
 export function scaleService(db: Database) {
-  function hydrate(rows: ScaleRow[]): EstimateScale[] {
+  async function hydrate(rows: ScaleRow[]): Promise<EstimateScale[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
-    const values = db
+    const values = (await db
       .prepare(
         `SELECT id, scale_id AS "scaleId", label FROM estimate_scale_values WHERE scale_id IN (${placeholders(ids)}) ORDER BY position`,
       )
-      .all(...ids) as { id: string; scaleId: string; label: string }[];
+      .all(...ids)) as { id: string; scaleId: string; label: string }[];
     return rows.map((row) => ({
       id: row.id,
       key: row.key,
@@ -112,27 +117,31 @@ export function scaleService(db: Database) {
 
   const select = "SELECT id, key, name, kind, unit, is_system FROM estimate_scales";
 
-  function readEntries(spaceId: string | null): ConverterEntry[] {
-    return db
+  async function readEntries(spaceId: string | null): Promise<ConverterEntry[]> {
+    return (await db
       .prepare(
         `SELECT scale_id AS "scaleId", value_id AS "valueId", min_days AS "minDays", max_days AS "maxDays"
          FROM estimate_converter_entries WHERE ${spaceId === null ? "space_id IS NULL" : "space_id = ?"}`,
       )
-      .all(...(spaceId === null ? [] : [spaceId])) as ConverterEntry[];
+      .all(...(spaceId === null ? [] : [spaceId]))) as ConverterEntry[];
   }
 
   const service = {
-    list(viewer: UserRow) {
-      return hydrate(
-        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`).all() as ScaleRow[],
+    async list(viewer: UserRow) {
+      return await hydrate(
+        (await db
+          .prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY is_system DESC, lower(name)`)
+          .all()) as ScaleRow[],
       );
     },
-    get(viewer: UserRow, id: string) {
-      const row = db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as ScaleRow | undefined;
+    async get(viewer: UserRow, id: string) {
+      const row = (await db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
+        | ScaleRow
+        | undefined;
       if (!row) throw new AppError(404, "not_found", "Estimate scale not found");
-      return hydrate([row])[0] as EstimateScale;
+      return (await hydrate([row]))[0] as EstimateScale;
     },
-    create(viewer: UserRow, input: EstimateScaleInput) {
+    async create(viewer: UserRow, input: EstimateScaleInput) {
       const values = normalizeLabels(input.values ?? []);
       if (input.kind === "ordinal" && values.length < 2) {
         throw new AppError(400, "validation_failed", "An ordinal scale needs at least two values", [
@@ -148,30 +157,32 @@ export function scaleService(db: Database) {
       const now = Date.now();
       const key = systemKey(input.name, input.key, "scale");
       try {
-        db.transaction(() => {
-          db.prepare(
-            `INSERT INTO estimate_scales (id, key, name, kind, unit, is_system, is_test, created_at, updated_at)
+        await db.transaction(async () => {
+          await db
+            .prepare(
+              `INSERT INTO estimate_scales (id, key, name, kind, unit, is_system, is_test, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-          ).run(
-            id,
-            key,
-            input.name.trim(),
-            input.kind,
-            input.kind === "numeric" ? input.unit?.trim() || null : null,
-            createdAsTest(viewer),
-            now,
-            now,
-          );
-          if (input.kind === "ordinal") writeLabels(db, "estimate_scale_values", "scale_id", id, values);
+            )
+            .run(
+              id,
+              key,
+              input.name.trim(),
+              input.kind,
+              input.kind === "numeric" ? input.unit?.trim() || null : null,
+              createdAsTest(viewer),
+              now,
+              now,
+            );
+          if (input.kind === "ordinal") await writeLabels(db, "estimate_scale_values", "scale_id", id, values);
         })();
       } catch (error) {
         if (isUniqueViolation(error)) throw new AppError(409, "conflict", `Scale key "${key}" is already used`);
         throw error;
       }
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    update(viewer: UserRow, id: string, patch: { name?: string; unit?: string | null; values?: string[] }) {
-      const current = service.get(viewer, id);
+    async update(viewer: UserRow, id: string, patch: { name?: string; unit?: string | null; values?: string[] }) {
+      const current = await service.get(viewer, id);
       if (patch.values && current.kind !== "ordinal") {
         throw new AppError(400, "validation_failed", "Only an ordinal scale has values", [
           { field: "values", message: "only for ordinal" },
@@ -183,21 +194,23 @@ export function scaleService(db: Database) {
           { field: "values", message: "at least two values" },
         ]);
       }
-      db.transaction(() => {
+      await db.transaction(async () => {
         if (patch.name !== undefined)
-          db.prepare("UPDATE estimate_scales SET name = ? WHERE id = ?").run(patch.name.trim(), id);
+          await db.prepare("UPDATE estimate_scales SET name = ? WHERE id = ?").run(patch.name.trim(), id);
         if (patch.unit !== undefined && current.kind === "numeric") {
-          db.prepare("UPDATE estimate_scales SET unit = ? WHERE id = ?").run(patch.unit?.trim() || null, id);
+          await db.prepare("UPDATE estimate_scales SET unit = ? WHERE id = ?").run(patch.unit?.trim() || null, id);
         }
-        if (values) writeLabels(db, "estimate_scale_values", "scale_id", id, values);
-        db.prepare("UPDATE estimate_scales SET updated_at = ? WHERE id = ?").run(Date.now(), id);
+        if (values) await writeLabels(db, "estimate_scale_values", "scale_id", id, values);
+        await db.prepare("UPDATE estimate_scales SET updated_at = ? WHERE id = ?").run(Date.now(), id);
       })();
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
-    remove(viewer: UserRow, id: string) {
-      const scale = service.get(viewer, id);
+    async remove(viewer: UserRow, id: string) {
+      const scale = await service.get(viewer, id);
       if (scale.system) throw new AppError(409, "conflict", "System scales cannot be deleted");
-      const used = db.prepare("SELECT name FROM ticket_fields WHERE scale_id = ?").all(id) as { name: string }[];
+      const used = (await db.prepare("SELECT name FROM ticket_fields WHERE scale_id = ?").all(id)) as {
+        name: string;
+      }[];
       if (used.length) {
         throw new AppError(
           409,
@@ -205,22 +218,22 @@ export function scaleService(db: Database) {
           `The scale is used by fields: ${used.map((field) => field.name).join(", ")}`,
         );
       }
-      db.prepare("DELETE FROM estimate_scales WHERE id = ?").run(id);
+      await db.prepare("DELETE FROM estimate_scales WHERE id = ?").run(id);
     },
 
     /** Конвертер пространства (свой или по умолчанию) или конвертер по умолчанию (spaceId = null). */
-    converter(spaceId: string | null): Converter {
+    async converter(spaceId: string | null): Promise<Converter> {
       if (spaceId !== null) {
-        const own = readEntries(spaceId);
+        const own = await readEntries(spaceId);
         if (own.length) return { spaceId, inherited: false, entries: own };
-        return { spaceId, inherited: true, entries: readEntries(null) };
+        return { spaceId, inherited: true, entries: await readEntries(null) };
       }
-      return { spaceId: null, inherited: false, entries: readEntries(null) };
+      return { spaceId: null, inherited: false, entries: await readEntries(null) };
     },
 
     /** Заменяет строки конвертера целиком. Проверяет шкалы и значения. */
-    writeConverter(viewer: UserRow, spaceId: string | null, entries: ConverterEntry[]) {
-      const scales = new Map(service.list(viewer).map((scale) => [scale.id, scale]));
+    async writeConverter(viewer: UserRow, spaceId: string | null, entries: ConverterEntry[]) {
+      const scales = new Map((await service.list(viewer)).map((scale) => [scale.id, scale]));
       const seen = new Set<string>();
       entries.forEach((item, index) => {
         const field = `entries/${index}`;
@@ -240,22 +253,24 @@ export function scaleService(db: Database) {
         if (seen.has(key)) fail("duplicate row");
         seen.add(key);
       });
-      db.transaction(() => {
-        db.prepare(
-          `DELETE FROM estimate_converter_entries WHERE ${spaceId === null ? "space_id IS NULL" : "space_id = ?"}`,
-        ).run(...(spaceId === null ? [] : [spaceId]));
+      await db.transaction(async () => {
+        await db
+          .prepare(
+            `DELETE FROM estimate_converter_entries WHERE ${spaceId === null ? "space_id IS NULL" : "space_id = ?"}`,
+          )
+          .run(...(spaceId === null ? [] : [spaceId]));
         const insert = db.prepare(
           "INSERT INTO estimate_converter_entries (id, space_id, scale_id, value_id, min_days, max_days) VALUES (?, ?, ?, ?, ?, ?)",
         );
         for (const item of entries)
-          insert.run(randomUUID(), spaceId, item.scaleId, item.valueId, item.minDays, item.maxDays);
+          await insert.run(randomUUID(), spaceId, item.scaleId, item.valueId, item.minDays, item.maxDays);
       })();
-      return service.converter(spaceId);
+      return await service.converter(spaceId);
     },
 
-    resetConverter(spaceId: string) {
-      db.prepare("DELETE FROM estimate_converter_entries WHERE space_id = ?").run(spaceId);
-      return service.converter(spaceId);
+    async resetConverter(spaceId: string) {
+      await db.prepare("DELETE FROM estimate_converter_entries WHERE space_id = ?").run(spaceId);
+      return await service.converter(spaceId);
     },
   };
   return service;
@@ -277,7 +292,7 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         },
       },
     },
-    async (request) => ({ items: scales.list(requireAuth(request).user) }),
+    async (request) => ({ items: await scales.list(requireAuth(request).user) }),
   );
 
   app.get(
@@ -290,7 +305,7 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         response: { 200: scaleSchema, ...problemResponses },
       },
     },
-    async (request) => scales.get(requireAuth(request).user, (request.params as { id: string }).id),
+    async (request) => await scales.get(requireAuth(request).user, (request.params as { id: string }).id),
   );
 
   app.post(
@@ -298,7 +313,7 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Create an estimate scale (superadmin)",
+        summary: "Create an estimate scale (application administrator)",
         description:
           "ordinal — ordered values (like T-shirt sizes); numeric — a number with a unit (like story points).",
         body: {
@@ -317,8 +332,8 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      const scale = scales.create(user, request.body as EstimateScaleInput);
+      const { user } = await requireAdministrator(request, db);
+      const scale = await scales.create(user, request.body as EstimateScaleInput);
       request.log.info({ adminId: user.id, scaleId: scale.id }, "Estimate scale created");
       return reply.code(201).send(scale);
     },
@@ -329,7 +344,7 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Rename a scale, change its unit or values (superadmin). Kind is fixed.",
+        summary: "Rename a scale, change its unit or values (application administrator). Kind is fixed.",
         params: idParams,
         body: {
           type: "object",
@@ -341,8 +356,8 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return scales.update(user, (request.params as { id: string }).id, request.body as { name?: string });
+      const { user } = await requireAdministrator(request, db);
+      return await scales.update(user, (request.params as { id: string }).id, request.body as { name?: string });
     },
   );
 
@@ -351,14 +366,14 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Delete a custom scale not used by fields (superadmin)",
+        summary: "Delete a custom scale not used by fields (application administrator)",
         params: idParams,
         response: { 204: { type: "null" }, ...problemResponses },
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
-      scales.remove(user, (request.params as { id: string }).id);
+      const { user } = await requireAdministrator(request, db);
+      await scales.remove(user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );
@@ -381,7 +396,7 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     },
     async (request) => {
       requireAuth(request);
-      return scales.converter(null);
+      return await scales.converter(null);
     },
   );
 
@@ -390,14 +405,14 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Replace the default converter (superadmin)",
+        summary: "Replace the default converter (application administrator)",
         body: converterBody,
         response: { 200: converterSchema, ...problemResponses },
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return scales.writeConverter(user, null, (request.body as { entries: ConverterEntry[] }).entries);
+      const { user } = await requireAdministrator(request, db);
+      return await scales.writeConverter(user, null, (request.body as { entries: ConverterEntry[] }).entries);
     },
   );
 
@@ -413,7 +428,7 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     },
     async (request) => {
       const { user } = requireAuth(request);
-      return scales.converter(requireVisibleSpace(db, user, (request.params as { id: string }).id).id);
+      return await scales.converter((await requireVisibleSpace(db, user, (request.params as { id: string }).id)).id);
     },
   );
 
@@ -422,16 +437,16 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Set the space's own converter (superadmin)",
+        summary: "Set the space's own converter (application administrator)",
         params: idParams,
         body: converterBody,
         response: { 200: converterSchema, ...problemResponses },
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      const space = requireVisibleSpace(db, user, (request.params as { id: string }).id);
-      return scales.writeConverter(user, space.id, (request.body as { entries: ConverterEntry[] }).entries);
+      const { user } = await requireAdministrator(request, db);
+      const space = await requireVisibleSpace(db, user, (request.params as { id: string }).id);
+      return await scales.writeConverter(user, space.id, (request.body as { entries: ConverterEntry[] }).entries);
     },
   );
 
@@ -440,14 +455,16 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags,
-        summary: "Drop the space's own converter: the default one applies again (superadmin)",
+        summary: "Drop the space's own converter: the default one applies again (application administrator)",
         params: idParams,
         response: { 200: converterSchema, ...problemResponses },
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return scales.resetConverter(requireVisibleSpace(db, user, (request.params as { id: string }).id).id);
+      const { user } = await requireAdministrator(request, db);
+      return await scales.resetConverter(
+        (await requireVisibleSpace(db, user, (request.params as { id: string }).id)).id,
+      );
     },
   );
 
@@ -507,15 +524,15 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     async (request) => {
       const { user } = requireAuth(request);
       const body = request.body as { spaceId?: string | null; targetScaleId: string; children: Estimate[][] };
-      const spaceId = body.spaceId ? requireVisibleSpace(db, user, body.spaceId).id : null;
-      const all = scales.list(user);
+      const spaceId = body.spaceId ? (await requireVisibleSpace(db, user, body.spaceId)).id : null;
+      const all = await scales.list(user);
       const target = all.find((scale) => scale.id === body.targetScaleId);
       if (!target) {
         throw new AppError(400, "validation_failed", "Unknown scale", [
           { field: "targetScaleId", message: "unknown scale" },
         ]);
       }
-      return rollupEstimates(body.children, target, all, scales.converter(spaceId));
+      return rollupEstimates(body.children, target, all, await scales.converter(spaceId));
     },
   );
 };

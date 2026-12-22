@@ -37,6 +37,23 @@ const byName = (scheme: StatusScheme, name: string) =>
   scheme.statuses.find((status) => status.name === name) as WorkflowStatus;
 
 describe("status schemes (YT-05)", () => {
+  test("a story can enter a relaxed Discovery without a deadline, assignee or parent", async () => {
+    const { type, space, scheme } = await setup();
+    const discovery = byName(await scheme("story"), "Discovery");
+    await app.db.prepare("UPDATE scheme_statuses SET requirements = '[]' WHERE id = ?").run(discovery.id);
+    const { body: created } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+      typeId: type("story").id,
+      spaceId: space("core").id,
+      title: "Исследование",
+    });
+    const moved = await send<Ticket>(admin, "POST", `/api/v1/tickets/${created.key}/transition`, {
+      version: created.version,
+      statusId: discovery.id,
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.statusId).toBe(discovery.id);
+  });
+
   test("start schemes of story, bug, task, epic, goal and request follow R-5.1", async () => {
     const { scheme } = await setup();
     const story = await scheme("story");
@@ -229,6 +246,39 @@ describe("status schemes (YT-05)", () => {
 });
 
 describe("tickets (YT-06)", () => {
+  test("changing a task to a story preserves identity, parent and comments", async () => {
+    const { type, space } = await setup();
+    const spaceId = space("core").id;
+    const epic = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+      spaceId,
+      typeId: type("epic").id,
+      title: "Epic",
+    });
+    const task = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+      spaceId,
+      typeId: type("task").id,
+      title: "Keep me",
+      parentKey: epic.body.key,
+    });
+    expect(task.status).toBe(201);
+    const url = `/api/v1/tickets/${task.body.key}`;
+    expect((await send(admin, "POST", url + "/comments", { body: "Keep comment" })).status).toBe(201);
+    const current = await get<Ticket>(admin, url);
+    const changed = await send<Ticket>(admin, "POST", url + "/change-type", {
+      version: current.version,
+      typeId: type("story").id,
+    });
+    expect(changed.status).toBe(200);
+    expect(await get<Ticket>(admin, url)).toMatchObject({
+      id: task.body.id,
+      key: task.body.key,
+      title: "Keep me",
+      typeId: type("story").id,
+      relations: { parents: [{ key: epic.body.key }] },
+    });
+    expect(await get(admin, url + "/comments")).toMatchObject({ items: [{ body: "Keep comment" }] });
+  });
+
   async function story(title = "Стори про жабу") {
     const { type, space } = await setup();
     const created = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
@@ -280,6 +330,56 @@ describe("tickets (YT-06)", () => {
 
     const list = (await get<{ items: TicketSummary[] }>(admin, `/api/v1/tickets?spaceId=${space("core").id}`)).items;
     expect(list.map((item) => item.key)).toEqual([`AOS-${third.number + 1}`, third.key, first.key]);
+  });
+
+  test("PATCH retains historical people only in their existing roles", async () => {
+    const ticket = await story();
+    const people = (await get<{ items: { id: string; name: string }[] }>(admin, "/api/v1/people")).items;
+    const anna = people.find((person) => person.name === "Анна Тестова")!.id;
+    const ben = people.find((person) => person.name === "Ben Tester")!.id;
+    const roles = { assigneeIds: [anna], watcherIds: [anna], customerId: anna, testerId: anna };
+    const assigned = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+      version: ticket.version,
+      people: roles,
+    });
+    expect(assigned.status).toBe(200);
+    await app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE id IN (?, ?)").run(anna, ben);
+    const saved = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+      version: assigned.body.version,
+      title: "Historical people retained",
+      people: roles,
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body.people).toMatchObject({
+      assignees: [{ id: anna, deactivated: true }],
+      watchers: [{ id: anna, deactivated: true }],
+      customer: { id: anna, deactivated: true },
+      tester: { id: anna, deactivated: true },
+    });
+    for (const people of [
+      { assigneeIds: [anna, ben] },
+      { watcherIds: [anna, ben] },
+      { customerId: ben },
+      { testerId: ben },
+    ]) {
+      const rejected = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+        version: saved.body.version,
+        people,
+      });
+      expect(rejected.status).toBe(400);
+    }
+    const removed = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+      version: saved.body.version,
+      people: { watcherIds: [] },
+    });
+    expect(removed.status).toBe(200);
+    expect(removed.body.people.watchers).toEqual([]);
+    const readded = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+      version: removed.body.version,
+      people: { watcherIds: [anna] },
+    });
+    expect(readded.status).toBe(400);
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).people).toEqual(removed.body.people);
   });
 
   test("every field is saved and comes back; dates, blocked flag, tags, people in several roles", async () => {

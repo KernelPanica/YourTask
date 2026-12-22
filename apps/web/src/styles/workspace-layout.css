@@ -157,19 +157,6 @@
   .page .space-card {
     min-height: 60px;
   }
-  .space-workspace:not(.space-workspace--board) .space-workspace__tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 4px;
-    margin: 0;
-    padding: 0;
-  }
-  .space-workspace:not(.space-workspace--board) .space-workspace__tab {
-    flex: 1 0 auto;
-    justify-content: center;
-    padding-inline: 6px;
-    min-height: 44px;
-  }
   .page .ticket-header__title .ticket-title {
     display: flex;
     flex-wrap: wrap;

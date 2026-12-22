@@ -1,5 +1,6 @@
+import { isolatedPostgres } from "./postgres-isolation.js";
 import { randomUUID } from "node:crypto";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PostgresSliceDatabase } from "../../../tools/database-postgres/client.mjs";
 import { createApp } from "../src/app.js";
 import { testConfig, type AppConfig } from "../src/config.js";
@@ -20,8 +21,15 @@ vi.mock("../src/auth/installed-sessions.js", async (original) => {
 import type * as InstalledSessions from "../src/auth/installed-sessions.js";
 import { createSessionRepository, sessionType } from "../src/auth/installed-sessions.js";
 const url = process.env.TEST_POSTGRES_URL;
+let isolated: Awaited<ReturnType<typeof isolatedPostgres>>;
+beforeEach(async () => {
+  if (url) isolated = await isolatedPostgres(url);
+});
+afterEach(async () => {
+  await isolated?.close();
+});
 test.skipIf(!url)("native PostgreSQL serves ticket edits, conflicts, TQL and board projections", async () => {
-  const db = new PostgresSliceDatabase(url!),
+  const db = isolated.db,
     database = db as unknown as Database;
   const id = randomUUID(),
     now = Date.now(),
@@ -42,15 +50,12 @@ test.skipIf(!url)("native PostgreSQL serves ticket edits, conflicts, TQL and boa
     },
     yourwiki: { mode: "off" },
   });
-  db.prepare("INSERT INTO users (id,name,role,created_at,updated_at) VALUES (?,?,'superadmin',?,?)").run(
-    id,
-    title,
-    now,
-    now,
-  );
+  await db
+    .prepare("INSERT INTO users (id,name,role,created_at,updated_at) VALUES (?,?,'superadmin',?,?)")
+    .run(id, title, now, now);
   const repository = createSessionRepository(orm(database), config);
   const store = new SessionStore(orm(database), config.secretKey, 1, 30, repository);
-  const session = store.create({ userId: id, method: "password", mfa: true });
+  const session = await store.create({ userId: id, method: "password", mfa: true });
   const cookie = sessionCookie(session.token, 3600, false).split(";")[0]!;
   const app = await createApp({ webRoot: "/nonexistent", config, databaseProbe: { database, migrate: () => {} } });
   const me = await app.inject({ url: "/api/v1/me", headers: { cookie } });
@@ -152,22 +157,37 @@ test.skipIf(!url)("native PostgreSQL serves ticket edits, conflicts, TQL and boa
     expect(view.cards.map((row: { id: string }) => row.id)).toContain(ticket!.id);
     await request("GET", "/api/v1/boards");
     const memberId = randomUUID();
-    db.prepare("INSERT INTO users (id,name,role,created_at,updated_at) VALUES (?,?,'member',?,?)").run(
-      memberId,
-      title,
-      now,
-      now,
-    );
-    const memberSession = store.create({ userId: memberId, method: "password", mfa: true });
+    await db
+      .prepare("INSERT INTO users (id,name,role,created_at,updated_at) VALUES (?,?,'member',?,?)")
+      .run(memberId, title, now, now);
+    const memberSession = await store.create({ userId: memberId, method: "password", mfa: true });
     const memberCookie = sessionCookie(memberSession.token, 3600, false).split(";")[0]!;
+    const memberSearch = () =>
+      app.inject({
+        url: "/api/v1/search?q=" + encodeURIComponent(`text ~ "${id}"`),
+        headers: { cookie: memberCookie },
+      });
+    // A new account starts empty. Give this fixture read access explicitly so
+    // the following checks measure card visibility inside an accessible space.
+    expect((await memberSearch()).statusCode).toBe(403);
+    await request(
+      "POST",
+      "/api/v1/access/grants",
+      {
+        subject: { kind: "person", id: memberId },
+        place: { spaceId: "space-production", branchKey: null, fieldKey: null, fieldValue: null },
+        profileId: "profile-reader",
+      },
+      201,
+    );
+    const visibleSearch = await memberSearch();
+    expect(visibleSearch.statusCode, visibleSearch.body).toBe(200);
+    expect(visibleSearch.json().items).toContainEqual(expect.objectContaining({ id: ticket!.id }));
     await request("PUT", `/api/v1/tickets/${ticket!.key}/visibility`, {
       version: withFields.version,
       visibility: "hidden",
     });
-    const hiddenSearch = await app.inject({
-      url: "/api/v1/search?q=" + encodeURIComponent(`text ~ "${id}"`),
-      headers: { cookie: memberCookie },
-    });
+    const hiddenSearch = await memberSearch();
     expect(hiddenSearch.statusCode, hiddenSearch.body).toBe(200);
     expect(hiddenSearch.json().total).toBe(0);
     const hiddenBoard = await app.inject({ url: `/api/v1/boards/${board!.id}`, headers: { cookie: memberCookie } });
@@ -176,32 +196,22 @@ test.skipIf(!url)("native PostgreSQL serves ticket edits, conflicts, TQL and boa
     const peer = await createApp({
       webRoot: "/nonexistent",
       config,
-      databaseProbe: { database: new PostgresSliceDatabase(url!) as unknown as Database, migrate: () => {} },
+      databaseProbe: { database: new PostgresSliceDatabase(isolated.url) as unknown as Database, migrate: () => {} },
     });
     try {
       expect((await peer.inject({ url: "/api/v1/me", headers: { cookie: memberCookie } })).statusCode).toBe(200);
-      store.revokeAll(memberId);
+      await store.revokeAll(memberId);
       expect((await peer.inject({ url: "/api/v1/me", headers: { cookie: memberCookie } })).statusCode).toBe(401);
     } finally {
       await peer.close();
     }
     expect((await app.inject({ url: "/api/v1/me", headers: { cookie: memberCookie } })).statusCode).toBe(401);
     if (sessionType === "redis")
-      expect(db.prepare("SELECT count(*) AS n FROM sessions WHERE user_id IN (?,?)").get(id, memberId)).toEqual({
+      expect(await db.prepare("SELECT count(*) AS n FROM sessions WHERE user_id IN (?,?)").get(id, memberId)).toEqual({
         n: 0,
       });
   } finally {
-    if (board) db.prepare("DELETE FROM boards WHERE id=?").run(board.id);
-    if (ticket) {
-      db.prepare("DELETE FROM ticket_history WHERE ticket_id=?").run(ticket.id);
-      db.prepare("DELETE FROM ticket_comments WHERE ticket_id=?").run(ticket.id);
-      db.prepare("DELETE FROM tickets WHERE id=?").run(ticket.id);
-    }
-    if (parent) {
-      db.prepare("DELETE FROM ticket_history WHERE ticket_id=?").run(parent.id);
-      db.prepare("DELETE FROM tickets WHERE id=?").run(parent.id);
-    }
-    store.revokeAll(id);
+    await store.revokeAll(id);
     await repository.close?.();
     await app.close();
   }
@@ -209,7 +219,7 @@ test.skipIf(!url)("native PostgreSQL serves ticket edits, conflicts, TQL and boa
 
 test.skipIf(!url)("native PostgreSQL OIDC callback uses the selected session repository and logs out", async () => {
   const { client, location, csrf } = await import("./helpers.js");
-  const db = new PostgresSliceDatabase(url!);
+  const db = isolated.db;
   const issuer = "https://identity.example.test",
     subject = randomUUID();
   const config = testConfig({
@@ -246,7 +256,7 @@ test.skipIf(!url)("native PostgreSQL OIDC callback uses the selected session rep
     expect(current.statusCode, current.body).toBe(200);
     const userId = current.json().user.id;
     if (sessionType === "redis")
-      expect(db.prepare("SELECT count(*) AS n FROM sessions WHERE user_id=?").get(userId)).toEqual({ n: 0 });
+      expect(await db.prepare("SELECT count(*) AS n FROM sessions WHERE user_id=?").get(userId)).toEqual({ n: 0 });
     expect((await user.request("POST", "/api/v1/auth/logout", undefined, await csrf(user))).statusCode).toBe(204);
     expect((await user.request("GET", "/api/v1/me")).statusCode).toBe(401);
   } finally {

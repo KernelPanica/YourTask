@@ -1,11 +1,10 @@
 import type { ServerResponse } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { BOARD_LANES, BOARD_SORTS, CARD_DENSITIES, DETAIL_LEVELS } from "@yourtask/contracts";
+import { BOARD_LANES, BOARD_SORTS, CARD_DENSITIES, DETAIL_LEVELS, type BoardOrderInput } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { problemResponses } from "../errors.js";
 import { requireAuth } from "../auth/sessions.js";
 import { changeBus } from "../events.js";
-import { wipRoutes } from "../wip/routes.js";
 import { boardService } from "./service.js";
 
 const loose = { type: "object", additionalProperties: true } as const;
@@ -44,9 +43,8 @@ const options = {
 export const boardRoutes: FastifyPluginAsync<{
   db: Database;
   keyPrefix: string;
-  streamSessionActive: (request: FastifyRequest) => boolean;
+  streamSessionActive: (request: FastifyRequest) => Promise<boolean> | boolean;
 }> = async (app, { db, keyPrefix, streamSessionActive }) => {
-  await app.register(wipRoutes, { db });
   const service = boardService(db, keyPrefix);
   const tags = ["boards"];
   // Открытые потоки закрываем сами, иначе остановка сервера ждёт их вечно.
@@ -67,7 +65,7 @@ export const boardRoutes: FastifyPluginAsync<{
         },
       },
     },
-    async (request) => ({ items: service.list(requireAuth(request).user) }),
+    async (request) => ({ items: await service.list(requireAuth(request).user) }),
   );
 
   app.post(
@@ -92,7 +90,7 @@ export const boardRoutes: FastifyPluginAsync<{
     },
     async (request, reply) => {
       const { user } = requireAuth(request);
-      return reply.code(201).send(service.create(user, request.body as never));
+      return reply.code(201).send(await service.create(user, request.body as never));
     },
   );
 
@@ -117,7 +115,7 @@ export const boardRoutes: FastifyPluginAsync<{
       },
     },
     async (request) =>
-      service.view(
+      await service.view(
         requireAuth(request).user,
         (request.params as { id: string }).id,
         (request.query as { q?: string }).q,
@@ -141,14 +139,14 @@ export const boardRoutes: FastifyPluginAsync<{
       },
     },
     async (request) =>
-      service.update(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
+      await service.update(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
   );
 
   app.delete(
     "/api/v1/boards/:id",
     { schema: { tags, summary: "Delete a board (tickets stay)", params: idParams } },
     async (request, reply) => {
-      service.remove(requireAuth(request).user, (request.params as { id: string }).id);
+      await service.remove(requireAuth(request).user, (request.params as { id: string }).id);
       return reply.code(204).send();
     },
   );
@@ -177,6 +175,7 @@ export const boardRoutes: FastifyPluginAsync<{
                   name: { type: "string", maxLength: 120 },
                   parentId: { type: ["string", "null"], maxLength: 64 },
                   statuses: { type: "array", maxItems: 100, items: { type: "string", maxLength: 120 } },
+                  color: { type: ["string", "null"], pattern: "^#[0-9a-fA-F]{6}$" },
                   wipLimit: { type: ["integer", "null"], minimum: 1 },
                 },
               },
@@ -187,7 +186,7 @@ export const boardRoutes: FastifyPluginAsync<{
       },
     },
     async (request) =>
-      service.setZones(
+      await service.setZones(
         requireAuth(request).user,
         (request.params as { id: string }).id,
         (request.body as { zones: never }).zones,
@@ -222,7 +221,7 @@ export const boardRoutes: FastifyPluginAsync<{
       },
     },
     async (request) =>
-      service.setPrefs(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
+      await service.setPrefs(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
   );
 
   app.post(
@@ -257,7 +256,7 @@ export const boardRoutes: FastifyPluginAsync<{
       },
     },
     async (request) =>
-      service.move(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
+      await service.move(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
   );
 
   app.post(
@@ -271,15 +270,28 @@ export const boardRoutes: FastifyPluginAsync<{
           type: "object",
           additionalProperties: false,
           required: ["order"],
-          properties: { order: { type: "array", maxItems: 1000, items: { type: "string", maxLength: 64 } } },
+          properties: {
+            order: { type: "array", maxItems: 1000, items: { type: "string", maxLength: 64 } },
+            expected: {
+              type: "array",
+              maxItems: 1000,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["key", "version"],
+                properties: { key: { type: "string", maxLength: 64 }, version: { type: "integer" } },
+              },
+            },
+          },
         },
       },
     },
     async (request, reply) => {
-      service.reorder(
+      await service.reorder(
         requireAuth(request).user,
         (request.params as { id: string }).id,
-        (request.body as { order: string[] }).order,
+        (request.body as BoardOrderInput).order,
+        (request.body as BoardOrderInput).expected,
       );
       return reply.code(204).send();
     },
@@ -304,6 +316,16 @@ export const boardRoutes: FastifyPluginAsync<{
             startDate: { type: "string", format: "date" },
             endDate: { type: "string", format: "date" },
             parentKey: { type: "string", minLength: 1, maxLength: 64 },
+            teamId: { type: "string", minLength: 1, maxLength: 64 },
+            lane: {
+              type: "object",
+              additionalProperties: false,
+              required: ["mode", "value"],
+              properties: {
+                mode: { type: "string", anyOf: [{ pattern: LANE_PATTERN }, { enum: ["filter", "shared"] }] },
+                value: { type: ["string", "null"], minLength: 1, maxLength: 160 },
+              },
+            },
             zoneId: { type: "string", maxLength: 64 },
             statusId: { type: "string", maxLength: 64 },
             outcome: { type: "string", maxLength: 64 },
@@ -317,7 +339,11 @@ export const boardRoutes: FastifyPluginAsync<{
       reply
         .code(201)
         .send(
-          service.createTicket(requireAuth(request).user, (request.params as { id: string }).id, request.body as never),
+          await service.createTicket(
+            requireAuth(request).user,
+            (request.params as { id: string }).id,
+            request.body as never,
+          ),
         ),
   );
 
@@ -341,18 +367,22 @@ export const boardRoutes: FastifyPluginAsync<{
       });
       raw.write("retry: 3000\n\n");
       const bus = changeBus(db);
+      let sending = Promise.resolve();
       const send = (chunk: string) => {
-        if (raw.writableEnded) return;
-        if (!streamSessionActive(request)) {
-          raw.end();
-          return;
-        }
-        raw.write(chunk);
+        sending = sending
+          .then(async () => {
+            if (raw.writableEnded || raw.destroyed) return;
+            if (!(await streamSessionActive(request))) return void raw.end();
+            if (!raw.writableEnded && !raw.destroyed) raw.write(chunk);
+          })
+          .catch(() => {
+            raw.end();
+          });
       };
       const onChange = () => send("event: tickets\ndata: {}\n\n");
       // Колокольчик: сигнал только своему получателю, тоже без содержимого (R-2.27).
       const onNotify = (event: { userId: string }) => {
-        if (event.userId === auth.realUser.id) send("event: notifications\ndata: {}\n\n");
+        if (event.userId === auth.user.id) send("event: notifications\ndata: {}\n\n");
       };
       bus.on("notifications", onNotify);
       const ping = setInterval(() => send(": ping\n\n"), 25_000);

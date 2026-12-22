@@ -1,4 +1,4 @@
-import { PushPin, PushPinSlash } from "@phosphor-icons/react";
+import { StudioIcon } from "../../components/StudioIcon";
 import { Link } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { useMilestoneAction, useMilestones } from "../../api/milestones";
@@ -29,7 +29,7 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
       <header className="page-heading">
         <div>
           <h2 id="milestones-title">
-            <PushPin aria-hidden="true" size={22} /> {t("spaceNav.milestones")}
+            <StudioIcon name="PushPin" size={22} /> {t("spaceNav.milestones")}
           </h2>
           <p>{t("milestones.lead")}</p>
         </div>
@@ -49,7 +49,7 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
           <ul className="milestones__board">
             {milestones.data.items.map((item) => (
               <li className="milestones__card" key={item.id}>
-                <PushPin aria-hidden="true" className="milestones__magnet" size={24} weight="fill" />
+                <StudioIcon name="PushPin" className="milestones__magnet" size={20} filled />
                 <span className="ticket-key">{item.ticketKey}</span>
                 <h3>{item.title}</h3>
                 <p className="ui-field__hint">
@@ -65,7 +65,7 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
                     onClick={() => action.mutate({ ticketKey: item.ticketKey, remove: true })}
                     variant="ghost"
                   >
-                    <PushPinSlash aria-hidden="true" size={16} /> {t("milestones.unpin")}
+                    <StudioIcon name="PushPinSlash" size={16} /> {t("milestones.unpin")}
                   </Button>
                 ) : null}
               </li>
@@ -73,7 +73,7 @@ export function MilestonesPanel({ spaceId }: { spaceId: string }) {
           </ul>
         ) : (
           <Card className="empty-state">
-            <PushPin aria-hidden="true" size={30} />
+            <StudioIcon name="PushPin" size={30} />
             <p>{t("milestones.empty")}</p>
           </Card>
         )

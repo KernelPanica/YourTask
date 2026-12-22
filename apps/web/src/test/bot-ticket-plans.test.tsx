@@ -45,7 +45,7 @@ test("review shows literal diff and only confirms the displayed revision on an e
   const confirmation = calls.find((call) => call.method === "POST" && call.path === `${path}/confirm`);
   expect(confirmation?.path).toBe(`${path}/confirm`);
   expect(JSON.parse(String(confirmation?.init?.body))).toEqual({ revision: "revision-1" });
-  expect(confirmation?.init?.headers).toMatchObject({ "x-yourtask-csrf": "csrf-1" });
+  expect(new Headers(confirmation?.init?.headers).get("x-yourtask-csrf")).toBe("csrf-1");
   expect(screen.queryByRole("button", { name: "Confirm these changes" })).not.toBeInTheDocument();
 });
 
@@ -91,18 +91,4 @@ test("an unsigned review deep link continues through YourSpace sign-in", async (
   renderApp("/integrations/ys-ai/ticket-plans/plan-1", "en");
   const login = await screen.findByRole("link", { name: "Sign in with YourSpace" });
   expect(login.getAttribute("href")).toContain("returnTo=%2Fintegrations%2Fys-ai%2Fticket-plans%2Fplan-1");
-});
-
-test("view-as blocks plan reads and confirmation controls", async () => {
-  const calls = mockApi({
-    ...shell(),
-    "GET /api/v1/me": () => ({
-      status: 200,
-      body: { ...meFixture("en"), lens: { kind: "person", id: "another-user", name: "Another person", show: false } },
-    }),
-  });
-  renderApp("/integrations/ys-ai/ticket-plans/plan-1", "en");
-  await screen.findByText("Leave View as to manage your bot access or confirm changes.");
-  expect(calls.some((call) => call.path === path)).toBe(false);
-  expect(screen.queryByRole("button", { name: "Confirm these changes" })).not.toBeInTheDocument();
 });

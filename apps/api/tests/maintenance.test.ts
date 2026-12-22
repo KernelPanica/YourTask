@@ -5,21 +5,24 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
-import { maintenanceJob, maintenanceService } from "../src/maintenance.js";
+import { csrf, signIn, type Client } from "./helpers.js";
+import { createRestartableTestFixture } from "./database-fixture.js";
+import { maintenanceJob, maintenanceService, scheduleMaintenance } from "../src/maintenance.js";
 import { backupService } from "../src/backup/service.js";
-import { maintenanceHtml, maintenanceMessage } from "../src/sdk-maintenance.js";
+import { maintenanceHtml, maintenanceMessage } from "@yourworkspace/client/maintenance";
 
 let app: FastifyInstance;
 let admin: Client;
 let member: Client;
 let root: string;
+let fixture: Awaited<ReturnType<typeof createRestartableTestFixture>>;
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "yourtask-maintenance-"));
   mkdirSync(join(root, "data"));
   mkdirSync(join(root, "off-host"));
   writeFileSync(join(root, "key"), "test-only-passphrase");
-  app = await createTestApp({
+  fixture = await createRestartableTestFixture();
+  app = await fixture.createApp({
     databasePath: join(root, "data", "task.db"),
     attachmentsPath: join(root, "data", "attachments"),
   });
@@ -28,7 +31,11 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  await app?.close();
+  try {
+    await app?.close();
+  } finally {
+    await fixture?.close();
+  }
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -77,7 +84,7 @@ test("maintenance controls require MFA superadmin and CSRF; manual state persist
   expect((await admin.request("PATCH", "/api/v1/admin/maintenance", { enabled: true }, headers)).statusCode).toBe(200);
   const config = { databasePath: join(root, "data", "task.db"), attachmentsPath: join(root, "data", "attachments") };
   await app.close();
-  app = await createTestApp(config);
+  app = await fixture.createApp(config);
   expect((await app.inject("/api/v1/maintenance")).json()).toMatchObject({
     enabled: true,
     manual: true,
@@ -89,53 +96,58 @@ test("maintenance controls require MFA superadmin and CSRF; manual state persist
   ).toBe(200);
 });
 
-test("background work drains before exclusive backup, new work is skipped, failure releases only the backup hold", async () => {
-  const maintenance = maintenanceService(app.db);
-  let finish!: () => void;
-  const working = maintenanceJob(
-    app.db,
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const snapshot = vi.spyOn(app.db, "backup").mockRejectedValue(new Error("simulated disk failure"));
-  const backups = backupService(
-    app.db,
-    { destination: join(root, "off-host"), keyFile: join(root, "key"), offHost: true },
-    join(root, "data", "task.db"),
-    join(root, "data", "attachments"),
-  );
-  backups.run();
-  expect(maintenance.state()).toMatchObject({ enabled: true, backup: true, manual: false });
-  expect(maintenance.enter()).toBeNull();
-  const skipped = vi.fn();
-  await maintenanceJob(app.db, skipped);
-  expect(skipped).not.toHaveBeenCalled();
-  expect(snapshot).not.toHaveBeenCalled();
-  maintenance.setManual(true, { id: null, name: "Test operator" });
-  finish();
-  await working;
-  await backups.wait();
-  expect(snapshot).toHaveBeenCalledTimes(1);
-  expect(backups.state()).toMatchObject({ running: false, lastError: "backup_failed" });
-  expect(maintenance.state()).toMatchObject({ enabled: true, manual: true, backup: false });
-  await backups.stop();
-});
+// This verifies failure of SQLite's native snapshot API; PostgreSQL snapshots use a separate process.
+test.skipIf(Boolean(process.env.TEST_POSTGRES_SUITE_URL))(
+  "background work drains before exclusive backup, new work is skipped, failure releases only the backup hold",
+  async () => {
+    const maintenance = await maintenanceService(app.db);
+    let finish!: () => void;
+    const working = maintenanceJob(
+      app.db,
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    if (app.db.dialect !== "sqlite") throw new Error("SQLite fixture required");
+    const snapshot = vi.spyOn(app.db, "backup").mockRejectedValue(new Error("simulated disk failure"));
+    const backups = await backupService(
+      app.db,
+      { destination: join(root, "off-host"), keyFile: join(root, "key"), offHost: true },
+      join(root, "data", "task.db"),
+      join(root, "data", "attachments"),
+    );
+    await backups.run();
+    expect(await maintenance.state()).toMatchObject({ enabled: true, backup: true, manual: false });
+    expect(await maintenance.enter()).toBeNull();
+    const skipped = vi.fn();
+    await maintenanceJob(app.db, skipped);
+    expect(skipped).not.toHaveBeenCalled();
+    expect(snapshot).not.toHaveBeenCalled();
+    await maintenance.setManual(true, { id: null, name: "Test operator" });
+    finish();
+    await working;
+    await backups.wait();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(await backups.state()).toMatchObject({ running: false, lastError: "backup_failed" });
+    expect(await maintenance.state()).toMatchObject({ enabled: true, manual: true, backup: false });
+    await backups.stop();
+  },
+);
 
 test("manual disable cannot release an automatic backup hold", async () => {
-  const maintenance = maintenanceService(app.db);
+  const maintenance = await maintenanceService(app.db);
   const headers = await csrf(admin);
-  const token = maintenance.acquireBackup();
+  const token = await maintenance.acquireBackup();
   try {
     const disabled = await admin.request("PATCH", "/api/v1/admin/maintenance", { enabled: false }, headers);
     expect(disabled.statusCode).toBe(200);
     expect(disabled.json()).toMatchObject({ enabled: true, manual: false, backup: true });
     expect((await admin.request("GET", "/api/v1/spaces")).statusCode).toBe(503);
   } finally {
-    maintenance.releaseBackup(token);
+    await maintenance.releaseBackup(token);
   }
-  expect(maintenance.state().enabled).toBe(false);
+  expect((await maintenance.state()).enabled).toBe(false);
 });
 
 test("enabling maintenance closes an existing live event stream before drain completes", async () => {
@@ -145,8 +157,8 @@ test("enabling maintenance closes an existing live event stream before drain com
   const reader = response.body!.getReader();
   try {
     expect((await reader.read()).done).toBe(false);
-    const maintenance = maintenanceService(app.db);
-    maintenance.setManual(true, { id: null, name: "Stream fixture" });
+    const maintenance = await maintenanceService(app.db);
+    await maintenance.setManual(true, { id: null, name: "Stream fixture" });
     await maintenance.drain(undefined, 2000);
     expect((await reader.read()).done).toBe(true);
   } finally {
@@ -162,16 +174,16 @@ test("a peer process observes the same fence and backup waits for its admitted o
     `
     import {openDatabase} from ${JSON.stringify(new URL("../src/db/index.ts", import.meta.url).href)};
     import {maintenanceService} from ${JSON.stringify(new URL("../src/maintenance.ts", import.meta.url).href)};
-    const db = openDatabase(process.env.MAINTENANCE_TEST_DATABASE);
-    const service = maintenanceService(db);
-    const leave = service.enter();
+    const db = openDatabase(process.env.MAINTENANCE_TEST_DATABASE, process.env.MAINTENANCE_TEST_DATABASE_URL);
+    const service = await maintenanceService(db);
+    const leave = await service.enter();
     process.stdout.write(leave ? 'admitted' : 'blocked');
-    process.stdin.once('data', () => { leave?.(); db.close(); process.stdin.destroy(); });
+    process.stdin.once('data', async () => { await leave?.(); await db.close(); process.stdin.destroy(); });
   `,
   );
   const child = spawn("node", ["--conditions", "development", "--import", "tsx", peer], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
-    env: { ...process.env, MAINTENANCE_TEST_DATABASE: database },
+    env: { ...process.env, MAINTENANCE_TEST_DATABASE: database, MAINTENANCE_TEST_DATABASE_URL: fixture.databaseUrl },
     stdio: ["pipe", "pipe", "pipe"],
   });
   try {
@@ -185,8 +197,8 @@ test("a peer process observes the same fence and backup waits for its admitted o
       child.once("exit", (code) => reject(new Error(`Peer exited ${code}: ${stderr}`)));
     });
     expect(String(data)).toBe("admitted");
-    const maintenance = maintenanceService(app.db);
-    const token = maintenance.acquireBackup();
+    const maintenance = await maintenanceService(app.db);
+    const token = await maintenance.acquireBackup();
     let drained = false;
     const waiting = maintenance.drain().then(() => {
       drained = true;
@@ -195,9 +207,107 @@ test("a peer process observes the same fence and backup waits for its admitted o
     expect(drained).toBe(false);
     child.stdin.end("release");
     await waiting;
-    maintenance.releaseBackup(token);
+    await maintenance.releaseBackup(token);
     expect(drained).toBe(true);
   } finally {
     child.kill();
   }
+});
+
+test("event streams share one stalled maintenance poll and shutdown drains it", async () => {
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  const readers = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await fetch(address + "/api/v1/events", { headers: { cookie: admin.jar.header() } });
+    const reader = response.body!.getReader();
+    await reader.read();
+    readers.push(reader);
+  }
+  const service = await maintenanceService(app.db);
+  let reject!: (error: Error) => void;
+  const state = vi.spyOn(service, "state").mockImplementation(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(state).toHaveBeenCalledTimes(1);
+    let closed = false;
+    const closing = app.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(closed).toBe(false);
+    reject(new Error("poll failure"));
+    await closing;
+    for (const reader of readers) expect((await reader.read()).done).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(state).toHaveBeenCalledTimes(1);
+  } finally {
+    state.mockRestore();
+    for (const reader of readers) await reader.cancel();
+  }
+});
+
+test("shutdown waits for a scheduled scan to release its admission and does not start queued work", async () => {
+  let begin!: () => void, finish!: () => void;
+  const started = new Promise<void>((resolve) => {
+    begin = resolve;
+  });
+  const barrier = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const onError = vi.fn();
+  const task = vi.fn(async () => {
+    begin();
+    await barrier;
+  });
+  const run = scheduleMaintenance(app.db, 60000, task, onError);
+  try {
+    run.trigger();
+    await started;
+    run.trigger();
+    let closed = false;
+    const shutdown = run.stop().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(closed).toBe(false);
+    finish();
+    await shutdown;
+    run.trigger();
+    expect(task).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    const row = await app.db.prepare("SELECT COUNT(*) AS n FROM maintenance_operations").get();
+    expect(row).toEqual({ n: 0 });
+  } finally {
+    finish();
+    await run.stop();
+  }
+});
+
+test("changes during a scan schedule just one more run and errors do not stall the queue", async () => {
+  let done!: () => void;
+  const second = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  const task = vi
+    .fn(async () => {
+      done();
+    })
+    .mockRejectedValueOnce(new Error("first scan failed"));
+  const onError = vi.fn();
+  const run = scheduleMaintenance(app.db, 60000, task, onError);
+  try {
+    run.trigger();
+    run.trigger();
+    run.trigger();
+    await second;
+  } finally {
+    await run.stop();
+  }
+  expect(task).toHaveBeenCalledTimes(2);
+  expect(onError).toHaveBeenCalledTimes(1);
 });

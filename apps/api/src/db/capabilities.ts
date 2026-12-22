@@ -1,5 +1,5 @@
 import type { Database } from "./index.js";
-/** Explicit engine marker for the PostgreSQL migration probe. Runtime selection remains gated. */
-export function isPostgresDatabase(db: Database): boolean {
-  return "dialect" in db && db.dialect === "postgres";
+import type { PostgresDatabase } from "./postgres.js";
+export function isPostgresDatabase(db: Database): db is PostgresDatabase {
+  return db.dialect === "postgres";
 }

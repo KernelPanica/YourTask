@@ -31,8 +31,6 @@ export const users = sqliteTable(
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
     lastLoginAt: integer("last_login_at"),
-    /** Роль «Режима показа», выбранная один раз (R-2.20, docs/adr/0014). */
-    showProfileId: text("show_profile_id"),
   },
   (table) => [
     uniqueIndex("users_yourspace_subject_unique").on(table.yourspaceSubject),
@@ -115,10 +113,6 @@ export const sessions = sqliteTable(
     lastSeenAt: integer("last_seen_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
     revokedAt: integer("revoked_at"),
-    /** «Смотреть как» / «Режим показа» в этой сессии (docs/adr/0014). */
-    lensKind: text("lens_kind").$type<"profile" | "person">(),
-    lensId: text("lens_id"),
-    lensShow: integer("lens_show", { mode: "boolean" }).notNull().default(false),
     /** Токен доступа YourSpace (AES-GCM ключом сервера) — для вызовов YourWiki от имени человека (docs/adr/0018). */
     yourspaceToken: text("yourspace_token"),
     yourspaceTokenExpiresAt: integer("yourspace_token_expires_at"),
@@ -150,6 +144,7 @@ export const spaces = sqliteTable(
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),
     agingDays: integer("aging_days"),
     waitingAgingDays: integer("waiting_aging_days"),
+    pmClaimUnassigned: integer("pm_claim_unassigned", { mode: "boolean" }).notNull().default(true),
     /** Ограничители подчинения типов включены (R-2.7, docs/adr/0010). Остальные таблицы YT-04 — в SQL. */
     enforceSubordination: integer("enforce_subordination", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
@@ -163,6 +158,7 @@ export const guilds = sqliteTable(
   "guilds",
   {
     id: text("id").primaryKey(),
+    isGameDesign: integer("is_game_design", { mode: "boolean" }).notNull().default(false),
     name: text("name").notNull(),
     leadId: text("lead_id").references(() => users.id, { onDelete: "set null" }),
     isTest: integer("is_test", { mode: "boolean" }).notNull().default(false),

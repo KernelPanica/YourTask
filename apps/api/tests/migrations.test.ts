@@ -13,8 +13,8 @@ const journal = JSON.parse(await readFile(join(migrationsFolder, "meta", "_journ
 };
 import { seedTestData } from "../src/testing/seed.js";
 
-function schemaOf(db: ReturnType<typeof openDatabase>) {
-  return db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all();
+async function schemaOf(db: ReturnType<typeof openDatabase>) {
+  return await db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all();
 }
 
 describe("versioned migrations", () => {
@@ -23,12 +23,12 @@ describe("versioned migrations", () => {
     const path = join(directory, "yourtask.db");
     try {
       let db = openDatabase(path);
-      migrate(db);
-      seedTestData(db);
-      const first = schemaOf(db);
-      const users = db.prepare("SELECT count(*) AS n FROM users").get();
-      expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
-      expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+      await migrate(db);
+      await seedTestData(db);
+      const first = await schemaOf(db);
+      const users = await db.prepare("SELECT count(*) AS n FROM users").get();
+      expect(await db.pragma("journal_mode", { simple: true })).toBe("wal");
+      expect(await db.pragma("foreign_keys", { simple: true })).toBe(1);
       for (const table of [
         "users",
         "sessions",
@@ -44,16 +44,18 @@ describe("versioned migrations", () => {
           table,
         ).toBe(true);
       }
-      db.close();
+      await db.close();
 
       db = openDatabase(path);
-      migrate(db);
-      seedTestData(db);
-      expect(schemaOf(db)).toEqual(first);
-      expect(db.prepare("SELECT count(*) AS n FROM users").get()).toEqual(users);
-      expect(db.prepare("SELECT count(*) AS n FROM __drizzle_migrations").get()).toEqual({ n: journal.entries.length });
-      expect(db.pragma("foreign_key_check")).toEqual([]);
-      db.close();
+      await migrate(db);
+      await seedTestData(db);
+      expect(await schemaOf(db)).toEqual(first);
+      expect(await db.prepare("SELECT count(*) AS n FROM users").get()).toEqual(users);
+      expect(await db.prepare("SELECT count(*) AS n FROM __drizzle_migrations").get()).toEqual({
+        n: journal.entries.length,
+      });
+      expect(await db.pragma("foreign_key_check")).toEqual([]);
+      await db.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -70,15 +72,15 @@ describe("versioned migrations", () => {
       await mkdir(join(dir, "meta"));
       await writeFile(join(dir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries: earlier }));
       for (const { tag } of earlier) await copyFile(join(migrationsFolder, `${tag}.sql`), join(dir, `${tag}.sql`));
-      db.pragma("foreign_keys = OFF");
-      drizzleMigrate(drizzle(db), { migrationsFolder: dir });
-      db.pragma("foreign_keys = ON");
-      db.prepare(
-        `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, position)
+      await db.migrate(dir);
+      await db
+        .prepare(
+          `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, position)
           VALUES ('c077b4fd-f80f-4eb6-8590-26b8a64d6c3a','scheme-bug','Retest on device','in_progress',1,999)`,
-      ).run();
-      migrate(db);
-      const copied = db
+        )
+        .run();
+      await migrate(db);
+      const copied = await db
         .prepare(
           `SELECT id, name, category, waiting, position FROM scheme_statuses
            WHERE scheme_id = 'scheme-playtest-bug' AND name='Retest on device'`,
@@ -86,9 +88,9 @@ describe("versioned migrations", () => {
         .get();
       expect(copied).toMatchObject({ name: "Retest on device", category: "in_progress", waiting: 1, position: 999 });
       expect(copied).not.toMatchObject({ id: "c077b4fd-f80f-4eb6-8590-26b8a64d6c3a" });
-      expect(db.pragma("foreign_key_check")).toEqual([]);
+      expect(await db.pragma("foreign_key_check")).toEqual([]);
     } finally {
-      db.close();
+      await db.close();
       await rm(dir, { recursive: true, force: true });
     }
   });
@@ -123,24 +125,21 @@ describe("versioned migrations", () => {
       old.close();
 
       const db = openDatabase(path);
-      migrate(db);
-      expect(db.prepare("SELECT email, wip_limit FROM users WHERE id = 'u1'").get()).toEqual({
+      await migrate(db);
+      expect(await db.prepare("SELECT email, wip_limit FROM users WHERE id = 'u1'").get()).toEqual({
         email: "a@example.com",
         wip_limit: null,
       });
-      expect(db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 1 });
+      expect(await db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 1 });
       // Участник пространства YT-01 стал выдачей «человек × пространство × Участник» (YT-08).
       expect(
-        db.prepare("SELECT subject_id, space_id, profile_id FROM access_grants WHERE space_id = 'sp'").all(),
+        await db.prepare("SELECT subject_id, space_id, profile_id FROM access_grants WHERE space_id = 'sp'").all(),
       ).toEqual([{ subject_id: "u1", space_id: "sp", profile_id: "profile-member" }]);
-      expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
-      expect(db.prepare("SELECT name FROM spaces WHERE is_test = 0 AND slug != 'x' ORDER BY slug").all()).toEqual([
-        { name: "Core" },
-        { name: "Дирекция" },
-        { name: "Инфраструктура" },
-        { name: "Производство" },
-      ]);
-      db.close();
+      expect(await db.pragma("foreign_keys", { simple: true })).toBe(1);
+      expect(await db.prepare("SELECT name FROM spaces WHERE is_test = 0 AND slug != 'x' ORDER BY slug").all()).toEqual(
+        [{ name: "Core" }, { name: "Дирекция" }, { name: "Инфраструктура" }, { name: "Производство" }],
+      );
+      await db.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -179,30 +178,30 @@ describe("versioned migrations", () => {
       old.close();
 
       const db = openDatabase(path);
-      migrate(db);
+      await migrate(db);
       expect(
-        db.prepare("SELECT id, email, wip_limit, catalog_match, deactivated_at FROM users ORDER BY id").all(),
+        await db.prepare("SELECT id, email, wip_limit, catalog_match, deactivated_at FROM users ORDER BY id").all(),
       ).toEqual([
         { id: "linked", email: "l@example.com", wip_limit: 3, catalog_match: "subject", deactivated_at: null },
         { id: "manual", email: "m@example.com", wip_limit: null, catalog_match: "unresolved", deactivated_at: null },
       ]);
-      expect(db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 1 });
-      expect(db.prepare("SELECT lead_id FROM guilds").get()).toEqual({ lead_id: "manual" });
-      expect(db.prepare("SELECT count(*) AS n FROM guild_members").get()).toEqual({ n: 1 });
-      expect(db.pragma("foreign_key_check")).toEqual([]);
-      db.close();
+      expect(await db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 1 });
+      expect(await db.prepare("SELECT lead_id FROM guilds").get()).toEqual({ lead_id: "manual" });
+      expect(await db.prepare("SELECT count(*) AS n FROM guild_members").get()).toEqual({ n: 1 });
+      expect(await db.pragma("foreign_key_check")).toEqual([]);
+      await db.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   });
 
-  test("YourTask has no column for passwords or other sign-in secrets", () => {
+  test("YourTask has no column for passwords or other sign-in secrets", async () => {
     const db = openDatabase(":memory:");
-    migrate(db);
-    const columns = db.prepare("SELECT name FROM pragma_table_info('users')").all() as { name: string }[];
+    await migrate(db);
+    const columns = (await db.prepare("SELECT name FROM pragma_table_info('users')").all()) as { name: string }[];
     expect(
       columns.map((column) => column.name).filter((name) => /pass|secret|otp|hash|phone|birth/i.test(name)),
     ).toEqual([]);
-    db.close();
+    await db.close();
   });
 });

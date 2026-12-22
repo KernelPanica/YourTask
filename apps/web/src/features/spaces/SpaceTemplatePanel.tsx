@@ -32,7 +32,7 @@ export function SpaceTemplatePanel({ spaceId, canManageTemplate }: { spaceId: st
   const mutating = update.isPending || remove.isPending;
   const locked = mutating || review.refreshing || review.conflicted;
   return (
-    <section className="yt21-tools">
+    <section className="yt21-tools space-templates">
       {canManageTemplate ? (
         <>
           <form
@@ -58,73 +58,75 @@ export function SpaceTemplatePanel({ spaceId, canManageTemplate }: { spaceId: st
               {t("templates.saveSpace")}
             </Button>
           </form>
-          <TemplateListRecovery
-            review={review}
-            listError={templates.isError}
-            disabled={mutating || templates.isFetching}
-          />
-          {templates.data?.items.length || review.selected ? (
-            <div className="template-manage">
-              <Input
-                label={t("templates.existing")}
-                list={`space-templates-${spaceId}`}
-                onChange={(event) =>
-                  review.select(templates.data?.items.find((item) => item.name === event.target.value)?.id ?? "")
-                }
-                disabled={locked}
-                value={review.selected?.name ?? ""}
-              />
-              <datalist id={`space-templates-${spaceId}`}>
-                {(templates.data?.items ?? []).map((item) => (
-                  <option key={item.id} value={item.name} />
-                ))}
-              </datalist>
-              <Button
-                type="button"
-                disabled={!review.selected || locked}
-                loading={update.isPending}
-                onClick={() => {
-                  if (mutating || review.refreshing) return;
-                  const item = review.guard();
-                  if (item)
-                    update.mutate(
-                      { id: item.id, version: item.version, sourceSpaceId: spaceId },
-                      { onError: review.conflict, onSuccess: review.clear },
-                    );
-                }}
-                variant="secondary"
-              >
-                {t("templates.refreshSpace")}
-              </Button>
-              <Button
-                type="button"
-                disabled={!review.selected || locked}
-                loading={remove.isPending}
-                onClick={() => {
-                  if (mutating || review.refreshing) return;
-                  const item = review.guard();
-                  if (item) remove.mutate(item.id, { onSuccess: review.clear, onError: review.conflict });
-                }}
-                variant="danger"
-              >
-                {t("templates.delete")}
-              </Button>
-              {update.isSuccess ? <span role="status">{t("templates.updated")}</span> : null}
-              <Notice
-                error={
-                  update.isError && !isTemplateConflict(update.error)
-                    ? errorText(update.error)
-                    : remove.isError && !isTemplateConflict(remove.error)
-                      ? errorText(remove.error)
-                      : null
-                }
-                onDismiss={() => {
-                  update.reset();
-                  remove.reset();
-                }}
-              />
-            </div>
-          ) : null}
+          <div className="space-templates__saved">
+            <TemplateListRecovery
+              review={review}
+              listError={templates.isError}
+              disabled={mutating || templates.isFetching}
+            />
+            {templates.data?.items.length || review.selected ? (
+              <div className="template-manage">
+                <Input
+                  label={t("templates.existing")}
+                  list={`space-templates-${spaceId}`}
+                  onChange={(event) =>
+                    review.select(templates.data?.items.find((item) => item.name === event.target.value)?.id ?? "")
+                  }
+                  disabled={locked}
+                  value={review.selected?.name ?? ""}
+                />
+                <datalist id={`space-templates-${spaceId}`}>
+                  {(templates.data?.items ?? []).map((item) => (
+                    <option key={item.id} value={item.name} />
+                  ))}
+                </datalist>
+                <Button
+                  type="button"
+                  disabled={!review.selected || locked}
+                  loading={update.isPending}
+                  onClick={() => {
+                    if (mutating || review.refreshing) return;
+                    const item = review.guard();
+                    if (item)
+                      update.mutate(
+                        { id: item.id, version: item.version, sourceSpaceId: spaceId },
+                        { onError: review.conflict, onSuccess: review.clear },
+                      );
+                  }}
+                  variant="secondary"
+                >
+                  {t("templates.refreshSpace")}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={!review.selected || locked}
+                  loading={remove.isPending}
+                  onClick={() => {
+                    if (mutating || review.refreshing) return;
+                    const item = review.guard();
+                    if (item) remove.mutate(item.id, { onSuccess: review.clear, onError: review.conflict });
+                  }}
+                  variant="danger"
+                >
+                  {t("templates.delete")}
+                </Button>
+                {update.isSuccess ? <span role="status">{t("templates.updated")}</span> : null}
+                <Notice
+                  error={
+                    update.isError && !isTemplateConflict(update.error)
+                      ? errorText(update.error)
+                      : remove.isError && !isTemplateConflict(remove.error)
+                        ? errorText(remove.error)
+                        : null
+                  }
+                  onDismiss={() => {
+                    update.reset();
+                    remove.reset();
+                  }}
+                />
+              </div>
+            ) : null}
+          </div>
         </>
       ) : null}
     </section>

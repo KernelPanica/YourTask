@@ -1,4 +1,4 @@
-import type { Lens, Right } from "./access.js";
+import type { Right, SpacePolicy } from "./access.js";
 import type { WipBlocked } from "./wip.js";
 /**
  * Общие контракты API YourTask. Используются сервером, веб-интерфейсом,
@@ -75,7 +75,6 @@ export const ERROR_CODES = [
   "ticket_title_only",
   "hierarchy_cycle",
   "subordination_violation",
-  "view_as_read_only",
   "link_exists",
   "integration_unavailable",
   "upload_refused",
@@ -86,6 +85,7 @@ export const ERROR_CODES = [
   "ticket_purged",
   "tql_invalid",
   "board_create_filter_mismatch",
+  "board_create_lane_mismatch",
   "zone_not_for_type",
   "identity_provider_error",
   "internal_error",
@@ -106,17 +106,14 @@ export interface User {
 }
 
 export interface Me {
-  /** Stable authenticated account for personal preferences; unaffected by view-as. */
+  canEditTicketTypes?: boolean;
+  hasWorkspaceAccess?: boolean;
+  canAdminister?: boolean;
+  /** Stable account key for personal preferences. */
   accentAccount?: string;
   user: User;
   csrfToken: string;
   session: { id: string; method: LoginMethod; mfa: boolean; expiresAt: string };
-  /** «Смотреть как» или «Режим показа»: API отвечает глазами выбранной роли или человека (R-2.20). */
-  lens: Lens | null;
-  /** Роль «Режима показа», выбранная один раз и запомненная. */
-  showProfileId: string | null;
-  /** Может ли смотреть глазами конкретного человека (суперадмин). */
-  canViewAsPerson: boolean;
 }
 
 export interface SessionInfo {
@@ -134,6 +131,10 @@ export interface SessionInfo {
 export type SpaceRole = "owner" | "member";
 
 export interface Space {
+  /** Present when creation is restricted to the teams managed by this person. */
+  creationTeamIds?: string[];
+  accessPolicy?: SpacePolicy;
+  canDelegate?: boolean;
   id: string;
   slug: string;
   name: string;
@@ -225,6 +226,7 @@ export interface Person {
   deactivatedAt: string | null;
   guilds: GroupRef[];
   teams: GroupRef[];
+  managedTeams?: GroupRef[];
   catalog: CatalogProfile | null;
 }
 
@@ -261,6 +263,8 @@ export type CatalogResolution = { action: "link"; catalogId: string } | { action
 /** Колодец: профессиональное объединение, у которого есть лид. */
 export interface Guild {
   id: string;
+  /** Explicit designation for feature ownership and game-design notifications. */
+  isGameDesign?: boolean;
   name: string;
   /** Системное имя латиницей для TQL: «stream = GD» (R-5.3). */
   key: string | null;
@@ -280,6 +284,7 @@ export interface FeatureTeam {
 
 export interface GuildInput {
   name: string;
+  isGameDesign?: boolean;
   key?: string | null;
   leadId?: string | null;
   memberIds?: string[];

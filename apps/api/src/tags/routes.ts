@@ -16,7 +16,7 @@ export const tagRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db 
         response: { 200: { type: "object", additionalProperties: true }, ...problemResponses },
       },
     },
-    async (request) => service.list(requireAuth(request).user, (request.query as { q?: string }).q),
+    async (request) => await service.list(requireAuth(request).user, (request.query as { q?: string }).q),
   );
   app.post(
     "/api/v1/tags/replace",
@@ -38,7 +38,7 @@ export const tagRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db 
     },
     async (request) => {
       const { from, to } = request.body as { from: string; to: string };
-      return service.replace(requireAuth(request).user, from, to);
+      return await service.replace(requireAuth(request).user, from, to);
     },
   );
 };

@@ -12,7 +12,7 @@ export function BoardBacklog({
   onChange,
   cards,
   spaceId,
-  readOnly,
+  readOnly = false,
   onDrag,
   onDragEnd,
   onMove,
@@ -22,7 +22,7 @@ export function BoardBacklog({
   onChange(patch: Partial<BoardPersonal>): void;
   cards: BoardCard[];
   spaceId?: string;
-  readOnly: boolean;
+  readOnly?: boolean;
   onDrag(card: BoardCard): void;
   onDragEnd(): void;
   onMove(card: BoardCard, anchor: HTMLElement): void;

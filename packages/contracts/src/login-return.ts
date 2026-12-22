@@ -20,6 +20,7 @@ export function isTaskLoginScreen(pathname: string): boolean {
       "/fields",
       "/estimates",
       "/link-types",
+      "/link-document",
       "/tags",
       "/attachment-settings",
       "/guilds",

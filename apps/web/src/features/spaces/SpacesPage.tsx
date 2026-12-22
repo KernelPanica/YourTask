@@ -1,21 +1,31 @@
-import { Plus, SquaresFour } from "@phosphor-icons/react";
+import { StudioIcon } from "../../components/StudioIcon";
+import "./studio-spaces.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useBoards } from "../../api/boards";
+import { groupBoards } from "../boards/board-groups";
 import { useCreateSpace, useSpaces } from "../../api/hooks";
 import { useInstantiateSpaceTemplate, useSpaceTemplates } from "../../api/templates";
-import { Notice, PageHeader, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, useErrorText, useCanAdministerTask } from "../directory/shared";
 import { Badge, Button, Card, Dialog, Input, Select } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { ErrorState, Loading } from "../../app/states";
 import "./spaces-create.css";
 
 export function SpacesPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const boards = useBoards();
+  const boardNames = new Map(
+    groupBoards(boards.data?.items ?? [], locale).spaces.map(({ id, boards }) => [
+      id,
+      boards.map((board) => board.name).join(", "),
+    ]),
+  );
   const spaces = useSpaces();
   const create = useCreateSpace();
   const navigate = useNavigate();
   const errorText = useErrorText();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const instantiate = useInstantiateSpaceTemplate();
   const [choosing, setChoosing] = useState(false);
   const [mode, setMode] = useState<"blank" | "template" | null>(null);
@@ -58,8 +68,8 @@ export function SpacesPage() {
   }
 
   return (
-    <section className="page">
-      <PageHeader description={t("spaces.description")} title={t("spaces.title")} />
+    <section className="page studio-spaces">
+      <PageHeader title={t("spaces.title")} />
       <nav aria-label={t("spaces.groupDirectory")} className="space-group-directory">
         <Link to="/teams">{t("shell.teams")}</Link>
         <Link to="/guilds">{t("shell.guilds")}</Link>
@@ -68,7 +78,7 @@ export function SpacesPage() {
       {spaces.isError ? <ErrorState error={spaces.error} onRetry={() => void spaces.refetch()} /> : null}
       {spaces.data?.items.length === 0 && !isSuperadmin ? (
         <Card className="empty-state">
-          <SquaresFour aria-hidden="true" size={32} />
+          <StudioIcon name="SquaresFour" size={32} />
           <h2>{t("spaces.none.title")}</h2>
           <p>{t("spaces.none.text")}</p>
         </Card>
@@ -78,8 +88,13 @@ export function SpacesPage() {
           {(spaces.data?.items ?? []).map((space) => (
             <li key={space.id}>
               <Link className="ui-card space-card" to={`/spaces/${encodeURIComponent(space.slug)}`}>
+                <StudioIcon name="FolderOpen" size={26} />
                 <strong>{space.name}</strong>
-                {space.role ? <Badge>{t(`spaces.role.${space.role}`)}</Badge> : null}
+                <span className="studio-spaces__slug" title={boardNames.get(space.id) || space.slug}>
+                  {boardNames.get(space.id) || space.slug}
+                </span>
+                <StudioIcon name="CaretRight" className="studio-spaces__open" size={18} />
+                {space.role === "owner" ? <Badge>{t(`spaces.role.${space.role}`)}</Badge> : null}
               </Link>
             </li>
           ))}
@@ -114,7 +129,7 @@ export function SpacesPage() {
                   title={t("spaces.add")}
                   type="button"
                 >
-                  <Plus aria-hidden="true" size={26} />
+                  <StudioIcon name="Plus" size={26} />
                 </button>
               )}
             </li>

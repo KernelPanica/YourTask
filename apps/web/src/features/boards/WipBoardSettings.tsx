@@ -6,7 +6,7 @@ import { api } from "../../api/client";
 import { useMe, useSpaces } from "../../api/hooks";
 import { Button, Input, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, useErrorText } from "../directory/shared";
+import { Notice, canAdministerTask, canAdministerSpace, useErrorText } from "../directory/shared";
 
 const settingsKey = ["wip", "settings"] as const;
 
@@ -16,10 +16,10 @@ export function WipBoardSettings({ data }: { data: LoadedBoard }) {
   const spaces = useSpaces();
   const client = useQueryClient();
   const errorText = useErrorText();
-  const admin = me.data?.user.role === "superadmin" && !me.data.lens;
+  const admin = canAdministerTask(me.data);
   const spaceId = data.board.owner.kind === "space" ? data.board.owner.spaceId : null;
   const space = spaces.data?.items.find((item) => item.id === spaceId);
-  const canSetMode = Boolean(spaceId && !me.data?.lens && (admin || space?.rights.includes("wip_override")));
+  const canSetMode = Boolean(spaceId && (canAdministerSpace(me.data, space) || space?.rights.includes("wip_override")));
   const mode = useMutation({
     mutationFn: (value: string) =>
       api("/api/v1/wip/mode", { method: "PUT", body: JSON.stringify({ spaceId, mode: value }) }),

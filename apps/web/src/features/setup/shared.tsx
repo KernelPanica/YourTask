@@ -39,10 +39,11 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { remarkFormatting } from "./markdown-formatting";
 import "./markdown.css";
+import { MARK_CATALOG } from "./type-icon-catalog";
 import { toDays, type Converter, type DayRange, type EstimateScale, type TypeIcon } from "@yourtask/contracts";
 import { useI18n } from "../../i18n";
 
-export const ICONS: Record<TypeIcon, Icon> = {
+export const ICONS: Partial<Record<TypeIcon, Icon>> = {
   target: Target,
   lightning: Lightning,
   "book-open": BookOpen,
@@ -101,14 +102,28 @@ export function TypeMark({
   iconColor?: string | null;
   size?: number;
 }) {
-  const IconComponent = ICONS[icon] ?? Cube;
+  // Older partial records and independently loaded consumers may omit appearance.
+  // Preserve the historical Cube fallback before parsing a new Fluent identifier.
+  const identifier = typeof icon === "string" ? icon : "";
+  const IconComponent = Object.hasOwn(ICONS, identifier) ? (ICONS[identifier as TypeIcon] ?? Cube) : Cube;
+  const parsed = /^fluent:([^:]+):(regular|filled)$/.exec(identifier);
+  const style = parsed?.[2];
+  const fluent = parsed ? MARK_CATALOG.find((item) => item.id === parsed[1]) : undefined;
   return (
     <span
       aria-hidden="true"
       className="type-mark"
       style={{ backgroundColor: color, color: iconColor ?? iconForeground(color) }}
     >
-      <IconComponent size={size} weight="bold" />
+      {fluent ? (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="currentColor" focusable="false">
+          {fluent.paths[style === "filled" ? 1 : 0].map((path, index) => (
+            <path key={index} d={path} />
+          ))}
+        </svg>
+      ) : (
+        <IconComponent size={size} weight="bold" />
+      )}
     </span>
   );
 }

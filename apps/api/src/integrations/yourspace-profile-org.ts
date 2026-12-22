@@ -5,51 +5,51 @@ import { AppError, problemResponses } from "../errors.js";
 import { listYourDashPeople } from "./yourdash-people.js";
 
 /** Profile-only admin visibility; the YourDash directory scope remains unchanged. */
-function superadminProfileOrg(db: Database, subject: string) {
-  const person = db
+async function superadminProfileOrg(db: Database, subject: string) {
+  const person = (await db
     .prepare(
       `SELECT id, wip_limit AS "wipLimit" FROM users WHERE yourspace_subject = ?
      AND trim(yourspace_subject) <> '' AND is_test = 0 AND deactivated_at IS NULL`,
     )
-    .get(subject) as { id: string; wipLimit: number | null } | undefined;
+    .get(subject)) as { id: string; wipLimit: number | null } | undefined;
   if (!person) return null;
-  const groups = (
+  const groups = async (
     table: "feature_teams" | "guilds",
     members: "feature_team_members" | "guild_members",
     column: "team_id" | "guild_id",
     head: "pm_id" | "lead_id",
   ) =>
-    db
+    (await db
       .prepare(
         `SELECT g.id, g.name FROM ${table} g WHERE g.is_test = 0 AND
      (g.${head} = ? OR EXISTS (SELECT 1 FROM ${members} m WHERE m.${column} = g.id AND m.user_id = ?))
      ORDER BY lower(g.name), g.id`,
       )
-      .all(person.id, person.id) as { id: string; name: string }[];
+      .all(person.id, person.id)) as { id: string; name: string }[];
   return {
     ...person,
-    teams: groups("feature_teams", "feature_team_members", "team_id", "pm_id"),
-    guilds: groups("guilds", "guild_members", "guild_id", "lead_id"),
+    teams: await groups("feature_teams", "feature_team_members", "team_id", "pm_id"),
+    guilds: await groups("guilds", "guild_members", "guild_id", "lead_id"),
   };
 }
 
 /** Keep viewer role, organization projection and PM membership checks in one snapshot. */
-export function yourSpaceProfileOrg(db: Database, viewerSubject: string, subject: string) {
-  return db.transaction(() => {
-    const viewer = db
+export async function yourSpaceProfileOrg(db: Database, viewerSubject: string, subject: string) {
+  return await db.transaction(async () => {
+    const viewer = (await db
       .prepare(
         `SELECT role FROM users WHERE yourspace_subject = ? AND trim(yourspace_subject) <> ''
        AND is_test = 0 AND deactivated_at IS NULL`,
       )
-      .get(viewerSubject) as { role: string } | undefined;
+      .get(viewerSubject)) as { role: string } | undefined;
     if (!viewer) return null;
     const target =
       viewer.role === "superadmin"
-        ? superadminProfileOrg(db, subject)
-        : listYourDashPeople(db, viewerSubject)?.items.find((person) => person.subject === subject);
+        ? await superadminProfileOrg(db, subject)
+        : (await listYourDashPeople(db, viewerSubject))?.items.find((person) => person.subject === subject);
     if (!target) return null;
     const managesFeatureTeam = Boolean(
-      db
+      await db
         .prepare(
           `SELECT 1 FROM feature_team_members m
        JOIN feature_teams t ON t.id = m.team_id AND t.is_test = 0
@@ -113,7 +113,7 @@ export const yourSpaceProfileOrgRoutes: FastifyPluginAsync<{ db: Database; publi
         reply.header("WWW-Authenticate", 'Bearer realm="YourSpace profile"');
         throw new AppError(401, "unauthenticated", "A valid YourSpace profile delegation assertion is required");
       }
-      const result = yourSpaceProfileOrg(db, viewerSubject, request.params.subject);
+      const result = await yourSpaceProfileOrg(db, viewerSubject, request.params.subject);
       if (!result) throw new AppError(404, "not_found", "Profile organization not found");
       return result;
     },

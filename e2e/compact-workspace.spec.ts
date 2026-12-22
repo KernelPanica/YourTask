@@ -31,7 +31,7 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   const card = page.locator("main article").first();
   await expect(card).toBeInViewport({ ratio: 0.75 });
   await shot("board-mobile");
-  await page.getByRole("button", { name: "Вид и фильтры" }).click();
+  await page.getByRole("button", { name: "Вид доски" }).click();
   const drawer = page.getByRole("dialog");
   await expect(drawer).toBeVisible();
   await page.keyboard.press("Escape");
@@ -53,7 +53,7 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   await expect(page.getByRole("heading", { name: ticket.title })).toBeVisible();
   await expect(page.locator(".ticket-properties")).toBeVisible();
   await shot("ticket");
-  await page.locator(".ticket-property > summary").first().click();
+  await page.locator(".ticket-property > summary").filter({ hasText: "Исполнители" }).click();
   await expect(page.locator(".ticket-people-options").first()).toBeVisible();
   await page.goto("/types/type-task/scheme?space=space-production");
   const steps = page.locator(".scheme-step");

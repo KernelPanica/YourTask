@@ -97,21 +97,21 @@ export class DevYourSpace implements IdentityProvider {
     return { ...issued.identity, accessToken, accessTokenExpiresAt };
   }
 
-  findByLogin(login: string) {
-    return this.catalog.findByLogin(login);
+  async findByLogin(login: string) {
+    return await this.catalog.findByLogin(login);
   }
 
-  findByGoogle(google: string) {
-    return this.catalog.findByGoogle(google);
+  async findByGoogle(google: string) {
+    return await this.catalog.findByGoogle(google);
   }
 
-  findBySubject(subject: string) {
-    const account = this.catalog.account(subject);
+  async findBySubject(subject: string) {
+    const account = await this.catalog.account(subject);
     return account?.active ? account : undefined;
   }
 
-  linkedGoogleAccounts() {
-    return this.catalog.linkedGoogleAccounts();
+  async linkedGoogleAccounts() {
+    return await this.catalog.linkedGoogleAccounts();
   }
 
   issueCode(account: DevAccount, method: LoginMethod, mfa: boolean, params: AuthorizeParams): string {
@@ -141,7 +141,7 @@ export class DevYourSpace implements IdentityProvider {
     return `${Buffer.from(payload).toString("base64url")}.${signature}`;
   }
 
-  readSso(cookie: string | undefined): { account: DevAccount; method: LoginMethod } | null {
+  async readSso(cookie: string | undefined): Promise<{ account: DevAccount; method: LoginMethod } | null> {
     if (!cookie) return null;
     const [encoded, signature] = cookie.split(".");
     if (!encoded || !signature) return null;
@@ -150,7 +150,7 @@ export class DevYourSpace implements IdentityProvider {
     if (!safeEqual(signature, expected)) return null;
     const [subject, method, expires] = payload.split("|");
     if (!subject || (method !== "password" && method !== "google") || Number(expires) < Date.now()) return null;
-    const account = this.findBySubject(subject);
+    const account = await this.findBySubject(subject);
     return account ? { account, method } : null;
   }
 }
@@ -248,9 +248,8 @@ ${error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : ""}
   );
 }
 
-function googleChooser(provider: DevYourSpace, params: AuthorizeParams, error?: string) {
-  const buttons = provider
-    .linkedGoogleAccounts()
+async function googleChooser(provider: DevYourSpace, params: AuthorizeParams, error?: string) {
+  const buttons = (await provider.linkedGoogleAccounts())
     .map(
       (account) =>
         `<button class="secondary" type="submit" name="google" value="${escapeHtml(account.google ?? "")}">${escapeHtml(account.google ?? "")}</button>`,
@@ -337,9 +336,9 @@ export const devYourSpaceRoutes: FastifyPluginAsync<{ provider: DevYourSpace }> 
     const params = readParams(request.query as Record<string, unknown>);
     if (!params) return html(reply, page("Ошибка", "<h1>Некорректный запрос входа</h1>"), 400);
 
-    const sso = provider.readSso(cookieValue(request.headers.cookie, SSO_COOKIE));
+    const sso = await provider.readSso(cookieValue(request.headers.cookie, SSO_COOKIE));
     if (params.require_mfa === "1" && sso) return afterPrimary(reply, params, sso.account, sso.method);
-    return html(reply, params.login_method === "google" ? googleChooser(provider, params) : passwordForm(params));
+    return html(reply, params.login_method === "google" ? await googleChooser(provider, params) : passwordForm(params));
   });
 
   app.post(`${DEV_YOURSPACE_PATH}/authorize`, { schema: { hide: true } }, async (request, reply) => {
@@ -348,7 +347,7 @@ export const devYourSpaceRoutes: FastifyPluginAsync<{ provider: DevYourSpace }> 
     if (!params) return html(reply, page("Ошибка", "<h1>Некорректный запрос входа</h1>"), 400);
 
     if (body.step === "password") {
-      const account = provider.findByLogin(body.login ?? "");
+      const account = await provider.findByLogin(body.login ?? "");
       if (!account || !safeEqual(body.password ?? "", TEST_PASSWORD)) {
         return html(reply, passwordForm(params, "Неверный логин или пароль / Wrong login or password"), 401);
       }
@@ -356,15 +355,15 @@ export const devYourSpaceRoutes: FastifyPluginAsync<{ provider: DevYourSpace }> 
     }
 
     if (body.step === "google") {
-      const account = provider.findByGoogle(body.google ?? "");
+      const account = await provider.findByGoogle(body.google ?? "");
       if (!account) {
-        return html(reply, googleChooser(provider, params, "Этот Google-аккаунт не привязан к YourSpace"), 401);
+        return html(reply, await googleChooser(provider, params, "Этот Google-аккаунт не привязан к YourSpace"), 401);
       }
       return afterPrimary(reply, params, account, "google");
     }
 
     if (body.step === "otp") {
-      const sso = provider.readSso(cookieValue(request.headers.cookie, SSO_COOKIE));
+      const sso = await provider.readSso(cookieValue(request.headers.cookie, SSO_COOKIE));
       if (!sso?.account.otp) return html(reply, passwordForm(params, "Сессия входа истекла"), 401);
       if (!safeEqual((body.otp ?? "").trim(), sso.account.otp)) {
         return html(reply, otpForm(params, sso.account, "Неверный код / Wrong code"), 401);
@@ -380,9 +379,8 @@ export const devYourSpaceRoutes: FastifyPluginAsync<{ provider: DevYourSpace }> 
   const catalog = provider.catalog;
   const PEOPLE = `${DEV_YOURSPACE_PATH}/people`;
 
-  function peoplePage(error?: string) {
-    const rows = catalog
-      .accounts()
+  async function peoplePage(error?: string) {
+    const rows = (await catalog.accounts())
       .map(
         (account) =>
           `<tr><td><a href="${PEOPLE}/${encodeURIComponent(account.id)}">${escapeHtml(account.fullName)}</a></td><td>${escapeHtml(account.login)}</td><td>${escapeHtml(account.telegram ?? "—")}</td><td>${account.active ? "активен" : "<strong>деактивирован</strong>"}</td></tr>`,
@@ -429,12 +427,12 @@ ${error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : ""}
     );
   }
 
-  app.get(PEOPLE, { schema: { hide: true } }, async (_request, reply) => html(reply, peoplePage()));
+  app.get(PEOPLE, { schema: { hide: true } }, async (_request, reply) => html(reply, await peoplePage()));
 
   app.post(PEOPLE, { schema: { hide: true } }, async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, string | undefined>;
     try {
-      const account = catalog.create({
+      const account = await catalog.create({
         login: body.login ?? "",
         fullName: body.fullName ?? "",
         email: body.email ?? null,
@@ -444,13 +442,13 @@ ${error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : ""}
       });
       return reply.redirect(`${PEOPLE}/${encodeURIComponent(account.id)}`, 303);
     } catch (error) {
-      if (error instanceof DevCatalogError) return html(reply, peoplePage(error.message), 400);
+      if (error instanceof DevCatalogError) return html(reply, await peoplePage(error.message), 400);
       throw error;
     }
   });
 
   app.get(`${PEOPLE}/:id`, { schema: { hide: true } }, async (request, reply) => {
-    const account = catalog.account((request.params as { id: string }).id);
+    const account = await catalog.account((request.params as { id: string }).id);
     if (!account) return html(reply, page("Нет такого человека", "<h1>Нет такого человека</h1>"), 404);
     return html(reply, profilePage(account));
   });
@@ -458,11 +456,12 @@ ${error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : ""}
   app.post(`${PEOPLE}/:id`, { schema: { hide: true } }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = (request.body ?? {}) as Record<string, string | undefined>;
-    const account = catalog.account(id);
+    const account = await catalog.account(id);
     if (!account) return html(reply, page("Нет такого человека", "<h1>Нет такого человека</h1>"), 404);
-    if (body.step === "deactivate" || body.step === "reactivate") catalog.setActive(id, body.step === "reactivate");
+    if (body.step === "deactivate" || body.step === "reactivate")
+      await catalog.setActive(id, body.step === "reactivate");
     else
-      catalog.update(id, {
+      await catalog.update(id, {
         fullName: body.fullName ?? account.fullName,
         email: body.email ?? null,
         telegram: body.telegram ?? null,

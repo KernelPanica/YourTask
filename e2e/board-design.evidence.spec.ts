@@ -18,10 +18,7 @@ test("board design comparable evidence", async ({ page }) => {
     })
   ).json();
   await page.goto("/boards/" + board.id);
-  await page
-    .getByRole("button", { name: /^(Создать|Создать в «Discovery»)$/, exact: true })
-    .first()
-    .click();
+  await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first().click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("combobox", { name: "Пространство", exact: true }).click();
   await dialog.getByRole("option").filter({ hasText: "Производство" }).click();
@@ -42,10 +39,7 @@ test("board design comparable evidence", async ({ page }) => {
         animations: "disabled",
       });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page
-        .getByRole("button", { name: /^(Создать|Создать в «Discovery»)$/, exact: true })
-        .first()
-        .click();
+      await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first().click();
       await dialog.getByLabel("Название", { exact: true }).fill("Подготовить заметки к выпуску");
       await page.screenshot({
         path: `/tmp/yw-redesign/task/${phase}/create-${width}-${theme}.png`,

@@ -321,6 +321,7 @@ describe("ticket setup", () => {
       icon: "flag",
       iconColor: null,
     });
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Категория значков" }), "legacy");
     expect(screen.getByRole("radio", { name: "Флаг" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Удалить" })).toBeInTheDocument();
   });
@@ -340,5 +341,69 @@ describe("ticket setup", () => {
       "f-days",
       "f-size",
     ]);
+  });
+});
+
+describe("existing type editor capability", () => {
+  test("custom type starts as a task and saves its own activity category", async () => {
+    const type = { ...story, id: "type-review", key: "review", name: "Проверка", system: false };
+    const calls = api({
+      "GET /api/v1/me": () => ({ status: 200, body: { ...meFixture(), canEditTicketTypes: true } }),
+      "GET /api/v1/ticket-types/type-review": () => ({ status: 200, body: type }),
+      "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [story, type] } }),
+      "PATCH /api/v1/ticket-types/type-review": (init) => ({
+        status: 200,
+        body: { ...type, ...JSON.parse(String(init?.body)) },
+      }),
+    });
+    renderApp("/types/type-review");
+    const category = await screen.findByLabelText("Как учитывать в отчёте активности YourDash");
+    expect(category).toHaveValue("task");
+    expect(
+      within(category)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Задача", "Стори", "Баг", "Не учитывать"]);
+    await userEvent.selectOptions(category, "excluded");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByText("Сохранено")).toBeInTheDocument();
+    expect(JSON.parse(String(calls.find((c) => c.method === "PATCH")?.init?.body)).activityCategory).toBe("excluded");
+    expect(category).toHaveValue("excluded");
+  });
+
+  test("PM or lead saves existing global type without create or delete", async () => {
+    const calls = api({
+      "GET /api/v1/me": () => ({ status: 200, body: { ...meFixture(), canEditTicketTypes: true } }),
+      "PATCH /api/v1/ticket-types/type-story": (init) => ({
+        status: 200,
+        body: { ...story, ...JSON.parse(String(init?.body)) },
+      }),
+    });
+    renderApp("/types/type-story");
+    const name = await screen.findByLabelText("Название");
+    expect(name).toBeEnabled();
+    expect(screen.queryByLabelText("Как учитывать в отчёте активности YourDash")).not.toBeInTheDocument();
+    expect(screen.getByText("Изменения типа действуют во всех пространствах.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Удалить" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
+    await userEvent.clear(name);
+    await userEvent.type(name, "Общая стори");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByText("Сохранено")).toBeInTheDocument();
+    expect(JSON.parse(String(calls.find((c) => c.method === "PATCH")?.init?.body)).name).toBe("Общая стори");
+  });
+  test("capability absent blocks editor", async () => {
+    api({
+      "GET /api/v1/me": () => ({
+        status: 200,
+        body: {
+          ...meFixture(),
+          canEditTicketTypes: false,
+        },
+      }),
+    });
+    renderApp("/types/type-story");
+    expect(await screen.findByLabelText("Название")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   });
 });

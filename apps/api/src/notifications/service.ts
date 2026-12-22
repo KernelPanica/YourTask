@@ -1,3 +1,4 @@
+import { filterSeries, flatMapSeries, mapSeries } from "../db/series.js";
 import { jsonEach } from "../db/product-sql.js";
 import { canSeeOverload } from "../wip/audience.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -118,12 +119,13 @@ function create(db: Database) {
   let emailEnabled = false;
   const drizzle = orm(db);
 
-  const userRow = (id: string) => drizzle.select().from(users).where(eq(users.id, id)).get() as UserRow | undefined;
+  const userRow = async (id: string) =>
+    (await drizzle.select().from(users).where(eq(users.id, id)).get()) as UserRow | undefined;
 
-  function disabled(userId: string): Set<string> {
+  async function disabled(userId: string): Promise<Set<string>> {
     return new Set(
       (
-        db.prepare("SELECT kind FROM notification_prefs WHERE user_id = ? AND enabled = 0").all(userId) as {
+        (await db.prepare("SELECT kind FROM notification_prefs WHERE user_id = ? AND enabled = 0").all(userId)) as {
           kind: string;
         }[]
       ).map((row) => row.kind),
@@ -131,38 +133,47 @@ function create(db: Database) {
   }
 
   /** Получатели события: не автор, не отключивший вид, не деактивированный; только видимые им тикеты. */
-  function resolve(event: NotifyEvent): { userId: string; event: NotifyEvent }[] {
+  async function resolve(events: readonly NotifyEvent[]) {
+    const byRecipient = new Map<string, NotifyEvent[]>();
+    for (const event of events) {
+      for (const id of new Set(event.recipients)) {
+        if (!id || id === event.actorId) continue;
+        const batch = byRecipient.get(id) ?? [];
+        batch.push(event);
+        byRecipient.set(id, batch);
+      }
+    }
     const result: { userId: string; event: NotifyEvent }[] = [];
-    for (const userId of new Set(event.recipients)) {
-      if (!userId || userId === event.actorId) continue;
-      if (disabled(userId).has(event.kind)) continue;
-      const user = userRow(userId);
+    for (const [userId, batch] of byRecipient) {
+      const user = await userRow(userId);
       if (!user || user.deactivatedAt !== null) continue;
-      const accs = access.evaluateMany(
-        user,
-        event.entries.map((entry) => entry.ticketId),
-      );
-      const entries = event.entries.filter((entry) => accs.get(entry.ticketId)?.level === "full");
-      if (entries.length) result.push({ userId, event: { ...event, entries } });
+      const off = await disabled(userId);
+      const enabled = batch.filter((event) => !off.has(event.kind));
+      if (!enabled.length) continue;
+      // One permission pass per recipient, even when a bulk action emits
+      // dozens of events for the same tickets.
+      const ids = new Set(enabled.flatMap((event) => event.entries.map((e) => e.ticketId)));
+      const accessById = await access.evaluateMany(user, [...ids]);
+      for (const event of enabled) {
+        const entries = event.entries.filter((e) => accessById.get(e.ticketId)?.level === "full");
+        if (entries.length) result.push({ userId, event: { ...event, entries } });
+      }
     }
     return result;
   }
 
   /** Массовая операция даёт одну запись на получателя, обычные события сохраняют группировку по виду. */
-  function flush(events: readonly NotifyEvent[], options: { dispatch?: boolean } = {}) {
+  async function flush(events: readonly NotifyEvent[], options: { dispatch?: boolean } = {}) {
     const groups = new Map<string, { userId: string; kind: NotificationKind; events: NotifyEvent[] }>();
-    for (const event of events) {
-      for (const item of resolve(event)) {
-        const key = JSON.stringify([
-          item.userId,
-          event.bulkId
-            ? ["bulk", event.bulkId]
-            : ["kind", event.kind, event.kind === "overload" ? event.liveKey : null],
-        ]);
-        const group = groups.get(key) ?? { userId: item.userId, kind: event.kind, events: [] };
-        group.events.push(item.event);
-        groups.set(key, group);
-      }
+    for (const item of await resolve(events)) {
+      const { event } = item;
+      const key = JSON.stringify([
+        item.userId,
+        event.bulkId ? ["bulk", event.bulkId] : ["kind", event.kind, event.kind === "overload" ? event.liveKey : null],
+      ]);
+      const group = groups.get(key) ?? { userId: item.userId, kind: event.kind, events: [] };
+      group.events.push(item.event);
+      groups.set(key, group);
     }
     if (!groups.size) return;
     const now = Date.now();
@@ -173,7 +184,8 @@ function create(db: Database) {
       `INSERT INTO event_queue (id, channel, user_id, kind, payload, live_key, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
-    db.transaction(() => {
+    const queued: string[] = [];
+    await db.transaction(async () => {
       for (const group of groups.values()) {
         const entries = group.events
           .flatMap(({ entries, filterSubscriptionId, kind, bulkId }): StoredEntry[] =>
@@ -201,25 +213,28 @@ function create(db: Database) {
           batchId: bulkId ?? group.events.find((event) => event.batchId)?.batchId ?? null,
         };
         const targets = [...channels.keys()];
-        if (emailOptIn?.get(group.userId)) targets.push("email");
+        if (await emailOptIn?.get(group.userId)) targets.push("email");
         const encoded = JSON.stringify(payload);
         for (const channel of targets) {
-          insert.run(randomUUID(), channel, group.userId, group.kind, encoded, liveKey, now);
+          const id = randomUUID();
+          await insert.run(id, channel, group.userId, group.kind, encoded, liveKey, now);
+          if (channels.has(channel)) queued.push(id);
         }
       }
     })();
-    if (options.dispatch !== false) dispatch();
+    if (options.dispatch !== false && queued.length) await dispatch(queued);
   }
 
   /** Доставка из очереди: синхронные каналы — сразу; ошибка канала — в очереди, повтор позже. */
-  function dispatch() {
+  async function dispatch(queued?: readonly string[]) {
     if (!channels.size) return;
-    const rows = db
+    const rows = (await db
       .prepare(
         `SELECT * FROM event_queue WHERE delivered_at IS NULL AND attempts < 10 AND channel IN (SELECT value FROM ${jsonEach(db)}(?))
+         ${queued ? `AND id IN (SELECT value FROM ${jsonEach(db)}(?))` : ""}
          ORDER BY created_at LIMIT 500`,
       )
-      .all(JSON.stringify([...channels.keys()])) as {
+      .all(JSON.stringify([...channels.keys()]), ...(queued ? [JSON.stringify(queued)] : []))) as {
       id: string;
       channel: string;
       user_id: string;
@@ -251,13 +266,13 @@ function create(db: Database) {
         liveKey: row.live_key,
         createdAt: row.created_at,
       };
-      const fail = (error: unknown) => failed.run(String(error instanceof Error ? error.message : error), row.id);
+      const fail = async (error: unknown) =>
+        await failed.run(String(error instanceof Error ? error.message : error), row.id);
       try {
-        const result = channel.deliver(message);
-        if (result instanceof Promise) result.then(() => done.run(Date.now(), row.id), fail);
-        else done.run(Date.now(), row.id);
+        await channel.deliver(message);
+        await done.run(Date.now(), row.id);
       } catch (error) {
-        fail(error);
+        await fail(error);
       }
     }
   }
@@ -265,40 +280,39 @@ function create(db: Database) {
   /** Колокольчик — канал очереди: живая запись обновляется на месте, остальное — новой записью. */
   const bell: Channel = {
     name: "bell",
-    deliver(message) {
+    async deliver(message) {
       const now = Date.now();
       const live = message.liveKey
-        ? (db
+        ? ((await db
             .prepare(
               "SELECT * FROM notifications WHERE user_id = ? AND live_key = ? AND read_at IS NULL ORDER BY created_at DESC LIMIT 1",
             )
-            .get(message.userId, message.liveKey) as NotificationRow | undefined)
+            .get(message.userId, message.liveKey)) as NotificationRow | undefined)
         : undefined;
       if (live) {
         const old = JSON.parse(live.payload) as { entries?: StoredEntry[] };
         const entries = (
           message.kind === "overload" ? message.entries : [...(old.entries ?? []), ...message.entries]
         ).slice(-MAX_ENTRIES);
-        db.prepare("UPDATE notifications SET payload = ?, actor_id = ?, updated_at = ? WHERE id = ?").run(
-          JSON.stringify({ entries, batch: false, batchId: null, live: true }),
-          message.actorId,
-          now,
-          live.id,
-        );
+        await db
+          .prepare("UPDATE notifications SET payload = ?, actor_id = ?, updated_at = ? WHERE id = ?")
+          .run(JSON.stringify({ entries, batch: false, batchId: null, live: true }), message.actorId, now, live.id);
       } else {
-        db.prepare(
-          `INSERT INTO notifications (id, user_id, kind, actor_id, payload, created_at, updated_at, live_key)
+        await db
+          .prepare(
+            `INSERT INTO notifications (id, user_id, kind, actor_id, payload, created_at, updated_at, live_key)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          randomUUID(),
-          message.userId,
-          message.kind,
-          message.actorId,
-          JSON.stringify({ entries: message.entries, batch: message.batch, batchId: message.batchId, live: false }),
-          now,
-          now,
-          message.liveKey,
-        );
+          )
+          .run(
+            randomUUID(),
+            message.userId,
+            message.kind,
+            message.actorId,
+            JSON.stringify({ entries: message.entries, batch: message.batch, batchId: message.batchId, live: false }),
+            now,
+            now,
+            message.liveKey,
+          );
       }
       // Живой колокольчик и всплывающее уведомление: событие без содержимого, клиент перечитывает через API.
       changeBus(db).emit("notifications", { userId: message.userId });
@@ -306,21 +320,21 @@ function create(db: Database) {
   };
   channels.set(bell.name, bell);
 
-  function settings(userId: string): NotificationSetting[] {
-    const off = disabled(userId);
+  async function settings(userId: string): Promise<NotificationSetting[]> {
+    const off = await disabled(userId);
     return NOTIFICATION_KINDS.map((kind) => ({ kind, enabled: !off.has(kind) }));
   }
 
-  const personRef = (id: string | null): PersonRef | null => {
+  const personRef = async (id: string | null): Promise<PersonRef | null> => {
     if (!id) return null;
-    const row = db.prepare("SELECT id, name, email, deactivated_at FROM users WHERE id = ?").get(id) as
+    const row = (await db.prepare("SELECT id, name, email, deactivated_at FROM users WHERE id = ?").get(id)) as
       | { id: string; name: string; email: string | null; deactivated_at: number | null }
       | undefined;
     return row ? { id: row.id, name: row.name, email: row.email, deactivated: row.deactivated_at !== null } : null;
   };
 
-  function project(rows: NotificationRow[], viewer: UserRow): AppNotification[] {
-    const parsed = rows.map((row) => {
+  async function project(rows: NotificationRow[], viewer: UserRow): Promise<AppNotification[]> {
+    const parsed = await mapSeries(rows, async (row) => {
       const payload = JSON.parse(row.payload) as {
         entries?: StoredEntry[];
         tickets?: { key: string; title: string }[];
@@ -331,12 +345,12 @@ function create(db: Database) {
       // Старые записи корзины (YT-14) хранили ключи и названия — находим тикеты по ключу.
       const entries =
         payload.entries ??
-        (payload.tickets ?? []).flatMap((ticket): StoredEntry[] => {
-          const found = db.prepare("SELECT id FROM tickets WHERE key = ?").get(ticket.key) as
+        (await flatMapSeries(payload.tickets ?? [], async (ticket): Promise<StoredEntry[]> => {
+          const found = (await db.prepare("SELECT id FROM tickets WHERE key = ?").get(ticket.key)) as
             | { id: string }
             | undefined;
           return found ? [{ ticketId: found.id }] : [];
-        });
+        }));
       return { row, payload, entries };
     });
     const ids = [
@@ -348,55 +362,55 @@ function create(db: Database) {
         ),
       ),
     ];
-    const accs = access.evaluateMany(viewer, ids);
+    const accs = await access.evaluateMany(viewer, ids);
     const info = new Map(
       (
-        db
+        (await db
           .prepare(
             `SELECT t.id, t.key, t.title, t.purged_at FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value`,
           )
-          .all(JSON.stringify(ids)) as { id: string; key: string; title: string; purged_at: number | null }[]
+          .all(JSON.stringify(ids))) as { id: string; key: string; title: string; purged_at: number | null }[]
       ).map((item) => [item.id, item]),
     );
-    const lens = Boolean(viewer.lensProfileId);
     const level = (id: string): TicketAccess["level"] =>
       info.get(id)?.purged_at ? "none" : (accs.get(id)?.level ?? "none");
     const result: AppNotification[] = [];
     for (const { row, payload, entries } of parsed) {
-      const shown = entries
-        .filter((entry) => row.kind !== "overload" || canSeeOverload(db, viewer, entry.wipPersonId, entry.wipTeamId))
-        .filter((entry) => !lens || level(entry.ticketId) !== "none")
-        .map((entry): NotificationEntry => {
-          const seen = level(entry.ticketId);
-          const ticket = info.get(entry.ticketId);
-          const open = seen === "full";
-          const feature =
-            open && entry.featureId && level(entry.featureId) !== "none" ? info.get(entry.featureId) : undefined;
-          const child = open && entry.childId && level(entry.childId) !== "none" ? info.get(entry.childId) : undefined;
-          return {
-            ticket: {
-              id: entry.ticketId,
-              key: seen === "none" ? null : (ticket?.key ?? null),
-              title: seen === "none" ? null : (ticket?.title ?? null),
-              available: seen !== "none",
-            },
-            ...(feature
-              ? { feature: { id: feature.id, key: feature.key, title: feature.title, available: true } }
-              : {}),
-            ...(child ? { child: { id: child.id, key: child.key, title: child.title, available: true } } : {}),
-            ...(open && entry.kind ? { kind: entry.kind } : {}),
-            from: open ? (entry.from ?? null) : null,
-            to: open ? (entry.to ?? null) : null,
-            excerpt: open ? (entry.excerpt ?? null) : null,
-            commentId: open ? (entry.commentId ?? null) : null,
-          };
-        });
+      const shown = (
+        await filterSeries(
+          entries,
+          async (entry) =>
+            row.kind !== "overload" || (await canSeeOverload(db, viewer, entry.wipPersonId, entry.wipTeamId)),
+        )
+      ).map((entry): NotificationEntry => {
+        const seen = level(entry.ticketId);
+        const ticket = info.get(entry.ticketId);
+        const open = seen === "full";
+        const feature =
+          open && entry.featureId && level(entry.featureId) !== "none" ? info.get(entry.featureId) : undefined;
+        const child = open && entry.childId && level(entry.childId) !== "none" ? info.get(entry.childId) : undefined;
+        return {
+          ticket: {
+            id: entry.ticketId,
+            key: seen === "none" ? null : (ticket?.key ?? null),
+            title: seen === "none" ? null : (ticket?.title ?? null),
+            available: seen !== "none",
+          },
+          ...(feature ? { feature: { id: feature.id, key: feature.key, title: feature.title, available: true } } : {}),
+          ...(child ? { child: { id: child.id, key: child.key, title: child.title, available: true } } : {}),
+          ...(open && entry.kind ? { kind: entry.kind } : {}),
+          from: open ? (entry.from ?? null) : null,
+          to: open ? (entry.to ?? null) : null,
+          excerpt: open ? (entry.excerpt ?? null) : null,
+          commentId: open ? (entry.commentId ?? null) : null,
+        };
+      });
       if (!shown.length) continue;
       const tickets = [...new Map(shown.map((entry) => [entry.ticket.id, entry.ticket])).values()];
       result.push({
         id: row.id,
         kind: row.kind,
-        actor: personRef(row.actor_id),
+        actor: await personRef(row.actor_id),
         tickets,
         entries: shown,
         batch: Boolean(payload.batch) || tickets.length > 1,
@@ -421,13 +435,13 @@ function create(db: Database) {
     dispatch,
 
     /** Событие предметной области. Внутри запроса копится до ответа (пакет), вне запроса — сразу. */
-    publish(event: NotifyEvent) {
+    async publish(event: NotifyEvent) {
       if (!event.entries.length || !event.recipients.length) return;
       const bulkId = bulkBatch.getStore();
       if (bulkId) event = { ...event, bulkId };
       const buffer = pending.getStore();
       if (buffer) buffer.push(event);
-      else flush([event]);
+      else await flush([event]);
     },
 
     batch<T>(run: () => T): T {
@@ -439,81 +453,82 @@ function create(db: Database) {
       return pending.run([], run);
     },
     /** Начать пакет запроса: всё, что опубликуют обработчики, попадёт в buffer. */
-    enter(buffer: NotifyEvent[], next: () => void) {
-      pending.run(buffer, next);
+    enter<T>(buffer: NotifyEvent[], next: () => T): T {
+      return pending.run(buffer, next);
     },
     flush,
 
     /**
-     * Колокольчик получателя глазами зрителя: зритель — сам человек или выбранная роль «Режима показа».
-     * Недоступный тикет — без ключа и названия; в «Режиме показа» скрытое не показывается вовсе (R-2.20).
+     * Уведомления текущего пользователя с проверкой доступа к исходным карточкам.
+     * Недоступный тикет отображается без ключа и названия.
      */
-    list(recipientId: string, viewer: UserRow): AppNotification[] {
-      const rows = db
+    async list(recipientId: string, viewer: UserRow): Promise<AppNotification[]> {
+      const rows = (await db
         .prepare(
           "SELECT * FROM notifications WHERE user_id = ? ORDER BY coalesce(updated_at, created_at) DESC LIMIT 100",
         )
-        .all(recipientId) as NotificationRow[];
-      return project(rows, viewer);
+        .all(recipientId)) as NotificationRow[];
+      return await project(rows, viewer);
     },
 
     /**
      * Latest snapshots changed after a recipient-private revision. Scan raw rows before
      * projecting current ACLs so filtering cannot stall a client's cursor.
      */
-    listChanges(recipientId: string, viewer: UserRow, after: number, limit: number) {
-      return db.transaction(() => {
+    async listChanges(recipientId: string, viewer: UserRow, after: number, limit: number) {
+      return await db.transaction(async () => {
         const current =
           (
-            db.prepare("SELECT revision FROM notification_feed_counters WHERE user_id = ?").get(recipientId) as
+            (await db.prepare("SELECT revision FROM notification_feed_counters WHERE user_id = ?").get(recipientId)) as
               | { revision: number }
               | undefined
           )?.revision ?? 0;
-        const changes = db
+        const changes = (await db
           .prepare(
             `SELECT n.*, f.revision FROM notification_feed_state f
              JOIN notifications n ON n.id = f.notification_id AND n.user_id = f.user_id
              WHERE f.user_id = ? AND f.revision > ? ORDER BY f.revision LIMIT ?`,
           )
-          .all(recipientId, after, limit + 1) as (NotificationRow & { revision: number })[];
+          .all(recipientId, after, limit + 1)) as (NotificationRow & { revision: number })[];
         const hasMore = changes.length > limit;
         const page = changes.slice(0, limit);
         return {
-          items: project(page, viewer),
+          items: await project(page, viewer),
           revision: hasMore ? page[page.length - 1]!.revision : Math.max(after, current),
           hasMore,
         };
       })();
     },
 
-    markRead(recipientId: string, ids?: readonly string[]) {
+    async markRead(recipientId: string, ids?: readonly string[]) {
       if (ids?.length) {
-        db.prepare(
-          `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (SELECT value FROM ${jsonEach(db)}(?))`,
-        ).run(Date.now(), recipientId, JSON.stringify(ids));
+        await db
+          .prepare(
+            `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (SELECT value FROM ${jsonEach(db)}(?))`,
+          )
+          .run(Date.now(), recipientId, JSON.stringify(ids));
       } else {
-        db.prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL").run(
-          Date.now(),
-          recipientId,
-        );
+        await db
+          .prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL")
+          .run(Date.now(), recipientId);
       }
     },
 
     settings,
 
-    saveSettings(userId: string, list: readonly NotificationSetting[]) {
+    async saveSettings(userId: string, list: readonly NotificationSetting[]) {
       const upsert = db.prepare(
         `INSERT INTO notification_prefs (user_id, kind, enabled) VALUES (?, ?, ?)
          ON CONFLICT (user_id, kind) DO UPDATE SET enabled = excluded.enabled`,
       );
-      db.transaction(() => {
+      await db.transaction(async () => {
         for (const item of list) {
           if ((NOTIFICATION_KINDS as readonly string[]).includes(item.kind)) {
-            upsert.run(userId, item.kind, item.enabled ? 1 : 0);
+            await upsert.run(userId, item.kind, item.enabled ? 1 : 0);
           }
         }
       })();
-      return settings(userId);
+      return await settings(userId);
     },
   };
 }

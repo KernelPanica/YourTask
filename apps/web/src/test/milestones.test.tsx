@@ -60,11 +60,11 @@ test("a PM pins a Done ticket and sees its refreshed pinned state", async () => 
   expect(payload).toEqual({ ticketKey: "AOS-15" });
 });
 
-test("non-PM sees a disabled action with explicit permission feedback", async () => {
+test("someone without planning rights sees a disabled action with explicit permission feedback", async () => {
   mockApi({ [`GET ${base}?ticketKey=AOS-15`]: () => ({ status: 200, body: { items: [], canManage: false } }) });
   mount(<MilestoneButton done spaceId="production" ticketKey="AOS-15" />);
   expect(
-    await screen.findByText("The relevant team’s PM or a superadmin can pin and remove milestones."),
+    await screen.findByText("Pinning and removing milestones requires permission to manage sprints and milestones."),
   ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Pin to Milestones" })).toBeDisabled();
 });

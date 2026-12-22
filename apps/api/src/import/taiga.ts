@@ -214,6 +214,9 @@ export function normalizeTaiga(projects: unknown[], options: TaigaOptions, repor
       ["issues", "bug"],
     ] as const;
     for (const [field, sourceType] of groups) {
+      const mappedStatus = (status: string) =>
+        options.statusByType?.[name]?.[sourceType]?.[status] ??
+        (options.statusMap?.[name] ?? options.statusMap?.[slug])?.[status];
       const items = list(
         project[field] ?? (field === "user_stories" ? project.userstories : undefined),
         `${name}.${field}`,
@@ -259,9 +262,7 @@ export function normalizeTaiga(projects: unknown[], options: TaigaOptions, repor
         const sourceStatus = scalar(
           typeof row.status === "object" && row.status ? taigaObject(row.status, "status").name : row.status,
         );
-        const statusName = sourceStatus
-          ? (options.statusMap?.[name] ?? options.statusMap?.[slug])?.[sourceStatus]
-          : undefined;
+        const statusName = sourceStatus ? mappedStatus(sourceStatus) : undefined;
         if (!title || createdAt === undefined || updatedAt === undefined || !statusName) {
           skipChildren("Ticket requires title, valid creation/update timestamps and PM-approved status mapping");
           continue;
@@ -374,7 +375,7 @@ export function normalizeTaiga(projects: unknown[], options: TaigaOptions, repor
                   return String(candidate.id) === String(value);
                 });
                 const original = definition ? scalar(taigaObject(definition, statusesField).name) : scalar(value);
-                return original ? (options.statusMap?.[name] ?? options.statusMap?.[slug])?.[original] : undefined;
+                return original ? mappedStatus(original) : undefined;
               };
               fromText = pair[0] == null ? undefined : statusText(pair[0]);
               toText = statusText(pair[1]);

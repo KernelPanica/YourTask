@@ -1,4 +1,6 @@
-import { directorySearch } from "./sdk-directory-search.js";
+import { mapSeries } from "../db/series.js";
+import { requireAdministrator } from "../access/administrator.js";
+import { directorySearch } from "@yourworkspace/client/directory-search";
 import { recordSecurityEvent } from "../security/audit.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -12,7 +14,7 @@ import {
 import type { CatalogSync } from "../catalog/sync.js";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireSuperadmin, requireAuth, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import { groupRefSchema, idListSchema, idParams, visibleSql } from "./common.js";
 
 /**
@@ -97,6 +99,7 @@ const personSchema = {
     deactivatedAt: { type: ["string", "null"], format: "date-time" },
     guilds: { type: "array", items: groupRefSchema },
     teams: { type: "array", items: groupRefSchema },
+    managedTeams: { type: "array", items: groupRefSchema },
     catalog: catalogProfileSchema,
   },
 } as const;
@@ -109,25 +112,32 @@ const inputProperties = {
 } as const;
 
 export function peopleService(db: Database, catalog: CatalogSync) {
-  function groupsOf(viewer: UserRow, ids: string[], table: string, members: string, column: string) {
+  async function groupsOf(viewer: UserRow, ids: string[], table: string, members: string, column: string) {
     if (ids.length === 0) return new Map<string, GroupRef[]>();
     const marks = ids.map(() => "?").join(",");
-    const rows = db
+    const rows = (await db
       .prepare(
         `SELECT m.user_id AS "userId", g.id, g.name FROM ${members} m JOIN ${table} g ON g.id = m.${column}
          WHERE m.user_id IN (${marks}) AND ${visibleSql(viewer, "g.is_test")} ORDER BY lower(g.name)`,
       )
-      .all(...ids) as (GroupRef & { userId: string })[];
+      .all(...ids)) as (GroupRef & { userId: string })[];
     const map = new Map<string, GroupRef[]>();
     for (const { userId, id, name } of rows) map.set(userId, [...(map.get(userId) ?? []), { id, name }]);
     return map;
   }
 
-  function hydrate(viewer: UserRow, rows: PersonRow[]): Person[] {
+  async function hydrate(viewer: UserRow, rows: PersonRow[]): Promise<Person[]> {
     const ids = rows.map((row) => row.id);
-    const guilds = groupsOf(viewer, ids, "guilds", "guild_members", "guild_id");
-    const teams = groupsOf(viewer, ids, "feature_teams", "feature_team_members", "team_id");
-    return rows.map((row) => ({
+    const guilds = await groupsOf(viewer, ids, "guilds", "guild_members", "guild_id");
+    const teams = await groupsOf(viewer, ids, "feature_teams", "feature_team_members", "team_id");
+    const managedTeams = await groupsOf(
+      viewer,
+      ids,
+      "feature_teams",
+      "(SELECT pm_id AS user_id, id AS team_id FROM feature_teams)",
+      "team_id",
+    );
+    return await mapSeries(rows, async (row) => ({
       id: row.id,
       name: row.name,
       email: row.email,
@@ -139,24 +149,25 @@ export function peopleService(db: Database, catalog: CatalogSync) {
       deactivatedAt: row.deactivated_at === null ? null : new Date(row.deactivated_at).toISOString(),
       guilds: guilds.get(row.id) ?? [],
       teams: teams.get(row.id) ?? [],
-      catalog: catalog.profileOf(row.id, row.yourspace_subject),
+      managedTeams: managedTeams.get(row.id) ?? [],
+      catalog: await catalog.profileOf(row.id, row.yourspace_subject),
     }));
   }
 
   /** Проверяет, что все колодцы/команды существуют и видны зрителю. */
-  function requireGroups(viewer: UserRow, table: string, ids: readonly string[], field: string) {
+  async function requireGroups(viewer: UserRow, table: string, ids: readonly string[], field: string) {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return unique;
-    const found = db
+    const found = (await db
       .prepare(`SELECT id FROM ${table} WHERE id IN (${unique.map(() => "?").join(",")}) AND ${visibleSql(viewer)}`)
-      .all(...unique) as { id: string }[];
+      .all(...unique)) as { id: string }[];
     if (found.length !== unique.length) {
       throw new AppError(400, "validation_failed", "Unknown group", [{ field, message: "contains an unknown id" }]);
     }
     return unique;
   }
 
-  function replaceMemberships(viewer: UserRow, userId: string, patch: PersonPatch, now: number) {
+  async function replaceMemberships(viewer: UserRow, userId: string, patch: PersonPatch, now: number) {
     const sets = [
       { ids: patch.guildIds, table: "guilds", members: "guild_members", column: "guild_id", field: "guildIds" },
       {
@@ -169,14 +180,16 @@ export function peopleService(db: Database, catalog: CatalogSync) {
     ];
     for (const set of sets) {
       if (!set.ids) continue;
-      const ids = requireGroups(viewer, set.table, set.ids, set.field);
-      db.prepare(
-        `DELETE FROM ${set.members} WHERE user_id = ? AND ${set.column} IN (SELECT id FROM ${set.table} WHERE ${visibleSql(viewer)})`,
-      ).run(userId);
+      const ids = await requireGroups(viewer, set.table, set.ids, set.field);
+      await db
+        .prepare(
+          `DELETE FROM ${set.members} WHERE user_id = ? AND ${set.column} IN (SELECT id FROM ${set.table} WHERE ${visibleSql(viewer)})`,
+        )
+        .run(userId);
       const insert = db.prepare(
         `INSERT INTO ${set.members} (${set.column}, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
       );
-      for (const id of ids) insert.run(id, userId, now);
+      for (const id of ids) await insert.run(id, userId, now);
     }
   }
 
@@ -184,16 +197,16 @@ export function peopleService(db: Database, catalog: CatalogSync) {
 
   const service = {
     /** По умолчанию — только активные: их можно назначать. Деактивированные — по includeDeactivated. */
-    list(viewer: UserRow, query?: string, includeDeactivated = false) {
+    async list(viewer: UserRow, query?: string, includeDeactivated = false) {
       // SQLite lower() не понижает кириллицу, поэтому ищем в JS (справочник небольшой).
       const matches = directorySearch(query);
       const rows = (
-        db
+        (await db
           .prepare(
             `${select} WHERE ${visibleSql(viewer, "u.is_test")} ${includeDeactivated ? "" : "AND u.deactivated_at IS NULL"}
              ORDER BY lower(u.name) LIMIT 5000`,
           )
-          .all() as (PersonRow & { fullName: string | null; nickname: string | null; username: string | null })[]
+          .all()) as (PersonRow & { fullName: string | null; nickname: string | null; username: string | null })[]
       ).filter((row) =>
         matches({
           displayName: row.name,
@@ -202,30 +215,29 @@ export function peopleService(db: Database, catalog: CatalogSync) {
           username: row.username,
         }),
       );
-      return hydrate(viewer, rows.slice(0, 1000));
+      return await hydrate(viewer, rows.slice(0, 1000));
     },
-    get(viewer: UserRow, id: string): Person {
-      const row = db.prepare(`${select} WHERE u.id = ? AND ${visibleSql(viewer, "u.is_test")}`).get(id) as
+    async get(viewer: UserRow, id: string): Promise<Person> {
+      const row = (await db.prepare(`${select} WHERE u.id = ? AND ${visibleSql(viewer, "u.is_test")}`).get(id)) as
         | PersonRow
         | undefined;
       if (!row) throw new AppError(404, "not_found", "Person not found");
-      return hydrate(viewer, [row])[0] as Person;
+      return (await hydrate(viewer, [row]))[0] as Person;
     },
-    update(viewer: UserRow, id: string, patch: PersonPatch) {
-      service.get(viewer, id);
+    async update(viewer: UserRow, id: string, patch: PersonPatch) {
+      await service.get(viewer, id);
       const now = Date.now();
-      db.transaction(() => {
+      await db.transaction(async () => {
         const fields: [string, unknown][] = [];
         if (patch.locale !== undefined) fields.push(["locale", patch.locale]);
         if (patch.wipLimit !== undefined) fields.push(["wip_limit", patch.wipLimit]);
         fields.push(["updated_at", now]);
-        db.prepare(`UPDATE users SET ${fields.map(([name]) => `${name} = ?`).join(", ")} WHERE id = ?`).run(
-          ...fields.map(([, value]) => value),
-          id,
-        );
-        replaceMemberships(viewer, id, patch, now);
+        await db
+          .prepare(`UPDATE users SET ${fields.map(([name]) => `${name} = ?`).join(", ")} WHERE id = ?`)
+          .run(...fields.map(([, value]) => value), id);
+        await replaceMemberships(viewer, id, patch, now);
       })();
-      return service.get(viewer, id);
+      return await service.get(viewer, id);
     },
   };
   return service;
@@ -262,9 +274,9 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
     async (request) => {
       const query = request.query as { q?: string; includeDeactivated: boolean };
       const auth = requireAuth(request);
-      const items = people.list(auth.user, query.q, query.includeDeactivated);
+      const items = await people.list(auth.user, query.q, query.includeDeactivated);
       const disclosures = items
-        .filter((person) => person.id !== auth.realUser.id)
+        .filter((person) => person.id !== auth.user.id)
         .map((person) => ({
           targetId: person.id,
           fields: Object.entries(person.catalog?.masked ?? {})
@@ -273,7 +285,7 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
         }))
         .filter((person) => person.fields.length > 0);
       if (disclosures.length)
-        recordSecurityEvent(db, auth.realUser, "profile.disclose_many", { people: disclosures, masked: true });
+        await recordSecurityEvent(db, auth.user, "profile.disclose_many", { people: disclosures, masked: true });
       return { items };
     },
   );
@@ -290,12 +302,12 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
     },
     async (request) => {
       const auth = requireAuth(request);
-      const person = people.get(auth.user, (request.params as { id: string }).id);
+      const person = await people.get(auth.user, (request.params as { id: string }).id);
       const fields = Object.entries(person.catalog?.masked ?? {})
         .filter(([, value]) => value !== null)
         .map(([field]) => field);
-      if (person.id !== auth.realUser.id && fields.length) {
-        recordSecurityEvent(db, auth.realUser, "profile.disclose", { targetId: person.id, fields, masked: true });
+      if (person.id !== auth.user.id && fields.length) {
+        await recordSecurityEvent(db, auth.user, "profile.disclose", { targetId: person.id, fields, masked: true });
       }
       return person;
     },
@@ -306,7 +318,8 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
     {
       schema: {
         tags: ["people"],
-        summary: "Update what YourTask keeps: language, WIP limit, guilds and feature teams (superadmin)",
+        summary:
+          "Update what YourTask keeps: language, WIP limit, guilds and feature teams (application administrator)",
         description: "Name, email and other profile fields are edited in the YourSpace profile.",
         params: idParams,
         body: {
@@ -320,8 +333,8 @@ export const peopleRoutes: FastifyPluginAsync<{ db: Database; catalog: CatalogSy
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
-      return people.update(user, (request.params as { id: string }).id, request.body as PersonPatch);
+      const { user } = await requireAdministrator(request, db);
+      return await people.update(user, (request.params as { id: string }).id, request.body as PersonPatch);
     },
   );
 };

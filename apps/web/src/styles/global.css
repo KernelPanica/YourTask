@@ -1190,16 +1190,6 @@ select.ui-select:focus {
   .app-topbar__end {
     gap: var(--space-1);
   }
-
-  .lens-button {
-    width: 44px;
-    flex: none;
-    padding-inline: 0;
-  }
-
-  .lens-button__label {
-    display: none;
-  }
 }
 
 @media (prefers-contrast: more) {
@@ -3225,7 +3215,7 @@ textarea.ui-input {
   color: var(--color-text-secondary);
 }
 
-/* ---- YT-08: права, «Режим показа», видимость ---- */
+/* ---- YT-08: права и видимость ---- */
 
 .visually-hidden {
   position: absolute;
@@ -3250,51 +3240,6 @@ textarea.ui-input {
 
 .plain-fieldset:disabled {
   opacity: 0.72;
-}
-
-.lens-button {
-  white-space: nowrap;
-}
-
-.lens-control {
-  display: flex;
-  min-width: 0;
-}
-
-.lens-choose {
-  position: absolute;
-  z-index: 50;
-  top: calc(100% + var(--space-2));
-  right: var(--space-4);
-  width: min(24rem, calc(100vw - 2rem));
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-soft);
-}
-
-.lens-banner {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 2px solid var(--color-warning);
-  background: var(--color-warning-muted);
-  color: var(--color-text);
-}
-
-.lens-banner__hint {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
-
-.lens-banner__select {
-  width: auto;
-  min-width: 10rem;
 }
 
 .access-profiles {
@@ -4554,11 +4499,6 @@ svg.i {
   border-bottom: 1px solid var(--color-border);
 }
 
-.board-controls .bulk-bar__all {
-  margin-right: auto;
-  font-size: var(--text-sm);
-}
-
 .board-result-hint {
   margin: 0;
 }
@@ -4739,6 +4679,12 @@ button.board-chip--filter:not(.is-on) {
 .board-notice--success {
   border-color: var(--color-success);
   background: var(--color-success-muted);
+}
+
+.board-scroll.is-panning,
+.board-scroll.is-panning * {
+  cursor: grabbing !important;
+  user-select: none;
 }
 
 .board-scroll {

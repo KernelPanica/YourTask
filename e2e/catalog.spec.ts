@@ -45,6 +45,7 @@ test("catalog member: added in YourSpace, assigned in YourTask, deactivated", as
   await signIn(admin, "admin", "123456");
   await admin.getByRole("navigation").getByRole("link", { name: "Люди", exact: true }).click();
   await admin.getByRole("link", { name: "Захар Новичков" }).click();
+  await admin.getByRole("link", { name: "Открыть профиль", exact: true }).click();
   await expect(admin.getByRole("heading", { name: "Профиль YourSpace" })).toBeVisible();
   await expect(admin.getByRole("link", { name: "@zakhar_old" })).toBeVisible();
   // Телефон и дату рождения не видит даже суперадмин — только маской.
@@ -68,7 +69,7 @@ test("catalog member: added in YourSpace, assigned in YourTask, deactivated", as
   // 4. Захар входит в YourTask.
   const zakhar = await newPage(browser);
   await signIn(zakhar, "zakhar");
-  await expect(zakhar.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(zakhar.getByRole("heading", { name: "Нет доступных пространств" })).toBeVisible();
 
   // 5. Деактивация в YourSpace закрывает вход сразу.
   await yourspace.getByRole("button", { name: "Деактивировать" }).click();

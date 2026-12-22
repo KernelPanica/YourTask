@@ -18,7 +18,7 @@ interface Props {
   scopeKey: string;
   extra?: MentionExtra[];
   hint?: string;
-  onFiles?: (files: File[]) => Promise<string[]>;
+  onFiles?: ((files: File[]) => Promise<string[]>) | undefined;
   mentions?: MarkdownMentions;
   readOnly?: boolean;
   split?: boolean;

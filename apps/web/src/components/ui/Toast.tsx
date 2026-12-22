@@ -1,4 +1,4 @@
-import { noticeRole } from "../../sdk/interactions";
+import { noticeRole } from "@yourworkspace/client/interactions";
 import { CheckCircle, Info, Warning, X, XCircle } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 

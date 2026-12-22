@@ -1,3 +1,4 @@
+import { mapSeries } from "../db/series.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { RIGHTS, type Right, type Space, type SpaceRole } from "@yourtask/contracts";
@@ -25,6 +26,9 @@ const spaceSchema = {
     slug: { type: "string" },
     name: { type: "string" },
     role: { anyOf: [{ type: "string", enum: ["owner", "member"] }, { type: "null" }] },
+    canDelegate: { type: "boolean" },
+    creationTeamIds: { type: "array", items: { type: "string" } },
+    accessPolicy: { type: "string", enum: ["open", "pm", "direct"] },
     rights: { type: "array", items: { type: "string", enum: RIGHTS } },
     enforceSubordination: { type: "boolean" },
     agingDays: { type: ["integer", "null"], minimum: 1, maximum: 104249991 },
@@ -48,36 +52,26 @@ interface SpaceRow {
  * в нём или шире (R-2.20, docs/adr/0014); суперадмин видит все. Тестовые пространства не видны обычным
  * пользователям (docs/adr/0006). Стартовые пространства создаёт миграция.
  */
-/** Пространство, которое видит зритель, иначе 404. */
-export function requireVisibleSpace(db: Database, viewer: UserRow, id: string) {
-  const row = db
-    .prepare(`SELECT s.id, s.enforce_subordination FROM spaces s WHERE s.id = ? AND ${visibleSql(viewer, "s.is_test")}`)
-    .get(id) as { id: string; enforce_subordination: number } | undefined;
-  const visible = row ? accessService(db).visibleSpaceIds(viewer) : null;
-  if (!row || !visible || (visible !== "all" && !visible.has(row.id))) {
-    throw new AppError(404, "not_found", "Space not found");
-  }
-  return { id: row.id, enforceSubordination: row.enforce_subordination === 1 };
-}
 
 export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db }) => {
   const access = accessService(db);
 
-  function find(viewer: UserRow, where: string, ...params: unknown[]): Space[] {
-    const ctx = access.context(viewer);
-    const visible = access.visibleSpaceIds(viewer, ctx);
-    return (
-      db
-        .prepare(
-          `SELECT s.id, s.slug, s.name, s.enforce_subordination, s.aging_days, s.waiting_aging_days, s.created_at FROM spaces s
+  async function find(viewer: UserRow, where: string, ...params: unknown[]): Promise<Space[]> {
+    const ctx = await access.context(viewer);
+    const visible = await access.visibleSpaceIds(viewer, ctx);
+    return await mapSeries(
+      (
+        (await db
+          .prepare(
+            `SELECT s.id, s.slug, s.name, s.enforce_subordination, s.aging_days, s.waiting_aging_days, s.created_at FROM spaces s
            WHERE ${visibleSql(viewer, "s.is_test")} AND ${where}
            ORDER BY lower(s.name)`,
-        )
-        .all(...params) as SpaceRow[]
-    )
-      .filter((row) => visible === "all" || visible.has(row.id))
-      .map((row) => {
-        const rights: Right[] = [...access.spaceRights(viewer, row.id, ctx)];
+          )
+          .all(...params)) as SpaceRow[]
+      ).filter((row) => visible === "all" || visible.has(row.id)),
+      async (row) => {
+        const rights: Right[] = [...(await access.spaceRights(viewer, row.id, ctx))];
+        const creationTeamIds = access.creationTeams(ctx, row.id);
         const granted = ctx.grants.some((grant) => grant.spaceId === row.id);
         const role: SpaceRole | null = ctx.superadmin
           ? null
@@ -92,16 +86,20 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
           name: row.name,
           role,
           rights,
+          ...(creationTeamIds !== null ? { creationTeamIds } : {}),
+          accessPolicy: ctx.policies.get(row.id) ?? "open",
+          ...(access.canDelegate(ctx, row.id) ? { canDelegate: true } : {}),
           enforceSubordination: row.enforce_subordination === 1,
           agingDays: row.aging_days,
           waitingAgingDays: row.waiting_aging_days,
           createdAt: new Date(row.created_at).toISOString(),
         };
-      });
+      },
+    );
   }
 
-  function one(viewer: UserRow, where: string, ...params: unknown[]) {
-    const space = find(viewer, where, ...params)[0];
+  async function one(viewer: UserRow, where: string, ...params: unknown[]) {
+    const space = (await find(viewer, where, ...params))[0];
     if (!space) throw new AppError(404, "not_found", "Space not found");
     return space;
   }
@@ -118,7 +116,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         },
       },
     },
-    async (request) => ({ items: find(requireAuth(request).user, "1 = 1") }),
+    async (request) => ({ items: await find(requireAuth(request).user, "1 = 1") }),
   );
 
   app.get(
@@ -131,7 +129,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         response: { 200: spaceSchema, ...problemResponses },
       },
     },
-    async (request) => one(requireAuth(request).user, "s.slug = ?", (request.params as { slug: string }).slug),
+    async (request) => await one(requireAuth(request).user, "s.slug = ?", (request.params as { slug: string }).slug),
   );
 
   app.post(
@@ -139,7 +137,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
     {
       schema: {
         tags: ["spaces"],
-        summary: "Create a space (superadmin)",
+        summary: "Create a space (application or system administrator)",
         body: {
           type: "object",
           additionalProperties: false,
@@ -150,22 +148,23 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request, reply) => {
-      const { user } = requireSuperadmin(request);
+      const { user } = requireAuth(request);
+      if (user.role === "superadmin" || !access.isAdmin(await access.context(user))) requireSuperadmin(request);
       const { name, slug } = request.body as { name: string; slug?: string };
       const id = randomUUID();
       const now = Date.now();
       const finalSlug = slug ?? slugify(name, "space");
       try {
-        db.prepare(
-          "INSERT INTO spaces (id, slug, name, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-        ).run(id, finalSlug, name.trim(), createdAsTest(user), now, now);
+        await db
+          .prepare("INSERT INTO spaces (id, slug, name, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(id, finalSlug, name.trim(), createdAsTest(user), now, now);
       } catch (error) {
         if (isUniqueViolation(error))
           throw new AppError(409, "conflict", `Space address "${finalSlug}" is already used`);
         throw error;
       }
       request.log.info({ adminId: user.id, spaceId: id }, "Space created");
-      return reply.code(201).send(one(user, "s.id = ?", id));
+      return reply.code(201).send(await one(user, "s.id = ?", id));
     },
   );
 
@@ -175,7 +174,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       schema: {
         tags: ["spaces"],
         summary:
-          "Rename a space, configure aging thresholds or switch type subordination rules (superadmin). The address (slug) stays the same.",
+          "Rename a space, configure aging thresholds or switch type subordination rules. The address (slug) stays the same.",
         params: idParams,
         body: {
           type: "object",
@@ -192,34 +191,38 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request) => {
-      const { user } = requireSuperadmin(request);
+      const { user } = requireAuth(request);
       const { id } = request.params as { id: string };
-      one(user, "s.id = ?", id);
+      if (user.role === "superadmin" || !access.management(await access.context(user), id).canDesign)
+        requireSuperadmin(request);
+      await one(user, "s.id = ?", id);
       const body = request.body as {
         name?: string;
         enforceSubordination?: boolean;
         agingDays?: number | null;
         waitingAgingDays?: number | null;
       };
-      db.prepare(
-        "UPDATE spaces SET name = coalesce(?, name), enforce_subordination = coalesce(?, enforce_subordination), aging_days = CASE WHEN ? THEN ? ELSE aging_days END, waiting_aging_days = CASE WHEN ? THEN ? ELSE waiting_aging_days END, updated_at = ? WHERE id = ?",
-      ).run(
-        body.name?.trim() ?? null,
-        body.enforceSubordination === undefined ? null : Number(body.enforceSubordination),
-        Number(body.agingDays !== undefined),
-        body.agingDays ?? null,
-        Number(body.waitingAgingDays !== undefined),
-        body.waitingAgingDays ?? null,
-        Date.now(),
-        id,
-      );
+      await db
+        .prepare(
+          "UPDATE spaces SET name = coalesce(?, name), enforce_subordination = coalesce(?, enforce_subordination), aging_days = CASE WHEN ? THEN ? ELSE aging_days END, waiting_aging_days = CASE WHEN ? THEN ? ELSE waiting_aging_days END, updated_at = ? WHERE id = ?",
+        )
+        .run(
+          body.name?.trim() ?? null,
+          body.enforceSubordination === undefined ? null : Number(body.enforceSubordination),
+          Number(body.agingDays !== undefined),
+          body.agingDays ?? null,
+          Number(body.waitingAgingDays !== undefined),
+          body.waitingAgingDays ?? null,
+          Date.now(),
+          id,
+        );
       if (body.enforceSubordination !== undefined) {
         request.log.info(
           { adminId: user.id, spaceId: id, on: body.enforceSubordination },
           "Subordination rules switched",
         );
       }
-      return one(user, "s.id = ?", id);
+      return await one(user, "s.id = ?", id);
     },
   );
 };

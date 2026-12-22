@@ -46,10 +46,10 @@ export const automationRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
   const service = automationService(db);
   const base = "/api/v1/spaces/:spaceId/automations";
   app.get(base, async (request) => ({
-    items: service.list(requireAuth(request).user, (request.params as { spaceId: string }).spaceId),
+    items: await service.list(requireAuth(request).user, (request.params as { spaceId: string }).spaceId),
   }));
   app.post(base, { schema: { body: input } }, async (request, reply) => {
-    const rule = service.save(
+    const rule = await service.save(
       requireAuth(request).user,
       (request.params as { spaceId: string }).spaceId,
       request.body as RuleInput,
@@ -58,10 +58,10 @@ export const automationRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
   });
   app.put(`${base}/:id`, { schema: { body: input } }, async (request) => {
     const { spaceId, id } = request.params as { spaceId: string; id: string };
-    return service.save(requireAuth(request).user, spaceId, request.body as RuleInput, id);
+    return await service.save(requireAuth(request).user, spaceId, request.body as RuleInput, id);
   });
   app.get(`${base}/:id/runs`, async (request) => {
     const { spaceId, id } = request.params as { spaceId: string; id: string };
-    return { items: service.runs(requireAuth(request).user, spaceId, id) };
+    return { items: await service.runs(requireAuth(request).user, spaceId, id) };
   });
 };

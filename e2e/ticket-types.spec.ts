@@ -48,7 +48,7 @@ test("admin builds a type, a template and a scale without a developer", async ({
   await page.getByLabel("Очки: 1 очк.: От, дн.").fill("0.5");
   await page.getByLabel("Очки: 1 очк.: До, дн.").fill("1");
   await page.locator(".converter").getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
 
   // Своё поле.
   await nav(page, "Поля");
@@ -68,15 +68,15 @@ test("admin builds a type, a template and a scale without a developer", async ({
   await page.getByLabel("Свой цвет фона").fill("#0ea5e9");
   await page
     .locator("label")
-    .filter({ has: page.getByRole("radio", { name: "Знамя" }) })
+    .filter({ has: page.getByRole("radio", { name: "Флаг", exact: true }) })
     .click();
   const fieldsPicker = page.getByRole("group", { name: /Поля типа/ });
   await fieldsPicker.getByLabel("Платформа релиза").check();
   await fieldsPicker.getByLabel("Срок").check();
   await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("radio", { name: "Знамя" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Флаг", exact: true })).toBeChecked();
   await expect(page.getByLabel("Свой цвет фона")).toHaveValue("#0ea5e9");
   await expect(page.locator(".order-list li")).toHaveText([/Платформа релиза/, /Срок/]);
 
@@ -87,7 +87,7 @@ test("admin builds a type, a template and a scale without a developer", async ({
   await page.getByLabel("Структура описания").fill("## Что выходит\n- \n\n## Чеклист релиза\n1. ");
   await page.getByLabel("Платформа релиза").selectOption({ label: "Steam" });
   await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Предпросмотр").getByRole("heading", { name: "Что выходит" })).toBeVisible();
 });
 
@@ -99,12 +99,16 @@ test("story: two templates with previews, M with a day guide, rollup in the chos
   await page.getByRole("button", { name: "Новый шаблон" }).click();
   await page.getByLabel("Структура описания").fill("## Референсы\n- \n\n## Что рисуем\n");
   await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Предпросмотр").getByRole("heading", { name: "Референсы" })).toBeVisible();
 
   // Второй шаблон — стартовый «Стори»: другая структура.
   await page.getByRole("link", { name: "Назад" }).click();
-  await page.getByRole("link", { name: "Стори", exact: true }).click();
+  const story = page
+    .locator(".ticket-types-list details")
+    .filter({ has: page.locator("summary strong").getByText("Стори", { exact: true }) });
+  if (!(await story.evaluate((el) => el.hasAttribute("open")))) await story.locator("summary").click();
+  await story.getByRole("link", { name: "Стори", exact: true }).click();
   const preview = page.getByLabel("Предпросмотр");
   for (const section of [
     "Задача",
@@ -127,7 +131,7 @@ test("story: two templates with previews, M with a day guide, rollup in the chos
   await preview.getByLabel("Считать в шкале").selectOption({ label: "Дни" });
   await expect(preview.getByRole("status")).toHaveText("≈ 12 дн.");
   await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
 });
 
 test("parent rules are off by default and switch on per space", async ({ page }) => {
@@ -145,6 +149,6 @@ test("parent rules are off by default and switch on per space", async ({ page })
   await page.getByRole("button", { name: "Завести свой конвертер" }).click();
   await page.getByLabel("Майки: M: До, дн.").fill("6");
   await page.locator(".converter").getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Вернуть конвертер по умолчанию" })).toBeVisible();
 });

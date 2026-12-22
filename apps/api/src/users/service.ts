@@ -23,13 +23,13 @@ export function toUser(row: UserRow): User {
  * (docs/adr/0009). Создаём здесь, только если каталог был недоступен. По почте не связываем: сопоставление
  * людей, заведённых до перехода, — дело синхронизации и отчёта.
  */
-export function provisionUser(
+export async function provisionUser(
   orm: Orm,
   identity: Identity,
   superadminEmails: readonly string[],
   options?: { issuer: string; external: boolean; bootstrapSubject: string },
-): UserRow {
-  return orm.transaction(() => {
+): Promise<UserRow> {
+  return await orm.transaction(async () => {
     const now = Date.now();
     const email = identity.email.toLowerCase();
     const external = options?.external ?? false;
@@ -38,25 +38,30 @@ export function provisionUser(
       (!external && (identity.role === "superadmin" || superadminEmails.includes(email))) ||
       (Boolean(options?.bootstrapSubject) && options?.bootstrapSubject === identity.subject && identity.mfa);
     const binding = options
-      ? orm
+      ? await orm
           .select()
           .from(identityBindings)
           .where(and(eq(identityBindings.issuer, options.issuer), eq(identityBindings.subject, identity.subject)))
           .get()
       : undefined;
     const existing = binding
-      ? orm.select().from(users).where(eq(users.id, binding.userId)).get()
+      ? await orm.select().from(users).where(eq(users.id, binding.userId)).get()
       : external
         ? undefined
-        : orm.select().from(users).where(eq(users.yourspaceSubject, identity.subject)).get();
+        : await orm.select().from(users).where(eq(users.yourspaceSubject, identity.subject)).get();
     const user = existing
-      ? orm
+      ? await orm
           .update(users)
-          .set({ lastLoginAt: now, ...(promote ? { role: "superadmin" as const } : {}) })
+          .set({
+            lastLoginAt: now,
+            // Only external OIDC installations own their roles locally. A failed
+            // YourSpace refresh must never turn a previous role into a grant.
+            role: promote ? "superadmin" : external ? existing.role : "member",
+          })
           .where(eq(users.id, existing.id))
           .returning()
           .get()
-      : orm
+      : await orm
           .insert(users)
           .values({
             id: randomUUID(),
@@ -74,7 +79,7 @@ export function provisionUser(
           .returning()
           .get();
     if (options && !binding)
-      orm
+      await orm
         .insert(identityBindings)
         .values({
           issuer: options.issuer,
@@ -86,12 +91,12 @@ export function provisionUser(
   });
 }
 
-export function setLocale(orm: Orm, userId: string, locale: Locale): UserRow {
-  return orm.update(users).set({ locale, updatedAt: Date.now() }).where(eq(users.id, userId)).returning().get();
+export async function setLocale(orm: Orm, userId: string, locale: Locale): Promise<UserRow> {
+  return await orm.update(users).set({ locale, updatedAt: Date.now() }).where(eq(users.id, userId)).returning().get();
 }
 
-export function setAnimationsEnabled(orm: Orm, userId: string, animationsEnabled: boolean): UserRow {
-  return orm
+export async function setAnimationsEnabled(orm: Orm, userId: string, animationsEnabled: boolean): Promise<UserRow> {
+  return await orm
     .update(users)
     .set({ animationsEnabled, updatedAt: Date.now() })
     .where(eq(users.id, userId))

@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { api } from "../api/client";
 import { MaintenanceGate } from "../features/maintenance/MaintenanceGate";
 import { I18nProvider } from "../i18n";
-import { maintenanceMessage } from "../sdk/maintenance";
+import { maintenanceMessage } from "@yourworkspace/client/maintenance";
 import { meFixture, mockApi, renderApp } from "./utils";
 
 const normal = { enabled: false, manual: false, backup: false, canManage: false, message: maintenanceMessage };

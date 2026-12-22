@@ -1,3 +1,4 @@
+import { makeReader } from "./scenario-rights.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Dimension, FeatureTeam, Person, Space, Guild } from "@yourtask/contracts";
@@ -41,8 +42,8 @@ describe("team structure (R-2.14)", () => {
   test("superadmin adds team Жабы, guild ГД with a lead and a person in two teams", async () => {
     // Людей заводят в каталоге YourSpace (YT-03); здесь их только распределяют по группам.
     const catalog = app.catalogSync.catalog as DevCatalog;
-    catalog.create({ login: "galya", fullName: "Галя Дизайн", email: "galya@yourspace.test" });
-    catalog.create({ login: "petya", fullName: "Петя Двойной", email: "petya@yourspace.test" });
+    await catalog.create({ login: "galya", fullName: "Галя Дизайн", email: "galya@yourspace.test" });
+    await catalog.create({ login: "petya", fullName: "Петя Двойной", email: "petya@yourspace.test" });
     await app.catalogSync.sync();
     const find = async (q: string) =>
       (await get<{ items: Person[] }>(admin, `/api/v1/people?q=${q}`)).items[0] as Person;
@@ -131,6 +132,7 @@ describe("team structure (R-2.14)", () => {
 
   test("regular users do not see the test structure", async () => {
     const vera = (await signIn(app, { login: "vera" })).user;
+    await makeReader(app, vera);
     expect((await get<{ items: Guild[] }>(vera, "/api/v1/guilds")).items).toEqual([]);
     expect((await get<{ items: FeatureTeam[] }>(vera, "/api/v1/feature-teams")).items).toEqual([]);
     const emails = (await get<{ items: Person[] }>(vera, "/api/v1/people")).items.map((person) => person.email);
@@ -246,4 +248,31 @@ describe("dimension builder (R-2.15)", () => {
       (await send(anna, "POST", "/api/v1/dimensions", { name: "Z", kind: "list", multiple: false })).body.code,
     ).toBe("forbidden");
   });
+});
+
+test("only the current team PM may edit name and roster, management is separate from membership", async () => {
+  const anna = (await signIn(app, { login: "anna" })).user;
+  const ben = (await signIn(app, { login: "ben" })).user;
+  const pmId = (await me(anna)).json().user.id;
+  const other = (await me(ben)).json().user.id;
+  const base = "/api/v1/feature-teams";
+  const team = (await send<FeatureTeam>(admin, "POST", base, { name: "Team A", pmId })).body;
+  const url = base + "/" + team.id;
+  const person = () => get<Person>(anna, "/api/v1/people/" + pmId);
+  expect((await person()).managedTeams).toContainEqual({ id: team.id, name: "Team A" });
+  expect((await person()).teams.some((t) => t.id === team.id)).toBe(false);
+  expect((await send(ben, "PATCH", url, { name: "Foreign" })).status).toBe(403);
+  for (const body of [{ pmId: other }, { pmId: null }, { key: "NewKey" }]) {
+    expect((await send(anna, "PATCH", url, { ...body, name: "Rejected" })).status).toBe(403);
+  }
+  expect((await get<FeatureTeam>(admin, url)).name).toBe("Team A");
+  const saved = await send<FeatureTeam>(anna, "PATCH", url, { name: "Team B", memberIds: [other] });
+  expect(saved.status).toBe(200);
+  expect(saved.body).toMatchObject({ name: "Team B", pm: { id: pmId }, members: [{ id: other }] });
+  expect((await send(anna, "DELETE", url)).status).toBe(403);
+  expect((await send(anna, "PATCH", url, { memberIds: [] })).status).toBe(200);
+  expect((await send(admin, "PATCH", url, { pmId: other })).status).toBe(200);
+  expect((await send(anna, "PATCH", url, { name: "Stale" })).status).toBe(403);
+  expect((await person()).managedTeams?.some((t) => t.id === team.id)).toBe(false);
+  expect((await send(ben, "PATCH", url, { name: "New PM" })).status).toBe(200);
 });

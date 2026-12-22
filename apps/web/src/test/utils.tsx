@@ -38,13 +38,13 @@ export const meFixture = (locale: Locale = "ru", role: "member" | "superadmin" =
   user: { id: "u1", email: "anna@yourspace.test", name: "Анна Тестова", role, locale },
   csrfToken: "csrf-1",
   session: { id: "s1", method: "password", mfa: role === "superadmin", expiresAt: "2030-01-01T00:00:00.000Z" },
-  lens: null,
-  showProfileId: null,
-  canViewAsPerson: role === "superadmin",
 });
 
 /** Права зрителя в тикете: по умолчанию — всё, как у команды тикета. */
 export const allPermissions = {
+  bulk: true,
+  attach: true,
+  archive: true,
   comment: true,
   edit: true,
   status: true,

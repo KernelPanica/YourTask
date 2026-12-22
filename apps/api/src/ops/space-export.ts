@@ -7,7 +7,7 @@ import { requireAuth } from "../auth/sessions.js";
 import { boardService } from "../boards/service.js";
 import type { Database } from "../db/index.js";
 import { idParams, visibleSql } from "../directory/common.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import { historyService } from "../tickets/history.js";
 import { ticketService, type TicketRow } from "../tickets/service.js";
 
@@ -40,23 +40,22 @@ export const spaceExportRoutes: FastifyPluginAsync<ExportOptions> = async (app, 
       const auth = requireAuth(request);
       const viewer = auth.user;
       const id = (request.params as { id: string }).id;
-      requireVisibleSpace(db, viewer, id);
-      const context = tickets.access.context(viewer);
-      if (auth.session.lensKind || !tickets.access.spaceRights(viewer, id, context).has("export"))
-        throw forbidden("export");
-      const space = db
+      await requireVisibleSpace(db, viewer, id);
+      const context = await tickets.access.context(viewer);
+      if (!(await tickets.access.spaceRights(viewer, id, context)).has("export")) throw forbidden("export");
+      const space = (await db
         .prepare(`SELECT id, slug, name, enforce_subordination AS "enforceSubordination" FROM spaces WHERE id = ?`)
-        .get(id) as { id: string; slug: string; name: string; enforceSubordination: number };
-      tickets.access.log(auth.realUser, "export.space", { spaceId: id, format: "ndjson" });
+        .get(id)) as { id: string; slug: string; name: string; enforceSubordination: number };
+      await tickets.access.log(auth.user, "export.space", { spaceId: id, format: "ndjson" });
 
       const rows = db.prepare(
         `SELECT * FROM tickets WHERE space_id = ? AND number > ? AND number <= ?
        AND deleted_at IS NULL AND purged_at IS NULL AND ${visibleSql(viewer)} ORDER BY number LIMIT 100`,
       );
-      const ceiling = db.prepare("SELECT coalesce(max(number),0) AS n FROM tickets").get() as { n: number };
-      const boardIds = db
+      const ceiling = (await db.prepare("SELECT coalesce(max(number),0) AS n FROM tickets").get()) as { n: number };
+      const boardIds = (await db
         .prepare(`SELECT id FROM boards WHERE space_id = ? AND ${visibleSql(viewer)} ORDER BY id`)
-        .all(id) as { id: string }[];
+        .all(id)) as { id: string }[];
       const commentRows = db.prepare(
         `SELECT id, author_id AS "authorId", author_name AS "authorName", body, created_at AS "createdAt", edited_at AS "editedAt"
        FROM ticket_comments WHERE ticket_id = ? AND deleted_at IS NULL AND ${visibleSql(viewer)} ORDER BY created_at, id`,
@@ -66,7 +65,7 @@ export const spaceExportRoutes: FastifyPluginAsync<ExportOptions> = async (app, 
       );
       const line = (value: unknown) => JSON.stringify(value) + "\n";
       const slug = space.slug.replace(/[^a-z0-9_-]/gi, "_");
-      const rights = tickets.access.spaceRights(viewer, id, context);
+      const rights = await tickets.access.spaceRights(viewer, id, context);
       async function* records() {
         yield line({
           record: "space",
@@ -77,15 +76,15 @@ export const spaceExportRoutes: FastifyPluginAsync<ExportOptions> = async (app, 
         });
         // Board definitions can contain administrator-authored filters. Export them only for space managers.
         if (rights.has("grant"))
-          for (const board of boardIds) yield line({ record: "board", board: boards.get(viewer, board.id) });
+          for (const board of boardIds) yield line({ record: "board", board: await boards.get(viewer, board.id) });
         let cursor = 0;
         let count = 0;
         let complete = true;
         for (;;) {
-          const page = rows.all(id, cursor, ceiling.n) as TicketRow[];
+          const page = (await rows.all(id, cursor, ceiling.n)) as TicketRow[];
           if (!page.length) break;
           cursor = page.at(-1)!.number;
-          const access = tickets.access.evaluateMany(
+          const access = await tickets.access.evaluateMany(
             viewer,
             page.map((row) => row.id),
             context,
@@ -93,19 +92,17 @@ export const spaceExportRoutes: FastifyPluginAsync<ExportOptions> = async (app, 
           for (const row of page) {
             const allowed = access.get(row.id);
             if (!allowed || allowed.level !== "full" || !allowed.rights.has("export")) continue;
-            const ticket = tickets.hydrate(viewer, row, allowed, context);
-            const log = history
-              .list(row.id)
-              .filter(
-                (entry) =>
-                  !/^(?:hierarchy|parents?|children|links?|mergedFrom|mergedInto)(?:\.|$)/.test(entry.field) &&
-                  !(entry.field.startsWith("values.") && ticket.masked.includes(entry.field.slice(7))),
-              );
+            const ticket = await tickets.hydrate(viewer, row, allowed, context);
+            const log = (await history.list(row.id)).filter(
+              (entry) =>
+                !/^(?:hierarchy|parents?|children|links?|mergedFrom|mergedInto)(?:\.|$)/.test(entry.field) &&
+                !(entry.field.startsWith("values.") && ticket.masked.includes(entry.field.slice(7))),
+            );
             yield line({ record: "ticket", ticket });
-            yield line({ record: "comments", ticketId: row.id, items: commentRows.all(row.id) });
+            yield line({ record: "comments", ticketId: row.id, items: await commentRows.all(row.id) });
             yield line({ record: "history", ticketId: row.id, items: log });
             count++;
-            for (const { storage_key, ...file } of files.all(row.id) as ExportFile[]) {
+            for (const { storage_key, ...file } of (await files.all(row.id)) as ExportFile[]) {
               yield line({ record: "attachment", ticketId: row.id, ...file });
               try {
                 if (!/^[a-f0-9-]{36}$/.test(storage_key)) throw new Error("Invalid storage key");

@@ -59,6 +59,20 @@ test("YT-24: a coordinator creates one Build for three team boards and progress 
     ),
   );
   const spaceId = "space-production";
+  // The current Member profile may create a card but cannot assign teams. Grant just that extra capability to the coordinator.
+  const coordinatorId = people.find((user) => user.catalog?.username === "anna")!.id;
+  const directory = await api<{ people: { id: string; roleIds: string[] }[] }>(
+    page,
+    "GET",
+    "/api/v1/access/roles?spaceId=" + spaceId,
+  );
+  const expected = directory.people.find((person) => person.id === coordinatorId)!.roleIds;
+  await api(page, "POST", "/api/v1/access/roles/profiles", {
+    spaceId,
+    name: "Координатор " + run,
+    rights: { view: ["all"], assign: ["all"] },
+    assignTo: { userId: coordinatorId, expected },
+  });
   const source = await api<{ id: string }>(page, "POST", "/api/v1/boards", {
     name: "Образец доски команды",
     query: `team = Frogs${run}`,

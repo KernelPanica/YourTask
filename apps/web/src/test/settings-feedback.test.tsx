@@ -177,7 +177,7 @@ describe("settings feedback and draft protection", () => {
     const { rerender } = harness("/board", <BoardSettings data={board} onClose={() => {}} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Зоны" }));
-    await user.click(screen.getByRole("button", { name: /Бэклог/ }));
+    await user.click(screen.getByRole("button", { name: /Бэклог/, expanded: false }));
     const zoneName = screen.getByRole("textbox", { name: "Зона" });
     await user.clear(zoneName);
     await user.type(zoneName, "Мой черновик");
@@ -216,7 +216,7 @@ describe("settings feedback and draft protection", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Зоны" }));
     await screen.findByText("Статусы без колонки");
-    await user.click(screen.getByRole("button", { name: /Бэклог/ }));
+    await user.click(screen.getByRole("button", { name: /Бэклог/, expanded: false }));
     expect(screen.getByRole("checkbox", { name: /Старый статус/ })).toBeChecked();
     await user.type(screen.getByRole("textbox", { name: "Поиск статуса" }), "Гото");
     expect(screen.queryByRole("checkbox", { name: /Старый статус/ })).not.toBeInTheDocument();
@@ -258,7 +258,7 @@ describe("settings feedback and draft protection", () => {
     const user = userEvent.setup();
     await user.type(screen.getByRole("textbox", { name: "Название доски" }), " черновик");
     await user.click(screen.getByRole("tab", { name: "Зоны" }));
-    await user.click(screen.getByRole("button", { name: /Бэклог/ }));
+    await user.click(screen.getByRole("button", { name: /Бэклог/, expanded: false }));
     await user.type(screen.getByRole("textbox", { name: "Зона" }), " новая");
     act(() => guard?.());
     await user.click(screen.getByRole("button", { name: "Вернуться к редактированию" }));

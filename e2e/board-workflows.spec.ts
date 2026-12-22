@@ -30,6 +30,7 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
   });
   expect(filter.ok(), await filter.text()).toBeTruthy();
   await page.goto("/boards/" + board.id);
+  await page.getByRole("button", { name: "Спринты и бэклог", exact: true }).click();
   const backlog = page.locator(".board-backlog");
   await backlog.getByRole("button", { name: /Бэклог/ }).click();
   await backlog.getByLabel("Сохранённый TQL бэклога").selectOption({ label: "Перед релизом" });

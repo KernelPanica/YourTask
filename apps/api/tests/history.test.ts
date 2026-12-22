@@ -144,16 +144,16 @@ describe("change log", () => {
       expect(response.status, method).toBe(404);
       expect((await send(admin, method, `/api/v1/tickets/${ticket.key}/history`, {})).status, method).toBe(404);
     }
-    const db = (
-      app as unknown as {
-        catalogSync: { options: { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } } };
-      }
-    ).catalogSync.options.db;
-    expect(() => db.prepare("UPDATE ticket_history SET to_value = 'x' WHERE id = ?").run(first?.id)).toThrow(
-      /append-only/,
-    );
-    expect(() => db.prepare("DELETE FROM ticket_history WHERE id = ?").run(first?.id)).toThrow(/append-only/);
-    expect(await history(ticket.key)).toEqual(await history(ticket.key));
+    const before = await history(ticket.key);
+    const appendOnly =
+      app.db.dialect === "postgres" ? { code: "P0001" } : { message: expect.stringMatching(/append-only/) };
+    for (const sql of [
+      "UPDATE ticket_history SET to_value = 'x' WHERE id = ?",
+      "DELETE FROM ticket_history WHERE id = ?",
+    ]) {
+      await expect(app.db.prepare(sql).run(first?.id)).rejects.toMatchObject(appendOnly);
+    }
+    expect(await history(ticket.key)).toEqual(before);
   });
 
   test("the status sequence with dates is exported as JSON and CSV", async () => {
@@ -168,7 +168,7 @@ describe("change log", () => {
       })
     ).body;
     const formulaName = '  =HYPERLINK("https://example.test","open")';
-    app.db.prepare("UPDATE users SET name = ? WHERE id = ?").run(formulaName, viewerId);
+    await app.db.prepare("UPDATE users SET name = ? WHERE id = ?").run(formulaName, viewerId);
     current = (
       await send<Ticket>(admin, "POST", `/api/v1/tickets/${ticket.key}/transition`, {
         version: current.version,

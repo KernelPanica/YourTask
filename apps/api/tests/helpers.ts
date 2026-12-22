@@ -5,7 +5,10 @@ import { TEST_PASSWORD } from "../src/testing/accounts.js";
 import { CatalogError, type Catalog, type CatalogEvent, type CatalogProfileData } from "../src/catalog/catalog.js";
 
 export async function createTestApp(config: Partial<AppConfig> = {}, options: Omit<CreateAppOptions, "config"> = {}) {
-  if (process.env.TEST_POSTGRES_SUITE_URL && !options.databaseProbe) {
+  // File-backed tests reopen a specific SQLite backup or session store. A
+  // fresh PostgreSQL fixture would silently discard the data under test.
+  const fileStore = config.databasePath !== undefined && config.databasePath !== ":memory:";
+  if (process.env.TEST_POSTGRES_SUITE_URL && !options.databaseProbe && !fileStore) {
     const { createPostgresTestApp } = await import("./postgres-fixture.js");
     return createPostgresTestApp(process.env.TEST_POSTGRES_SUITE_URL, {
       webRoot: "/nonexistent",
@@ -14,6 +17,16 @@ export async function createTestApp(config: Partial<AppConfig> = {}, options: Om
     });
   }
   return createApp({ webRoot: "/nonexistent", ...options, config: testConfig(config) });
+}
+
+/** Insert off-schema field values into the fixture with the same JSON on either engine. */
+export async function seedFieldValues(app: FastifyInstance, ticketId: string, values: Record<string, unknown>) {
+  const ticket = (await app.db.prepare("SELECT field_values FROM tickets WHERE id=?").get(ticketId)) as {
+    field_values: string;
+  };
+  await app.db
+    .prepare("UPDATE tickets SET field_values=? WHERE id=?")
+    .run(JSON.stringify({ ...JSON.parse(ticket.field_values), ...values }), ticketId);
 }
 
 /** Простая «банка» cookie для прохождения редиректов входа через inject. */

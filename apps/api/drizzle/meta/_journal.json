@@ -337,6 +337,48 @@
       "when": 1795390002000,
       "tag": "0048_automations",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797900000000,
+      "tag": "0049_role_directory",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797900001000,
+      "tag": "0050_personal_managers",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1797900002000,
+      "tag": "0051_activity_category",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1797900003000,
+      "tag": "0052_team_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797900004000,
+      "tag": "0053_key_scope_snapshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797900005000,
+      "tag": "0054_game_design_guild",
+      "breakpoints": true
     }
   ]
 }

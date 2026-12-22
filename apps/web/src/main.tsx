@@ -1,5 +1,4 @@
-import "./sdk/session-heartbeat.css";
-import "@fontsource-variable/ibm-plex-sans";
+import "@yourworkspace/client/session-heartbeat.css";
 import "@yourworkspace/tokens/styles.css";
 import "@yourworkspace/ui/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,6 +14,7 @@ import "./styles/global.css";
 import "./styles/motion.css";
 import "./styles/scrollbars.css";
 import "./styles/workspace-layout.css";
+import "./styles/studio.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element not found");

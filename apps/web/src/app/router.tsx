@@ -1,8 +1,9 @@
+import { ticketBackground, TicketDrawer } from "./TicketDrawer";
 import { useSessionHeartbeat } from "./useSessionHeartbeat";
-import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { isTaskLoginScreen } from "@yourtask/contracts";
-import { safeLoginReturn } from "../sdk/return-path";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { safeLoginReturn } from "@yourworkspace/client/return-path";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import { useMe } from "../api/hooks";
 import { useI18n } from "../i18n";
 import { ErrorState, Loading } from "./states";
@@ -28,6 +29,7 @@ const DimensionPage = lazy(() =>
 const TypesPage = lazy(() => import("../features/setup/TypePages").then((m) => ({ default: m.TypesPage })));
 const TypePage = lazy(() => import("../features/setup/TypePages").then((m) => ({ default: m.TypePage })));
 const SchemePage = lazy(() => import("../features/setup/SchemePage").then((m) => ({ default: m.SchemePage })));
+const LinkDocumentPage = lazy(() => import("../features/tickets/LinkDocumentPage"));
 const TicketPage = lazy(() => import("../features/tickets/TicketPage").then((m) => ({ default: m.TicketPage })));
 const TemplatePage = lazy(() => import("../features/setup/TemplatePage").then((m) => ({ default: m.TemplatePage })));
 const FieldsPage = lazy(() => import("../features/setup/FieldPages").then((m) => ({ default: m.FieldsPage })));
@@ -113,9 +115,23 @@ function Protected() {
 
 function ProductRoutes() {
   useProfileAppearance();
+  const location = useLocation();
+  const me = useMe();
+  const background =
+    me.data && me.data.hasWorkspaceAccess !== false && !me.isError ? ticketBackground(location) : undefined;
+  const path = background?.pathname ?? location.pathname;
+  const previous = useRef(path);
+  const navigation = useNavigationType();
+  // Only new full-page navigation starts at the top. Keep native Back, anchors and the board under a drawer.
+  useLayoutEffect(() => {
+    if (path !== previous.current && navigation !== "POP" && !location.hash) {
+      document.documentElement.scrollTop = 0;
+    }
+    previous.current = path;
+  }, [path, navigation, location.hash]);
   return (
     <Suspense fallback={<Loading />}>
-      <Routes>
+      <Routes location={background ?? location}>
         <Route element={<PublicOnly />} path="/login" />
         <Route element={<Protected />}>
           <Route element={<SpacesPage />} path="/" />
@@ -125,6 +141,7 @@ function ProductRoutes() {
           <Route element={<BoardPage />} path="/boards/:id" />
           <Route element={<TrashPage />} path="/trash" />
           <Route element={<SearchPage />} path="/search" />
+          <Route element={<LinkDocumentPage />} path="/link-document" />
           <Route element={<GuidePage />} path="/help" />
           <Route element={<ProcessHintsPage />} path="/process-hints" />
           <Route element={<AccessPage />} path="/access" />
@@ -157,6 +174,22 @@ function ProductRoutes() {
           <Route element={<Navigate replace to="/" />} path="*" />
         </Route>
       </Routes>
+      {background && (
+        <Routes>
+          <Route
+            path="/tickets/:key"
+            element={
+              <TicketDrawer>
+                {(props) => (
+                  <Suspense fallback={<Loading />}>
+                    <TicketPage {...props} />
+                  </Suspense>
+                )}
+              </TicketDrawer>
+            }
+          />
+        </Routes>
+      )}
     </Suspense>
   );
 }

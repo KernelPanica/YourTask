@@ -90,7 +90,7 @@ async function world() {
     ).body;
     const target = scheme.statuses.find((item) => item.name === name);
     expect(target, name).toBeTruthy();
-    app.db.prepare("UPDATE tickets SET status_id = ? WHERE key = ?").run(target?.id, ticket.key);
+    await app.db.prepare("UPDATE tickets SET status_id = ? WHERE key = ?").run(target?.id, ticket.key);
   };
   return { person, frogs, pigs, gd, production, create, patch, status, type };
 }
@@ -168,7 +168,7 @@ describe("TQL examples of R-5.3 return the expected tickets", () => {
 
     // Старый номер Taiga — только чтение, заполняет импорт (YT-29).
     const imported = await create("Из Тайги");
-    app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE key = ?").run("General #57", imported.key);
+    await app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE key = ?").run("General #57", imported.key);
     expect(keysOf(await search(admin, 'legacyNumber = "General #57"'))).toEqual(["Из Тайги"]);
     expect((await get<Ticket>(admin, `/api/v1/tickets/${imported.key}`)).body.legacyNumber).toBe("General #57");
   });
@@ -197,7 +197,7 @@ describe("full text (R-2.28)", () => {
     const commented = await create("Обсуждение");
     await send(admin, "POST", `/api/v1/tickets/${commented.key}/comments`, { body: "Похоже, камера виновата" });
     const imported = await create("Импорт");
-    app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE key = ?").run("General #57", imported.key);
+    await app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE key = ?").run("General #57", imported.key);
 
     expect(keysOf(await search(admin, "камер"))).toEqual(
       ["Без слова в названии", "Камера ДЁРГАЕТСЯ", "Обсуждение"].sort(),
@@ -231,7 +231,7 @@ describe("full text (R-2.28)", () => {
   });
 });
 
-describe("rights and the show mode (R-2.20)", () => {
+describe("search results respect account visibility", () => {
   test("hidden tickets are neither in the results nor in the count; «only title» is not searched by content", async () => {
     const { create, patch } = await world();
     const anna = (await signIn(app, { login: "anna" })).user;
@@ -276,7 +276,7 @@ describe("rights and the show mode (R-2.20)", () => {
     }
   });
 
-  test("in the show mode the search does not find tickets hidden from the chosen role", async () => {
+  test("a second signed-in user cannot find tickets hidden from their role", async () => {
     const { create } = await world();
     const hidden = await create("Секретный эпик", "epic");
     await create("Обычный эпик", "epic");
@@ -285,10 +285,8 @@ describe("rights and the show mode (R-2.20)", () => {
       visibility: "hidden",
     });
     expect((await search(admin, "type = Epic")).body.total).toBe(2);
-    expect(
-      (await send(admin, "PUT", "/api/v1/me/lens", { kind: "profile", id: "profile-member", show: true })).status,
-    ).toBe(204);
-    const shown = await search(admin, "type = Epic");
+    const member = (await signIn(app, { login: "anna" })).user;
+    const shown = await search(member, "type = Epic");
     expect(keysOf(shown)).toEqual(["Обычный эпик"]);
     expect(shown.body.total).toBe(1);
   });
@@ -349,25 +347,27 @@ test("import aliases resolve exactly across projects and incomplete history yiel
     [core, "Core", 57],
     [other, "General", 570],
   ] as const) {
-    app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE id = ?").run(`${project} #${ref}`, ticket.id);
+    await app.db.prepare("UPDATE tickets SET legacy_number = ? WHERE id = ?").run(`${project} #${ref}`, ticket.id);
     for (const alias of [`${project.toLowerCase()}-fk #${ref}`, `T-${ref}`])
-      app.db.prepare("INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)").run(ticket.id, alias);
+      await app.db.prepare("INSERT INTO import_ticket_aliases (ticket_id, alias) VALUES (?, ?)").run(ticket.id, alias);
   }
   expect(keysOf(await search(admin, 'key = "T-57"'))).toEqual(["Imported core", "Imported general"]);
   expect(keysOf(await search(admin, 'legacyNumber = "general-fk #57"'))).toEqual(["Imported general"]);
   expect(keysOf(await search(admin, 'text ~ "general-fk #57"'))).toEqual(["Imported 570", "Imported general"]);
   expect(keysOf(await search(admin, 'legacyNumber in ("T-57")'))).toEqual(["Imported core", "Imported general"]);
 
-  const active = app.db.prepare("SELECT id FROM scheme_statuses WHERE category = 'in_progress' LIMIT 1").get() as {
+  const active = (await app.db
+    .prepare("SELECT id FROM scheme_statuses WHERE category = 'in_progress' LIMIT 1")
+    .get()) as {
     id: string;
   };
-  app.db
+  await app.db
     .prepare("INSERT INTO ticket_history (ticket_id, at, source, field, to_value) VALUES (?, ?, 'system', 'status', ?)")
     .run(general.id, Date.parse("2024-01-01T00:00:00Z"), JSON.stringify({ raw: active.id, text: "Active" }));
   expect(keysOf(await search(admin, `key = ${general.key} and actualStart is not empty`))).toEqual([
     "Imported general",
   ]);
-  app.db.prepare("UPDATE tickets SET history_incomplete = 1 WHERE id = ?").run(general.id);
+  await app.db.prepare("UPDATE tickets SET history_incomplete = 1 WHERE id = ?").run(general.id);
   expect(keysOf(await search(admin, `key = ${general.key} and actualStart is not empty`))).toEqual([]);
   expect(keysOf(await search(admin, `key = ${general.key} and actualStart is empty`))).toEqual(["Imported general"]);
   expect(keysOf(await search(admin, `key = ${general.key} and dueShifts = 0`))).toEqual([]);

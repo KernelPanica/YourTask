@@ -10,6 +10,8 @@ import type { Locale, LoginMethod } from "@yourtask/contracts";
 export interface Identity {
   /** Неизменяемый идентификатор аккаунта YourSpace. */
   subject: string;
+  /** Время полноценного входа у провайдера в миллисекундах, если оно подтверждено. */
+  authenticatedAt?: number | undefined;
   email: string;
   name: string;
   locale?: Locale | undefined;
@@ -22,6 +24,8 @@ export interface Identity {
   /** Токен доступа YourSpace: им YourTask обращается к YourWiki от имени человека (WK-02). */
   accessToken?: string | undefined;
   accessTokenExpiresAt?: number | undefined;
+  refreshToken?: string | undefined;
+  tokenNonce?: string | undefined;
 }
 
 export interface AuthorizationRequest {

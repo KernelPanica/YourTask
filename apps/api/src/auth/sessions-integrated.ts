@@ -4,39 +4,42 @@ import { sessions } from "../db/schema.js";
 import type { SessionRepository, SessionRow } from "./sessions.js";
 export class IntegratedSessionRepository implements SessionRepository {
   constructor(private readonly orm: Orm) {}
-  insert(session: SessionRow): void {
-    this.orm
+  async insert(session: SessionRow): Promise<void> {
+    await this.orm
       .delete(sessions)
       .where(or(lt(sessions.expiresAt, Date.now()), isNotNull(sessions.revokedAt)))
       .run();
-    this.orm.insert(sessions).values(session).run();
+    await this.orm.insert(sessions).values(session).run();
   }
-  find(tokenHash: string): SessionRow | undefined {
-    return this.orm.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)).get();
+  async find(tokenHash: string): Promise<SessionRow | undefined> {
+    return await this.orm.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)).get();
   }
-  list(userId: string): SessionRow[] {
-    return this.orm
+  async list(userId: string): Promise<SessionRow[]> {
+    return await this.orm
       .select()
       .from(sessions)
       .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)))
       .all();
   }
-  patch(id: string, values: Partial<SessionRow>): void {
-    this.orm
+  async patch(id: string, values: Partial<SessionRow>): Promise<void> {
+    await this.orm
       .update(sessions)
       .set(values)
       .where(and(eq(sessions.id, id), isNull(sessions.revokedAt)))
       .run();
   }
-  revoke(userId: string, sessionId?: string, exceptSessionId?: string): number {
+  async revoke(userId: string, sessionId?: string, exceptSessionId?: string): Promise<number> {
     const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
     if (sessionId) conditions.push(eq(sessions.id, sessionId));
     if (exceptSessionId) conditions.push(ne(sessions.id, exceptSessionId));
-    return this.orm
+    const affected = await this.orm
       .update(sessions)
       .set({ revokedAt: Date.now() })
       .where(and(...conditions))
-      .run().changes;
+      .returning({ id: sessions.id })
+      .all();
+    return affected.length;
   }
+  async ready() {}
   async close() {}
 }

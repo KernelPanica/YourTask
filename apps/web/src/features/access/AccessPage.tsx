@@ -1,13 +1,13 @@
-import { useMutation } from "@tanstack/react-query";
-import { api } from "../../api/client";
+import { ExplainPermission } from "./PermissionCheck";
 import { Drawer } from "@yourworkspace/ui";
-import { Copy, Eye, Trash } from "@phosphor-icons/react";
-import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Copy, Trash } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import {
+  hasManagementAuthority,
+  requiresWholeSpace,
   RIGHT_SCOPES,
   RIGHTS,
-  type AccessGrant,
   type AccessProfile,
   type ProfileRights,
   type RightScope,
@@ -19,9 +19,8 @@ import {
   useDeleteGrant,
   useDeleteProfile,
   useDimensions,
-  useGrants,
   useGroups,
-  useLens,
+  useGrants,
   useMe,
   usePeople,
   useProfiles,
@@ -29,85 +28,44 @@ import {
   useSpaces,
   useUpdateProfile,
 } from "../../api/hooks";
-import { Badge, Button, Input, Select, Tabs } from "../../components/ui";
+import { Button, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, PageHeader, useErrorText, useIsSuperadmin } from "../directory/shared";
 import "./access.css";
+import { rightLabel, useGrantText } from "./labels";
+import { RolesWorkspace } from "./RolesWorkspace";
 
 /** Права (R-2.20, R-5.2; YT-08): профили, выдачи «кто × где × профиль», журнал безопасности. */
 export function AccessPage() {
   const { t, locale } = useI18n();
-  if (!useIsSuperadmin()) {
-    return (
-      <section className="page">
-        <PageHeader title={t("access.title")} />
-        <p className="ui-field__hint">{t("access.superadminOnly")}</p>
-      </section>
-    );
-  }
+  const admin = useIsSuperadmin();
   return (
     <section className="page access-page">
-      <PageHeader description={t("access.lead")} title={t("access.title")} />
-      <Tabs
-        defaultValue="grants"
-        aria-label={t("access.title")}
-        tabs={[
-          { id: "profiles", label: t("access.profiles"), content: <Profiles /> },
-          { id: "grants", label: t("access.grants"), content: <Grants /> },
-          { id: "explain", label: locale === "ru" ? "Проверка прав" : "Check access", content: <ExplainPermission /> },
-          { id: "log", label: t("access.log"), content: <SecurityLog /> },
-        ]}
+      <RolesWorkspace
+        tools={
+          admin
+            ? [
+                {
+                  id: "explain",
+                  label: locale === "ru" ? "Проверка прав" : "Check access",
+                  content: <ExplainPermission />,
+                },
+                {
+                  id: "grants",
+                  label: locale === "ru" ? "Дополнительные назначения" : "Advanced assignments",
+                  content: <Grants />,
+                },
+                { id: "log", label: t("access.log"), content: <SecurityLog /> },
+              ]
+            : []
+        }
       />
     </section>
   );
 }
 
-function Profiles() {
-  const { t } = useI18n();
-  const profiles = useProfiles();
-  const create = useCreateProfile();
-  const errorText = useErrorText();
-  const navigate = useNavigate();
-  const [name, setName] = useState("");
-  if (profiles.isPending) return <Loading />;
-  if (profiles.isError) return <ErrorState error={profiles.error} />;
-  return (
-    <div className="form-stack">
-      <form
-        className="inline-form"
-        onSubmit={(event: FormEvent) => {
-          event.preventDefault();
-          if (!name.trim()) return;
-          create.mutate(
-            { name: name.trim(), rights: { view: ["all"], comment: ["all"] } },
-            { onSuccess: (profile) => navigate(`/access/profiles/${profile.id}`) },
-          );
-        }}
-      >
-        <Input label={t("access.newProfile")} maxLength={120} onChange={(e) => setName(e.target.value)} value={name} />
-        <Button loading={create.isPending} type="submit">
-          {t("access.build")}
-        </Button>
-      </form>
-      <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
-      <ul className="access-profiles">
-        {profiles.data.items.map((profile) => (
-          <li key={profile.id}>
-            <Link to={`/access/profiles/${profile.id}`}>{profile.name}</Link>
-            {profile.system ? <Badge>{t("access.system")}</Badge> : <Badge variant="info">{t("access.custom")}</Badge>}
-            <span className="ui-field__hint">
-              {t("access.rightsCount", { count: Object.keys(profile.rights).length, total: RIGHTS.length })} ·{" "}
-              {t("access.grantsCount", { count: profile.grants })}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** Конструктор профиля: для каждого права — где оно действует. Готовые профили правятся и копируются. */
+/** Legacy direct links for system administrators maintaining scoped grants. */
 export function ProfilePage() {
   const { id = "" } = useParams();
   const { t } = useI18n();
@@ -125,24 +83,16 @@ export function ProfilePage() {
 
 function ProfileEditor({ profile }: { profile: AccessProfile }) {
   const { t, locale } = useI18n();
-  const readOnly = !useIsSuperadmin();
+  const readOnly = !useIsSuperadmin() || profile.system;
   const navigate = useNavigate();
   const update = useUpdateProfile(profile.id);
   const copy = useCreateProfile();
   const remove = useDeleteProfile();
-  const { on } = useLens();
   const errorText = useErrorText();
   const [name, setName] = useState(profile.name);
   const [rights, setRights] = useState<ProfileRights>(profile.rights);
   const [saved, setSaved] = useState(false);
   useEffect(() => setRights(profile.rights), [profile.rights]);
-  const toggle = (right: (typeof RIGHTS)[number], scope: RightScope, checked: boolean) => {
-    setSaved(false);
-    const current = new Set(rights[right] ?? []);
-    if (checked) current.add(scope);
-    else current.delete(scope);
-    setRights({ ...rights, [right]: RIGHT_SCOPES.filter((item) => current.has(item)) });
-  };
   const error = update.error ?? copy.error ?? remove.error;
   return (
     <form
@@ -163,9 +113,7 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
       />
       {readOnly ? (
         <p className="ui-field__hint">
-          {locale === "ru"
-            ? "Режим просмотра: выйдите из «Смотреть как», чтобы изменять профили."
-            : "Read only: leave View as to change profiles."}
+          {locale === "ru" ? "Изменение этой роли недоступно." : "Editing this role is unavailable."}
         </p>
       ) : null}
       <Input
@@ -175,45 +123,31 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
         onChange={(e) => setName(e.target.value)}
         value={name}
       />
-      <div
-        aria-label={t("access.matrixCaption")}
-        className="table-scroll access-matrix-scroll"
-        role="region"
-        tabIndex={0}
-      >
-        <table className="data-table access-matrix">
-          <caption className="visually-hidden">{t("access.matrixCaption")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("access.right")}</th>
-              {RIGHT_SCOPES.map((scope) => (
-                <th key={scope} scope="col" title={t(`access.scopeHint.${scope}` as MessageKey)}>
-                  {t(`access.scope.${scope}` as MessageKey)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {RIGHTS.map((right) => (
-              <tr key={right}>
-                <th scope="row">{t(`access.right.${right}` as MessageKey)}</th>
-                {RIGHT_SCOPES.map((scope) => (
-                  <td key={scope}>
-                    <label className="access-matrix__toggle" data-scope={t(`access.scope.${scope}` as MessageKey)}>
-                      <input
-                        aria-label={`${t(`access.right.${right}` as MessageKey)}: ${t(`access.scope.${scope}` as MessageKey)}`}
-                        disabled={readOnly}
-                        checked={(rights[right] ?? []).includes(scope)}
-                        onChange={(e) => toggle(right, scope, e.target.checked)}
-                        type="checkbox"
-                      />
-                    </label>
-                  </td>
-                ))}
-              </tr>
+      <div className="role-permission-choices">
+        {RIGHTS.map((right) => (
+          <Select
+            key={right}
+            label={rightLabel(right, locale === "ru", t)}
+            disabled={readOnly}
+            value={(rights[right] ?? []).join(",")}
+            onChange={(e) => {
+              setSaved(false);
+              setRights({ ...rights, [right]: e.target.value ? (e.target.value.split(",") as RightScope[]) : [] });
+            }}
+          >
+            <option value="">{locale === "ru" ? "Недоступно" : "Unavailable"}</option>
+            {RIGHT_SCOPES.map((scope) => (
+              <option key={scope} value={scope}>
+                {t(`access.scope.${scope}` as MessageKey)}
+              </option>
             ))}
-          </tbody>
-        </table>
+            {(rights[right]?.length ?? 0) > 1 && (
+              <option value={rights[right]!.join(",")}>
+                {rights[right]!.map((scope) => t(`access.scope.${scope}` as MessageKey)).join(" + ")}
+              </option>
+            )}
+          </Select>
+        ))}
       </div>
       <div className="page-actions">
         <Button disabled={readOnly} loading={update.isPending} type="submit">
@@ -233,9 +167,6 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
         >
           <Copy aria-hidden="true" size={16} /> {t("access.copy")}
         </Button>
-        <Button onClick={() => on.mutate({ kind: "profile", id: profile.id })} variant="secondary">
-          <Eye aria-hidden="true" size={16} /> {t("lens.viewAsRole")}
-        </Button>
         {!profile.system ? (
           <Button
             disabled={readOnly || profile.grants > 0}
@@ -254,35 +185,10 @@ function ProfileEditor({ profile }: { profile: AccessProfile }) {
 
 const SUBJECTS: SubjectKind[] = ["everyone", "person", "team", "guild", "team_pm", "guild_lead"];
 
-/** Текст выдачи: «ПМ команды Жабы × Производство × ПМ команды». */
-export function useGrantText() {
-  const { t } = useI18n();
-  return {
-    subject: (grant: AccessGrant) => {
-      const kind = t(`access.subject.${grant.subject.kind}` as MessageKey);
-      if (grant.subject.kind === "everyone") return kind;
-      if (!grant.subject.id) return t(`access.subject.any.${grant.subject.kind}` as MessageKey);
-      return `${kind}: ${grant.subject.name ?? "?"}`;
-    },
-    place: (grant: AccessGrant) =>
-      [
-        grant.place.spaceName ?? (grant.place.branchKey ? null : t("access.place.anySpace")),
-        grant.place.branchKey
-          ? t("access.place.branchOf", { key: grant.place.branchKey, title: grant.place.branchTitle ?? "" })
-          : null,
-        grant.place.fieldKey
-          ? `${grant.place.fieldKey} = ${grant.place.fieldValueName ?? grant.place.fieldValue}`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-  };
-}
-
 export function Grants({ spaceId }: { spaceId?: string }) {
   const { t, locale } = useI18n();
   const me = useMe();
-  const readOnly = !!me.data?.lens;
+  const readOnly = false;
   const grants = useGrants(spaceId, me.isSuccess && !readOnly);
   const remove = useDeleteGrant();
   const text = useGrantText();
@@ -292,7 +198,9 @@ export function Grants({ spaceId }: { spaceId?: string }) {
   if (readOnly)
     return (
       <p className="ui-field__hint">
-        {locale === "ru" ? "Выйдите из «Смотреть как», чтобы управлять выдачами." : "Leave View as to manage grants."}
+        {locale === "ru"
+          ? "Изменение назначений недоступно в текущем сеансе."
+          : "Assignments cannot be edited in this session."}
       </p>
     );
   if (grants.isPending) return <Loading />;
@@ -325,6 +233,7 @@ export function Grants({ spaceId }: { spaceId?: string }) {
           <GrantForm
             spaceId={spaceId}
             allowedIds={grants.data.assignableProfileIds}
+            pmLimited={grants.data.pmLimited === true}
             readOnly={readOnly}
             onSaved={() => setAdding(false)}
           />
@@ -376,12 +285,14 @@ export function Grants({ spaceId }: { spaceId?: string }) {
 function GrantForm({
   spaceId: fixedSpaceId,
   allowedIds,
+  pmLimited,
   readOnly,
   onSaved,
 }: {
   onSaved: () => void;
   spaceId?: string | undefined;
   allowedIds?: string[] | undefined;
+  pmLimited: boolean;
   readOnly: boolean;
 }) {
   const { t, locale } = useI18n();
@@ -399,19 +310,32 @@ function GrantForm({
   const [branchKey, setBranchKey] = useState("");
   const [fieldKey, setFieldKey] = useState("");
   const [fieldValue, setFieldValue] = useState("");
-  const [profileId, setProfileId] = useState("profile-member");
+  const [profileId, setProfileId] = useState("");
   const [everyoneConfirmed, setEveryoneConfirmed] = useState(false);
 
   const availableProfiles = (profiles.data?.items ?? []).filter(
-    (profile) => profile.id !== "profile-superadmin" && (!allowedIds || allowedIds.includes(profile.id)),
+    (profile) =>
+      profile.baseRank !== 90 &&
+      (pmLimited ? !!allowedIds?.includes(profile.id) : !allowedIds || allowedIds.includes(profile.id)),
   );
   const selectedProfileId = availableProfiles.some((profile) => profile.id === profileId)
     ? profileId
-    : (availableProfiles[0]?.id ?? "");
+    : (availableProfiles.find((profile) => profile.key === "member")?.id ?? availableProfiles[0]?.id ?? "");
 
+  const selectedProfile = availableProfiles.find((profile) => profile.id === selectedProfileId);
+  const spaceAdmin = !!selectedProfile && requiresWholeSpace(selectedProfile.rights);
+  const applicationAdmin = Boolean(selectedProfile?.rights.administer?.length);
+  const management = !!selectedProfile && hasManagementAuthority(selectedProfile.rights, selectedProfile.baseRank);
+  const invalidSubject =
+    (management && (kind === "team_pm" || kind === "guild_lead")) ||
+    (applicationAdmin && (kind !== "person" || !subjectId));
+  const invalidApplicationScope = applicationAdmin && (spaceId !== "all" || Boolean(branchKey.trim() || fieldKey));
+  const invalidAdminScope = spaceAdmin && (!spaceId || spaceId === "all" || Boolean(branchKey.trim() || fieldKey));
   const subjects =
     kind === "person"
-      ? (people.data?.items ?? []).map((item) => ({ id: item.id, name: item.name }))
+      ? (people.data?.items ?? [])
+          .filter((item) => !pmLimited || !item.deactivated)
+          .map((item) => ({ id: item.id, name: item.name }))
       : kind === "team" || kind === "team_pm"
         ? (teams.data?.items ?? []).map((item) => ({ id: item.id, name: item.name }))
         : kind === "guild" || kind === "guild_lead"
@@ -429,11 +353,13 @@ function GrantForm({
 
   return (
     <div className="form-stack">
-      <p className="ui-field__hint">
-        {locale === "ru"
-          ? "Профили задают права в выбранном пространстве. Глобальная роль «Суперадмин» назначается через YourSpace SSO с MFA. Выдача профиля её не меняет."
-          : "Profiles grant permissions in the selected space. The global superadmin role is managed through YourSpace SSO with MFA. Profile grants do not change it."}
-      </p>
+      {!pmLimited && (
+        <p className="ui-field__hint">
+          {locale === "ru"
+            ? "Профили задают права в выбранном пространстве. Глобальная роль «Суперадмин» назначается через YourSpace SSO с MFA. Выдача профиля её не меняет."
+            : "Profiles grant permissions in the selected space. The global superadmin role is managed through YourSpace SSO with MFA. Profile grants do not change it."}
+        </p>
+      )}
       <Notice error={create.isError ? errorText(create.error) : null} onDismiss={() => create.reset()} />
       <form
         className="form-stack"
@@ -441,7 +367,11 @@ function GrantForm({
           event.preventDefault();
           if (
             readOnly ||
+            (pmLimited && (!fixedSpaceId || kind !== "person" || !subjects.some((item) => item.id === subjectId))) ||
             !selectedProfileId ||
+            invalidAdminScope ||
+            invalidSubject ||
+            invalidApplicationScope ||
             (!fixedSpaceId && !spaceId) ||
             (["person", "team", "guild"].includes(kind) && !subjectId) ||
             (fieldKey && !fieldValue) ||
@@ -450,12 +380,12 @@ function GrantForm({
             return;
           create.mutate(
             {
-              subject: { kind, id: kind === "everyone" ? null : subjectId || null },
+              subject: { kind: pmLimited ? "person" : kind, id: kind === "everyone" ? null : subjectId || null },
               place: {
                 spaceId: fixedSpaceId ?? (spaceId === "all" ? null : spaceId),
-                branchKey: branchKey.trim() || null,
-                fieldKey: fieldKey || null,
-                fieldValue: fieldKey ? fieldValue || null : null,
+                branchKey: pmLimited ? null : branchKey.trim() || null,
+                fieldKey: pmLimited ? null : fieldKey || null,
+                fieldValue: pmLimited ? null : fieldKey ? fieldValue || null : null,
               },
               profileId: selectedProfileId,
             },
@@ -473,8 +403,15 @@ function GrantForm({
             }}
             value={kind}
           >
-            {SUBJECTS.map((item) => (
-              <option key={item} value={item}>
+            {(pmLimited ? ["person" as const] : SUBJECTS).map((item) => (
+              <option
+                key={item}
+                value={item}
+                disabled={
+                  (management && (item === "team_pm" || item === "guild_lead")) ||
+                  (applicationAdmin && item !== "person")
+                }
+              >
                 {t(`access.subject.${item}` as MessageKey)}
               </option>
             ))}
@@ -502,10 +439,28 @@ function GrantForm({
         <Select label={t("access.profile")} onChange={(e) => setProfileId(e.target.value)} value={selectedProfileId}>
           {availableProfiles.map((profile) => (
             <option key={profile.id} value={profile.id}>
-              {profile.name}
+              {requiresWholeSpace(profile.rights)
+                ? locale === "ru"
+                  ? "Администратор пространства"
+                  : "Space administrator"
+                : profile.name}
             </option>
           ))}
         </Select>
+        {invalidSubject || invalidApplicationScope ? (
+          <p className="ui-field__hint" role="status">
+            {locale === "ru"
+              ? "Управленческие роли не следуют за руководителем группы. Администратор приложения назначается человеку во всех пространствах без ограничений."
+              : "Management roles cannot follow a group head. Application administrators require a personal grant across all spaces without restrictions."}
+          </p>
+        ) : null}
+        {spaceAdmin ? (
+          <p className="ui-field__hint" role="status">
+            {locale === "ru"
+              ? "Полное управление одним пространством. Выберите пространство без ограничений по ветке и полям."
+              : "Full control of one space. Select a space without branch or field restrictions."}
+          </p>
+        ) : null}
         {fixedSpaceId ? (
           <p className="access-grant__scope">
             <strong>{t("access.place.space")}:</strong>{" "}
@@ -519,7 +474,9 @@ function GrantForm({
             value={spaceId}
           >
             <option value="">{t("access.choose")}</option>
-            <option value="all">{t("access.place.anySpace")}</option>
+            <option disabled={spaceAdmin} value="all">
+              {t("access.place.anySpace")}
+            </option>
             {(spaces.data?.items ?? []).map((space) => (
               <option key={space.id} value={space.id}>
                 {space.name}
@@ -527,56 +484,59 @@ function GrantForm({
             ))}
           </Select>
         )}
-        <details className="access-grant__restrictions">
-          <summary>{locale === "ru" ? "Ограничения по ветке и полям" : "Branch and field restrictions"}</summary>
-          <div className="form-stack">
-            <Input
-              hint={t("access.place.branchHint")}
-              label={t("access.place.branch")}
-              maxLength={40}
-              onChange={(e) => setBranchKey(e.target.value)}
-              value={branchKey}
-            />
-            <div className="form-row">
-              <Select
-                label={t("access.place.field")}
-                onChange={(e) => {
-                  setFieldKey(e.target.value);
-                  setFieldValue("");
-                }}
-                value={fieldKey}
-              >
-                <option value="">{t("access.place.anyValue")}</option>
-                {(dimensions.data?.items ?? []).map((item) => (
-                  <option key={item.id} value={item.key}>
-                    {item.name}
-                  </option>
-                ))}
-              </Select>
-              {fieldKey ? (
+        {!pmLimited && (
+          <details className="access-grant__restrictions">
+            <summary>{locale === "ru" ? "Ограничения по ветке и полям" : "Branch and field restrictions"}</summary>
+            <div className="form-stack">
+              <Input
+                hint={t("access.place.branchHint")}
+                label={t("access.place.branch")}
+                maxLength={40}
+                onChange={(e) => setBranchKey(e.target.value)}
+                value={branchKey}
+              />
+              <div className="form-row">
                 <Select
-                  label={t("access.place.value")}
-                  onChange={(e) => setFieldValue(e.target.value)}
-                  required
-                  value={fieldValue}
+                  label={t("access.place.field")}
+                  onChange={(e) => {
+                    setFieldKey(e.target.value);
+                    setFieldValue("");
+                  }}
+                  value={fieldKey}
                 >
-                  <option value="">{t("access.choose")}</option>
-                  {values.map((item) => (
-                    <option key={item.id} value={item.id}>
+                  <option value="">{t("access.place.anyValue")}</option>
+                  {(dimensions.data?.items ?? []).map((item) => (
+                    <option key={item.id} value={item.key}>
                       {item.name}
                     </option>
                   ))}
                 </Select>
-              ) : null}
+                {fieldKey ? (
+                  <Select
+                    label={t("access.place.value")}
+                    onChange={(e) => setFieldValue(e.target.value)}
+                    required
+                    value={fieldValue}
+                  >
+                    <option value="">{t("access.choose")}</option>
+                    {values.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </Select>
+                ) : null}
+              </div>
             </div>
-          </div>
-        </details>
+          </details>
+        )}
+        {selectedProfile && <GrantPreview rights={selectedProfile.rights} />}
         <p className="access-grant__summary" aria-live="polite">
           <strong>{locale === "ru" ? "Итог" : "Grant summary"}: </strong>
           {t(`access.subject.${kind}` as MessageKey)}
           {subjectId ? `: ${subjects.find((subject) => subject.id === subjectId)?.name ?? subjectId}` : ""}
           {" · "}
-          {availableProfiles.find((profile) => profile.id === selectedProfileId)?.name}
+          {selectedProfile?.name}
           {" · "}
           {fixedSpaceId || spaceId !== "all"
             ? (spaces.data?.items.find((space) => space.id === (fixedSpaceId ?? spaceId))?.name ?? t("access.choose"))
@@ -599,7 +559,11 @@ function GrantForm({
           <Button
             disabled={
               readOnly ||
+              (pmLimited && (!fixedSpaceId || !subjects.some((item) => item.id === subjectId))) ||
               !selectedProfileId ||
+              invalidAdminScope ||
+              invalidSubject ||
+              invalidApplicationScope ||
               (!fixedSpaceId && !spaceId) ||
               (kind === "everyone" && !everyoneConfirmed)
             }
@@ -611,6 +575,51 @@ function GrantForm({
         </div>
       </form>
     </div>
+  );
+}
+
+function GrantPreview({ rights }: { rights: ProfileRights }) {
+  const { t, locale } = useI18n();
+  const ru = locale === "ru";
+  const groups = RIGHT_SCOPES.map((scope) => ({
+    scope,
+    actions: RIGHTS.filter((right) => {
+      const scopes = rights[right];
+      return scopes?.includes(scope) && (scope === "all" || !scopes.includes("all"));
+    }),
+  })).filter((group) => group.actions.length);
+  return (
+    <section className="grant-preview" aria-label={ru ? "Права профиля" : "Profile permissions"} aria-live="polite">
+      <strong>{ru ? "Что даёт этот профиль" : "What this profile grants"}</strong>
+      {groups.length ? (
+        <dl>
+          {groups.map(({ scope, actions }) => (
+            <div key={scope}>
+              <dt>
+                {scope === "all"
+                  ? ru
+                    ? "Во всей выбранной области"
+                    : "Throughout the selected scope"
+                  : t(`access.scopeHint.${scope}` as MessageKey)}
+              </dt>
+              <dd>
+                {actions
+                  .map((right) =>
+                    right === "grant"
+                      ? ru
+                        ? "Выдавать права"
+                        : "Grant access"
+                      : rightLabel(right, locale === "ru", t),
+                  )
+                  .join(" · ")}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p>{ru ? "В профиле нет прав" : "This profile grants no permissions"}</p>
+      )}
+    </section>
   );
 }
 
@@ -635,111 +644,5 @@ function SecurityLog() {
         </li>
       ))}
     </ol>
-  );
-}
-
-function ExplainPermission() {
-  const { t, locale } = useI18n();
-  const ru = locale === "ru";
-  const people = usePeople();
-  const text = useGrantText();
-  const [userId, user] = useState("");
-  const [key, ticket] = useState("");
-  const [right, select] = useState("edit");
-  const errorText = useErrorText();
-  const reasons: Record<string, string> = ru
-    ? {
-        superadmin: "Глобальная роль суперадминистратора",
-        coordinator: "Координатор карточки или её родителя",
-        visibility: "Видимость ограничена на карточке или у родителя",
-        noView: "Нет права просмотра карточки",
-        absence: "Действуют особые права управления отсутствиями",
-        noGrant: "Нет подходящего назначения для этого действия",
-      }
-    : {
-        superadmin: "Global superadmin role",
-        coordinator: "Coordinator of this issue or its parent",
-        visibility: "Visibility restricted here or on an ancestor",
-        noView: "No view permission",
-        absence: "Absence management rules apply",
-        noGrant: "No matching grant for this action",
-      };
-  const query = new URLSearchParams({ userId, key: key.trim().toUpperCase(), right }).toString();
-  const check = useMutation({
-    mutationFn: (params: string) =>
-      api<{ allowed: boolean; level: string; grants: AccessGrant[]; reasons: string[] }>(
-        "/api/v1/access/explain?" + params,
-      ),
-  });
-  const result = check.variables === query ? check.data : undefined;
-  return (
-    <form
-      className="form-stack"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (userId && key.trim()) check.mutate(query);
-      }}
-    >
-      <Select required label={ru ? "Сотрудник" : "Person"} value={userId} onChange={(e) => user(e.target.value)}>
-        <option value="">—</option>
-        {people.data?.items.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-          </option>
-        ))}
-      </Select>
-      <Input
-        required
-        label={ru ? "Номер карточки" : "Issue key"}
-        placeholder="AOS-17"
-        maxLength={40}
-        value={key}
-        onChange={(e) => ticket(e.target.value)}
-      />
-      <Select label={ru ? "Действие" : "Action"} value={right} onChange={(e) => select(e.target.value)}>
-        {RIGHTS.map((r) => (
-          <option key={r} value={r}>
-            {t(`access.right.${r}` as MessageKey)}
-          </option>
-        ))}
-      </Select>
-      <div>
-        <Button type="submit" disabled={!userId || !key.trim()} loading={check.isPending}>
-          {ru ? "Проверить право" : "Check permission"}
-        </Button>
-      </div>
-      <Notice
-        error={
-          people.error
-            ? errorText(people.error)
-            : check.error && check.variables === query
-              ? errorText(check.error)
-              : null
-        }
-        onDismiss={() => check.reset()}
-      />
-      {result && (
-        <div role="status">
-          <strong>{result.allowed ? (ru ? "Разрешено" : "Allowed") : ru ? "Запрещено" : "Denied"}</strong>
-          {result.level === "title" && <p>{ru ? "Видно только название" : "Title only"}</p>}
-          {result.reasons.map((reason) => (
-            <p key={reason}>{reasons[reason]}</p>
-          ))}
-          {result.grants.length > 0 && (
-            <>
-              <p>{ru ? "Подходящие назначения" : "Matching grants"}</p>
-              <ul>
-                {result.grants.map((g) => (
-                  <li key={g.id}>
-                    {text.subject(g)} → <Link to={"/access/profiles/" + g.profileId}>{g.profileName}</Link> ·{" "}
-                    {text.place(g)}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
-    </form>
   );
 }

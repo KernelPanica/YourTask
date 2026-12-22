@@ -1,3 +1,4 @@
+import { grantScenarioRights, makeReader } from "./scenario-rights.js";
 import { afterEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { AppNotification, Me, SearchResult, Ticket, TicketSummary } from "@yourtask/contracts";
@@ -30,9 +31,11 @@ test("tracks absences, protects reasons and notifies the subject's managers", as
   const { user: outsider } = await signIn(app, { login: "vera" });
   const [adminId, annaId, pmId, outsiderId] = await Promise.all([admin, subject, pm, outsider].map(personId));
   // Real accounts cannot see test tickets. Vera acts as an ordinary test participant here.
-  app.db.prepare("UPDATE users SET is_test = 1 WHERE id = ?").run(outsiderId);
+  await app.db.prepare("UPDATE users SET is_test = 1 WHERE id = ?").run(outsiderId);
+  await makeReader(app, outsider);
   await send(admin, "POST", "/api/v1/feature-teams", { name: "Фичекоманда А", pmId, memberIds: [annaId] }, 201);
   await send(admin, "POST", "/api/v1/guilds", { name: "Колодец А", leadId: adminId, memberIds: [annaId] }, 201);
+  await grantScenarioRights(admin, subject, "space-production", { create: ["all"], edit: ["own"], dates: ["own"] });
   const reason = "private vacation note";
   const request = {
     spaceId: "space-production",

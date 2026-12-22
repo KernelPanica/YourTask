@@ -7,7 +7,7 @@ import { boardService } from "./boards/service.js";
 import type { Database } from "./db/index.js";
 import { createdAsTest, idParams, nameSchema, visibleSql } from "./directory/common.js";
 import { AppError, problemResponses } from "./errors.js";
-import { requireVisibleSpace } from "./spaces/routes.js";
+import { requireVisibleSpace } from "./spaces/service.js";
 
 interface PinnedLink {
   id: string;
@@ -57,14 +57,14 @@ export const pinnedLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
   const boards = boardService(db, keyPrefix);
   const tags = ["pinned-links"];
 
-  function requireScope(viewer: UserRow, scope: Scope, edit = false) {
+  async function requireScope(viewer: UserRow, scope: Scope, edit = false) {
     if (scope.kind === "space") {
-      requireVisibleSpace(db, viewer, scope.id);
-      if (edit && !access.spaceRights(viewer, scope.id).has("boards_space")) {
+      await requireVisibleSpace(db, viewer, scope.id);
+      if (edit && !(await access.spaceRights(viewer, scope.id)).has("boards_space")) {
         throw new AppError(403, "forbidden", "Changing space links needs the «Configure space boards» right");
       }
     } else {
-      const board = boards.get(viewer, scope.id);
+      const board = await boards.get(viewer, scope.id);
       if (edit && !board.canEdit) {
         throw new AppError(403, "forbidden", "Changing board links needs permission to configure the board");
       }
@@ -73,21 +73,21 @@ export const pinnedLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
 
   const scopeColumn = (scope: Scope) => (scope.kind === "space" ? "space_id" : "board_id");
 
-  function list(viewer: UserRow, scope: Scope) {
-    requireScope(viewer, scope);
+  async function list(viewer: UserRow, scope: Scope) {
+    await requireScope(viewer, scope);
     return (
-      db
+      (await db
         .prepare(
           `SELECT id, title, url, position FROM pinned_links
            WHERE ${scopeColumn(scope)} = ? AND ${visibleSql(viewer)} ORDER BY position, id`,
         )
-        .all(scope.id) as PinnedLink[]
+        .all(scope.id)) as PinnedLink[]
     ).map(toLink);
   }
 
-  function create(viewer: UserRow, scope: Scope, input: { title: string; url: string }) {
-    return db.transaction(() => {
-      requireScope(viewer, scope, true);
+  async function create(viewer: UserRow, scope: Scope, input: { title: string; url: string }) {
+    return await db.transaction(async () => {
+      await requireScope(viewer, scope, true);
       const title = input.title.trim();
       if (!title || title.length > 120) {
         throw new AppError(400, "validation_failed", "A link needs a title of 1 to 120 characters", [
@@ -95,27 +95,29 @@ export const pinnedLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
         ]);
       }
       const url = safeUrl(input.url);
-      const { position } = db
+      const { position } = (await db
         .prepare(
           `SELECT coalesce(max(position), -1) + 1 AS position FROM pinned_links
            WHERE ${scopeColumn(scope)} = ? AND ${visibleSql(viewer)}`,
         )
-        .get(scope.id) as { position: number };
+        .get(scope.id)) as { position: number };
       const link: PinnedLink = { id: randomUUID(), title, url, position };
-      db.prepare(
-        `INSERT INTO pinned_links (id, space_id, board_id, title, url, position, created_by, is_test, created_at)
+      await db
+        .prepare(
+          `INSERT INTO pinned_links (id, space_id, board_id, title, url, position, created_by, is_test, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        link.id,
-        scope.kind === "space" ? scope.id : null,
-        scope.kind === "board" ? scope.id : null,
-        link.title,
-        link.url,
-        link.position,
-        viewer.id,
-        createdAsTest(viewer),
-        Date.now(),
-      );
+        )
+        .run(
+          link.id,
+          scope.kind === "space" ? scope.id : null,
+          scope.kind === "board" ? scope.id : null,
+          link.title,
+          link.url,
+          link.position,
+          viewer.id,
+          createdAsTest(viewer),
+          Date.now(),
+        );
       return link;
     })();
   }
@@ -142,7 +144,7 @@ export const pinnedLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
         },
       },
       async (request) => ({
-        items: list(requireAuth(request).user, { kind, id: (request.params as { id: string }).id }),
+        items: await list(requireAuth(request).user, { kind, id: (request.params as { id: string }).id }),
       }),
     );
 
@@ -163,7 +165,7 @@ export const pinnedLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
         },
       },
       async (request, reply) => {
-        const link = create(
+        const link = await create(
           requireAuth(request).user,
           { kind, id: (request.params as { id: string }).id },
           request.body as { title: string; url: string },
@@ -186,18 +188,18 @@ export const pinnedLinkRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: str
     async (request, reply) => {
       const { user } = requireAuth(request);
       const { id } = request.params as { id: string };
-      db.transaction(() => {
-        const link = db
+      await db.transaction(async () => {
+        const link = (await db
           .prepare(
             `SELECT id, space_id, board_id, title, url, position FROM pinned_links WHERE id = ? AND ${visibleSql(user)}`,
           )
-          .get(id) as PinnedLinkRow | undefined;
+          .get(id)) as PinnedLinkRow | undefined;
         if (!link) throw new AppError(404, "not_found", "Pinned link not found");
         const scope: Scope = link.space_id
           ? { kind: "space", id: link.space_id }
           : { kind: "board", id: link.board_id as string };
-        requireScope(user, scope, true);
-        db.prepare("DELETE FROM pinned_links WHERE id = ?").run(id);
+        await requireScope(user, scope, true);
+        await db.prepare("DELETE FROM pinned_links WHERE id = ?").run(id);
       })();
       return reply.code(204).send();
     },

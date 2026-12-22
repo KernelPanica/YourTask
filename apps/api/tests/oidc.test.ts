@@ -26,6 +26,9 @@ function fakeYourSpace(claimsFor: (nonce: string) => Record<string, unknown>, ke
     header: {} as Record<string, unknown>,
     suffix: "",
     unavailable: false,
+    tokens: {} as Record<string, unknown>,
+    tokenStatus: 200,
+    onToken: undefined as (() => Promise<void>) | undefined,
     keys: [{ ...signing.publicKey.export({ format: "jwk" }), kid: KID, alg: "RS256", use: "sig" }],
   };
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -49,10 +52,15 @@ function fakeYourSpace(claimsFor: (nonce: string) => Record<string, unknown>, ke
         keys: signingState.keys,
       });
     }
-    if (url === `${issuer}/token`)
+    if (url === `${issuer}/token`) {
+      await signingState.onToken?.();
+      if (signingState.tokenStatus !== 200)
+        return Response.json({ error: "invalid_grant" }, { status: signingState.tokenStatus });
       return Response.json({
         id_token: jwt(claimsFor(lastNonce), signingState.key, signingState.header) + signingState.suffix,
+        ...signingState.tokens,
       });
+    }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
   return {
@@ -147,12 +155,12 @@ describe("signing key refresh through the ordinary callback", () => {
       const cached = await oidcCallback(fake);
       expect((await me(cached.user)).statusCode).toBe(200);
       expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(2);
-      const sessions = app.db.prepare("SELECT count(*) AS n FROM sessions").get();
+      const sessions = await app.db.prepare("SELECT count(*) AS n FROM sessions").get();
       fake.signingState.header = { kid: "persistent-unknown" };
       const unknown = await oidcCallback(fake);
       expect(location(unknown.done)).toContain("/login?error=login_failed");
       expect((await me(unknown.user)).statusCode).toBe(401);
-      expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual(sessions);
+      expect(await app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual(sessions);
       expect((await me(first.user)).statusCode).toBe(200);
       expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(3);
     },
@@ -188,7 +196,7 @@ describe("signing key refresh through the ordinary callback", () => {
     );
     const warm = await oidcCallback(fake);
     expect((await me(warm.user)).statusCode).toBe(200);
-    const sessions = app.db.prepare("SELECT count(*) AS n FROM sessions").get();
+    const sessions = await app.db.prepare("SELECT count(*) AS n FROM sessions").get();
     fake.signingState.key = stranger.privateKey;
     fake.signingState.header = { kid: "rotated-key" };
     fake.signingState.keys = [
@@ -235,7 +243,7 @@ describe("signing key refresh through the ordinary callback", () => {
     const failed = await oidcCallback(fake);
     expect(location(failed.done)).toContain("/login?error=login_failed");
     expect((await me(failed.user)).statusCode).toBe(401);
-    expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual(sessions);
+    expect(await app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual(sessions);
     expect((await me(warm.user)).statusCode).toBe(200);
     const expectedReads = ["trailing", "kid-type"].includes(fault) ? 1 : 2;
     expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(expectedReads);
@@ -264,7 +272,7 @@ describe("signing key refresh through the ordinary callback", () => {
     const failed = await oidcCallback(fake);
     expect(location(failed.done)).toContain("/login?error=login_failed");
     expect((await me(failed.user)).statusCode).toBe(401);
-    expect(app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+    expect(await app.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
     expect(fake.requests.filter(({ url }) => url === `${issuer}/oauth/jwks`)).toHaveLength(1);
   });
 });
@@ -333,13 +341,13 @@ describe("OIDC adapter for YourSpace", () => {
       },
       { provider: new OidcYourSpace(config, fake.fetchImpl), catalog },
     );
-    const count = () =>
+    const count = async () =>
       (
-        app.db.prepare("SELECT COUNT(*) AS n FROM users WHERE yourspace_subject = ?").get("ys-new-member") as {
+        (await app.db.prepare("SELECT COUNT(*) AS n FROM users WHERE yourspace_subject = ?").get("ys-new-member")) as {
           n: number;
         }
       ).n;
-    expect(count()).toBe(0);
+    expect(await count()).toBe(0);
     let registeredId: string | undefined;
     for (const code of ["first", "returning"]) {
       const user = client(app);
@@ -359,7 +367,7 @@ describe("OIDC adapter for YourSpace", () => {
       });
       registeredId ??= current.user.id;
       expect(current.user.id).toBe(registeredId);
-      expect(count()).toBe(1);
+      expect(await count()).toBe(1);
     }
     // No embedded password/Google provider or registration endpoint in the live product.
     for (const path of ["/dev/yourspace/authorize", "/dev/yourspace/people"]) {
@@ -449,7 +457,7 @@ describe("OIDC adapter for YourSpace", () => {
       `/api/v1/auth/callback?code=a&state=${new URL(location(start)).searchParams.get("state")}`,
     );
     expect(location(done)).toBe("/login?error=login_failed");
-    expect(app.db.prepare("SELECT id FROM users WHERE yourspace_subject = ?").get("ys-forged")).toBeUndefined();
+    expect(await app.db.prepare("SELECT id FROM users WHERE yourspace_subject = ?").get("ys-forged")).toBeUndefined();
   });
 
   test("yourspace_role=superadmin with a second factor gives the superadmin role", async () => {
@@ -572,6 +580,117 @@ test("OIDC heartbeat has a fixed grace deadline, and a short outage can recover"
     expect(fresh).toMatchObject({ state: "ok", sessionId: expect.any(String) });
     expect(fresh.sessionId).not.toBe(signedIn.sessionId);
     expect((await marked(fresh.sessionId)).statusCode).toBe(401);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+describe("persistent YourSpace credentials", () => {
+  test.each(["ok", "subject", "mfa", "revoked", "during-revoke", "expired", "idle", "invalid-grant"])(
+    "refresh after short access expiry: %s",
+    async (scenario) => {
+      let subject = "persistent-login";
+      let mfa = true;
+      const signedInAt = Math.floor(Date.now() / 1000) - 86400;
+      const fake = fakeYourSpace((nonce) => ({
+        iss: issuer,
+        auth_time: signedInAt,
+        aud: "yourtask",
+        exp: Math.floor(Date.now() / 1000) + 60,
+        nonce,
+        sub: subject,
+        email: "rotation@example.com",
+        amr: mfa ? ["pwd", "otp"] : ["pwd"],
+      }));
+      fake.signingState.tokens = { access_token: "short-access", refresh_token: "refresh-one", expires_in: 1 };
+      app = await createTestApp(
+        {
+          yourspace: config,
+          sessionTtlHours: 336,
+          sessionIdleMinutes: 20160,
+          seedTestData: false,
+          yourwiki: { mode: "off" },
+        },
+        { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog(subject) },
+      );
+      const { user, done } = await oidcCallback(fake);
+      expect(done.statusCode).toBe(302);
+      const before = (await app.db.prepare("SELECT * FROM sessions").get()) as Record<string, unknown>;
+      expect(String(before.yourspace_token)).not.toContain("refresh-one");
+      expect(before.expires_at).toBe(signedInAt * 1000 + 14 * 86400000);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2000);
+      try {
+        fake.signingState.tokens = { access_token: "renewed-access", refresh_token: "refresh-two", expires_in: 1 };
+        if (scenario === "invalid-grant") fake.signingState.tokenStatus = 400;
+        if (scenario === "subject") subject = "other-account";
+        if (scenario === "mfa") mfa = false;
+        if (scenario === "revoked") await app.db.prepare("UPDATE sessions SET revoked_at=?").run(Date.now());
+        if (scenario === "expired") await app.db.prepare("UPDATE sessions SET expires_at=?").run(Date.now());
+        if (scenario === "idle")
+          await app.db.prepare("UPDATE sessions SET last_seen_at=?").run(Date.now() - 20160 * 60_000);
+        if (scenario === "during-revoke")
+          fake.signingState.onToken = async () => {
+            await app.db.prepare("UPDATE sessions SET revoked_at=?").run(Date.now());
+          };
+        const responses = await Promise.all([
+          user.request("GET", "/api/session/heartbeat"),
+          user.request("GET", "/api/v1/me"),
+        ]);
+        expect(responses.map((r) => r.statusCode)).toEqual(scenario === "ok" ? [200, 200] : [401, 401]);
+        const grants = () => fake.requests.filter((r) => r.body?.includes("grant_type=refresh_token"));
+        expect(grants()).toHaveLength(["revoked", "expired", "idle"].includes(scenario) ? 0 : 1);
+        if (scenario === "ok") {
+          expect(grants()[0]?.body).toContain("refresh_token=refresh-one");
+          const after = (await app.db.prepare("SELECT * FROM sessions").get()) as Record<string, unknown>;
+          expect(after.expires_at).toBe(before.expires_at);
+          expect(after.last_seen_at).toBe(before.last_seen_at);
+          clock.mockReturnValue(Date.now() + 2000);
+          expect((await user.request("GET", "/api/session/heartbeat")).statusCode).toBe(200);
+          expect(grants()[1]?.body).toContain("refresh_token=refresh-two");
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+});
+
+test.each(["recover", "deadline"])("refresh outage preserves the fixed 30-second policy: %s", async (scenario) => {
+  const fake = fakeYourSpace((nonce) => ({
+    iss: issuer,
+    aud: "yourtask",
+    exp: Math.floor(Date.now() / 1000) + 60,
+    nonce,
+    sub: "refresh-outage",
+    email: "rotation@example.com",
+  }));
+  fake.signingState.tokens = { access_token: "short-access", refresh_token: "refresh-one", expires_in: 1 };
+  app = await createTestApp(
+    { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+    { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("refresh-outage") },
+  );
+  const { user } = await oidcCallback(fake);
+  let now = Date.now() + 2000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    fake.signingState.tokenStatus = 503;
+    const first = await user.request("GET", "/api/session/heartbeat");
+    expect(first.statusCode).toBe(503);
+    expect(first.json().expiresAt).toBe(now + 30_000);
+    now += 10_000;
+    expect((await user.request("GET", "/api/session/heartbeat")).json().expiresAt).toBe(first.json().expiresAt);
+    if (scenario === "recover") {
+      fake.signingState.tokenStatus = 200;
+      expect((await user.request("GET", "/api/session/heartbeat")).statusCode).toBe(200);
+      now += 2000;
+      fake.signingState.tokenStatus = 503;
+      expect((await user.request("GET", "/api/session/heartbeat")).json().expiresAt).toBe(now + 30_000);
+    } else {
+      now += 20_001;
+      expect((await user.request("GET", "/api/session/heartbeat")).statusCode).toBe(401);
+      fake.signingState.tokenStatus = 200;
+      expect((await user.request("GET", "/api/session/heartbeat")).statusCode).toBe(401);
+    }
   } finally {
     clock.mockRestore();
   }

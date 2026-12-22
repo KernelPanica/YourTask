@@ -7,13 +7,13 @@ export interface SecurityActor {
 }
 
 /** R-3.2: append security metadata only; never include credentials or sensitive field values. */
-export function recordSecurityEvent(
+export async function recordSecurityEvent(
   db: Database,
   actor: SecurityActor,
   action: string,
   detail: Record<string, unknown>,
 ) {
-  db.prepare(
-    "INSERT INTO security_events (id, at, actor_id, actor_name, action, detail) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(randomUUID(), Date.now(), actor.id, actor.name, action, JSON.stringify(detail));
+  await db
+    .prepare("INSERT INTO security_events (id, at, actor_id, actor_name, action, detail) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(randomUUID(), Date.now(), actor.id, actor.name, action, JSON.stringify(detail));
 }

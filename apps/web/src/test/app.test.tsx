@@ -79,6 +79,20 @@ describe("workspace", () => {
     expect(await screen.findByText("В пространстве пока нет тикетов")).toBeInTheDocument();
   });
 
+  test("PM has direct access to grants from organization", async () => {
+    mockApi({
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru") }),
+      "GET /api/v1/spaces": () => ({
+        status: 200,
+        body: { items: [{ id: "s", slug: "s", name: "Team", rights: [], canDelegate: true }] },
+      }),
+      "GET /api/v1/boards": () => ({ status: 200, body: { items: [] } }),
+    });
+    renderApp("/");
+    const group = await screen.findByRole("group", { name: "Организация" });
+    expect(await within(group).findByRole("link", { name: "Права" })).toHaveAttribute("href", "/access");
+  });
+
   test("navigation groups are ordered and setup is hidden from members", async () => {
     mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru") }),
@@ -94,7 +108,7 @@ describe("workspace", () => {
       within(nav)
         .getAllByRole("group")
         .map((group) => group.getAttribute("aria-label")),
-    ).toEqual(["Организация", "Мои доски", "Я"]);
+    ).toEqual(["Мои доски", "Организация", "Я"]);
     const organization = within(nav).getByRole("group", { name: "Организация" });
     const boards = within(nav).getByRole("group", { name: "Мои доски" });
     const me = within(nav).getByRole("group", { name: "Я" });
@@ -102,14 +116,21 @@ describe("workspace", () => {
       within(organization)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Пространства", "Доски", "Люди", "Фичекоманды", "Колодцы", "Измерения", "Корзина"]);
+    ).toEqual(["Люди", "Фичекоманды", "Колодцы", "Измерения", "Корзина"]);
     expect(within(boards).getByRole("link", { name: "Мои задачи" })).toHaveAttribute("href", "/boards/b1");
     expect(
       within(me)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Сессии"]);
-    expect(within(me).getByRole("button", { name: "Уведомления" })).toBeInTheDocument();
+    ).toEqual(["Поиск", "Сессии"]);
+    expect(
+      within(screen.getByRole("navigation", { name: "Сайты YourSpace" })).getByRole("button", { name: /Уведомления/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("navigation", { name: "Сайты YourSpace" })).getByRole("button", {
+        name: "Командная строка",
+      }),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Аккаунт: Анна Тестова" }));
     expect(screen.getByRole("link", { name: "Профиль" })).toHaveAttribute("href", "/people/u1");
     for (const href of ["/types", "/fields", "/estimates", "/link-types", "/attachment-settings", "/access"]) {
@@ -175,7 +196,7 @@ describe("workspace", () => {
       within(nav)
         .getAllByRole("group")
         .map((group) => group.getAttribute("aria-label")),
-    ).toEqual(["Organization", "My boards", "Me", "Administration", "Ticket setup"]);
+    ).toEqual(["My boards", "Organization", "Me", "Administration", "Ticket setup"]);
     const setup = within(nav).getByRole("group", { name: "Ticket setup" });
     for (const href of ["/types", "/fields", "/estimates", "/link-types", "/attachment-settings", "/access"]) {
       expect(setup.querySelector(`a[href="${href}"]`)).toBeInTheDocument();
@@ -348,7 +369,7 @@ describe("workspace", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Revoke" }));
     expect(await screen.findByRole("heading", { name: "Sign in to YourTask" })).toBeInTheDocument();
     const deletion = calls.find((call) => call.method === "DELETE");
-    expect(deletion?.init?.headers).toMatchObject({ "x-yourtask-csrf": "csrf-1" });
+    expect(new Headers(deletion?.init?.headers).get("x-yourtask-csrf")).toBe("csrf-1");
   });
 
   test("session termination errors are visible", async () => {
@@ -417,34 +438,22 @@ describe("sidebar layout", () => {
     expect(separator).toHaveAttribute("aria-valuenow", "256");
     expect(localStorage.getItem("yourtask.sidebar-width")).toBe("256");
     expect(document.querySelector(".app-topbar")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Show mode" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Interface language" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     expect(document.getElementById("app-sidebar")).toHaveClass("is-open");
   });
 });
 
-describe("active view context", () => {
-  test("the retained banner names the active role and exits it", async () => {
-    let lens: unknown = { kind: "profile", id: "profile-member", name: "Участник", show: true };
-    const calls = mockApi({
-      "GET /api/v1/me": () => ({ status: 200, body: { ...meFixture("ru", "superadmin"), lens } }),
-      "DELETE /api/v1/me/lens": () => {
-        lens = null;
-        return { status: 204 };
-      },
-      "GET /api/v1/access/profiles": () => ({
-        status: 200,
-        body: {
-          items: [{ id: "profile-member", key: "member", name: "Участник", rights: {}, system: true, grants: 1 }],
-        },
-      }),
-      "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
-    });
-    renderApp("/");
-    expect(await screen.findByText("Режим показа: Участник")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Выключить" }));
-    await waitFor(() => expect(screen.queryByText("Режим показа: Участник")).toBeNull());
-    expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/me/lens")).toBe(true);
+test("application administrator sees business setup and cannot reach system controls", async () => {
+  mockApi({
+    "GET /api/v1/me": () => ({ status: 200, body: { ...meFixture("en"), canAdminister: true } }),
+    "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
   });
+  renderApp("/", "en");
+  expect(await screen.findByRole("link", { name: "Access rights" })).toBeInTheDocument();
+  expect(document.querySelector('a[href="/types"]')).toBeInTheDocument();
+  expect(document.querySelector('a[href="/fields"]')).toBeInTheDocument();
+  expect(document.querySelector('a[href="/settings/backup"]')).toBeNull();
+  expect(document.querySelector('a[href="/attachment-settings"]')).toBeNull();
+  expect(await screen.findByRole("button", { name: "Create space" })).toBeInTheDocument();
 });

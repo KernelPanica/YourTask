@@ -26,7 +26,7 @@ test("a saved filter sends one email for a new visible match and omits a match h
       const response = await admin.request("POST", "/api/v1/tickets", { spaceId, typeId, title }, await csrf(admin));
       expect(response.statusCode, response.body).toBe(201);
       const ticket = response.json<Ticket>();
-      app.db.prepare("UPDATE tickets SET priority = 'highest' WHERE id = ?").run(ticket.id);
+      await app.db.prepare("UPDATE tickets SET priority = 'highest' WHERE id = ?").run(ticket.id);
       return ticket;
     };
     const old = await createTicket("Existing match");
@@ -54,7 +54,7 @@ test("a saved filter sends one email for a new visible match and omits a match h
     const visible = await createTicket("New visible match");
     const hidden = await createTicket("New private match");
     const scanner = filterSubscriptions(app.db, tqlService(app.db, ticketService(app.db, "AOS")));
-    expect(scanner.scan().matched).toBe(2);
+    expect((await scanner.scan()).matched).toBe(2);
     const accessChange = await admin.request(
       "PUT",
       `/api/v1/tickets/${hidden.key}/visibility`,

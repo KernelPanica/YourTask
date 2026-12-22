@@ -114,6 +114,7 @@ test("YT-22: configure the process, freeze and revise requirements, notify the t
     await context.close();
   }
 
+  await page.locator(".ticket-more-properties > summary").click();
   await page.locator(".ticket-property > summary").filter({ hasText: /^Теги/ }).click();
   await page.getByRole("textbox", { name: "Теги", exact: true }).fill("веха yt-22");
   await expect(page.getByRole("button", { name: "Веха YT-22", exact: true })).toBeVisible();

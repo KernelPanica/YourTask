@@ -1,3 +1,4 @@
+import { filterSeries } from "../db/series.js";
 import { canSeeOverload } from "../wip/audience.js";
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -6,9 +7,9 @@ import { users } from "../db/schema.js";
 import { accessService } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
 import { visibleSql } from "../directory/common.js";
-import { requireVisibleSpace } from "../spaces/routes.js";
+import { requireVisibleSpace } from "../spaces/service.js";
 import type { QueuedMessage } from "./service.js";
-import { leaseExpiresAt, retryAvailableAt } from "./sdk-queue-timing.js";
+import { leaseExpiresAt, retryAvailableAt } from "@yourworkspace/service/queue-timing";
 
 const maxAttempts = 10;
 const leaseDuration = 120_000;
@@ -87,40 +88,48 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
   const access = accessService(db);
   let running: Promise<void> | undefined;
   let stopped = false;
-  const settings = (userId: string) =>
-    db.prepare("SELECT * FROM notification_email_settings WHERE user_id = ?").get(userId) as EmailSettings | undefined;
-  const finish = (rows: QueueRow[], now: number) => {
-    db.transaction(() => {
+  const settings = async (userId: string) =>
+    (await db.prepare("SELECT * FROM notification_email_settings WHERE user_id = ?").get(userId)) as
+      | EmailSettings
+      | undefined;
+  const finish = async (rows: QueueRow[], now: number) => {
+    await db.transaction(async () => {
       for (const row of rows)
-        db.prepare(
-          `UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
+        await db
+          .prepare(
+            `UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
           WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND lease_until > ?`,
-        ).run(now, row.id, row.attempts, now);
+          )
+          .run(now, row.id, row.attempts, now);
     })();
   };
   async function process() {
     const now = clock();
-    db.prepare(
-      `UPDATE event_queue SET lease_until = NULL, last_error = ?
+    await db
+      .prepare(
+        `UPDATE event_queue SET lease_until = NULL, last_error = ?
       WHERE channel = 'email' AND delivered_at IS NULL AND attempts >= ? AND lease_until <= ?`,
-    ).run("Email retries exhausted", maxAttempts, now);
+      )
+      .run("Email retries exhausted", maxAttempts, now);
     // Schedule bounded new work separately: a large future morning digest cannot hide ready mail.
-    const unscheduled = db
+    const unscheduled = (await db
       .prepare(
         `SELECT * FROM event_queue WHERE channel = 'email' AND delivered_at IS NULL
       AND attempts < ? AND next_attempt_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)
       ORDER BY created_at, id LIMIT 1000`,
       )
-      .all(maxAttempts, now) as QueueRow[];
+      .all(maxAttempts, now)) as QueueRow[];
     const scheduleCache = new Map<string, number>();
     for (const row of unscheduled) {
-      const pref = settings(row.user_id);
+      const pref = await settings(row.user_id);
       if (!pref?.enabled) {
-        db.prepare(
-          `UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
+        await db
+          .prepare(
+            `UPDATE event_queue SET delivered_at = ?, lease_until = NULL, last_error = NULL
           WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND next_attempt_at IS NULL
           AND (lease_until IS NULL OR lease_until <= ?)`,
-        ).run(now, row.id, row.attempts, now);
+          )
+          .run(now, row.id, row.attempts, now);
         continue;
       }
       const key = `${Math.floor(row.created_at / 60_000)}:${pref.timezone}:${pref.morning_hour}`;
@@ -129,18 +138,17 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
         due = scheduleCache.get(key) ?? nextMorning(row.created_at, pref.timezone, pref.morning_hour);
         scheduleCache.set(key, due);
       }
-      db.prepare("UPDATE event_queue SET next_attempt_at = ? WHERE id = ? AND next_attempt_at IS NULL").run(
-        due,
-        row.id,
-      );
+      await db
+        .prepare("UPDATE event_queue SET next_attempt_at = ? WHERE id = ? AND next_attempt_at IS NULL")
+        .run(due, row.id);
     }
-    const rows = db
+    const rows = (await db
       .prepare(
         `SELECT * FROM event_queue WHERE channel = 'email' AND delivered_at IS NULL
       AND attempts < ? AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
       ORDER BY next_attempt_at, created_at, id LIMIT 1000`,
       )
-      .all(maxAttempts, now, now) as QueueRow[];
+      .all(maxAttempts, now, now)) as QueueRow[];
     const groups = new Map<string, QueueRow[]>();
     for (const row of rows) {
       const group = groups.get(row.user_id) ?? [];
@@ -149,21 +157,21 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
     }
     // Once a recipient's batching window closes, include subsequent events in that same window.
     for (const [userId, group] of groups) {
-      if (settings(userId)?.mode !== "batched") continue;
-      const recent = db
+      if ((await settings(userId))?.mode !== "batched") continue;
+      const recent = (await db
         .prepare(
           `SELECT * FROM event_queue WHERE channel = 'email' AND user_id = ?
         AND delivered_at IS NULL AND attempts = 0 AND created_at <= ?
         AND (lease_until IS NULL OR lease_until <= ?) ORDER BY created_at, id LIMIT 1000`,
         )
-        .all(userId, now, now) as QueueRow[];
+        .all(userId, now, now)) as QueueRow[];
       const known = new Set(group.map((row) => row.id));
       group.push(...recent.filter((row) => !known.has(row.id)));
     }
     for (const [userId, group] of groups) {
       if (stopped) return;
       // Claim synchronously before awaiting transport so another worker cannot send the same rows.
-      const claimed = db.transaction(() => {
+      const claimed = await db.transaction(async () => {
         const claim = db.prepare(
           `UPDATE event_queue SET lease_until = ?, attempts = attempts + 1
            WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND attempts < ?
@@ -171,22 +179,25 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
         );
         const claimTime = clock();
         const expires = leaseExpiresAt(claimTime, leaseDuration);
-        return group
-          .filter((row) => claim.run(expires, row.id, row.attempts, maxAttempts, claimTime).changes === 1)
-          .map((row) => ({ ...row, attempts: row.attempts + 1 }));
+        return (
+          await filterSeries(
+            group,
+            async (row) => (await claim.run(expires, row.id, row.attempts, maxAttempts, claimTime)).changes === 1,
+          )
+        ).map((row) => ({ ...row, attempts: row.attempts + 1 }));
       })();
       if (!claimed.length) continue;
       try {
-        const pref = settings(userId);
-        const user = orm(db).select().from(users).where(eq(users.id, userId)).get();
+        const pref = await settings(userId);
+        const user = await orm(db).select().from(users).where(eq(users.id, userId)).get();
         if (!pref?.enabled || !user || user.deactivatedAt !== null || !user.email || !validEmail(user.email)) {
-          finish(claimed, clock());
+          await finish(claimed, clock());
           continue;
         }
         const lines: string[] = [];
         const disabled = new Set(
           (
-            db.prepare("SELECT kind FROM notification_prefs WHERE user_id = ? AND enabled = 0").all(userId) as {
+            (await db.prepare("SELECT kind FROM notification_prefs WHERE user_id = ? AND enabled = 0").all(userId)) as {
               kind: string;
             }[]
           ).map(({ kind }) => kind),
@@ -197,7 +208,7 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
             filterSubscriptionId?: string;
           };
           const entries = payload.entries;
-          const visible = access.evaluateMany(
+          const visible = await access.evaluateMany(
             user,
             entries.map((entry) => entry.ticketId),
           );
@@ -205,14 +216,14 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
           for (const entry of entries) {
             const kind = entry.kind ?? row.kind;
             if (disabled.has(kind) || visible.get(entry.ticketId)?.level !== "full") continue;
-            if (kind === "overload" && !canSeeOverload(db, user, entry.wipPersonId, entry.wipTeamId)) continue;
-            const ticket = db
+            if (kind === "overload" && !(await canSeeOverload(db, user, entry.wipPersonId, entry.wipTeamId))) continue;
+            const ticket = (await db
               .prepare("SELECT key, title FROM tickets WHERE id = ? AND purged_at IS NULL")
-              .get(entry.ticketId) as { key: string; title: string } | undefined;
+              .get(entry.ticketId)) as { key: string; title: string } | undefined;
             if (!ticket) continue;
             const subscriptionId = entry.filterSubscriptionId ?? payload.filterSubscriptionId;
             if (kind === "filter_matched" && !subscriptionId) continue;
-            if (subscriptionId && !subscriptionAvailable(db, subscriptionId, user)) continue;
+            if (subscriptionId && !(await subscriptionAvailable(db, subscriptionId, user))) continue;
             const url = new URL(`/tickets/${encodeURIComponent(ticket.key)}`, base).href;
             const section = sections.get(kind) ?? new Set<string>();
             section.add(`${ticket.key} — ${ticket.title}\n${url}`);
@@ -238,22 +249,24 @@ export function createEmailWorker(db: Database, options: EmailWorkerOptions) {
             messageId: `<${digest}@${options.from.slice(options.from.lastIndexOf("@") + 1).toLowerCase()}>`,
           });
         }
-        finish(claimed, clock());
+        await finish(claimed, clock());
       } catch {
         // Deliberately omit transport diagnostics: some transports echo recipients or credentials.
         const failedAt = clock();
-        db.transaction(() => {
+        await db.transaction(async () => {
           for (const row of claimed)
-            db.prepare(
-              `UPDATE event_queue SET lease_until = NULL, next_attempt_at = ?, last_error = ?
+            await db
+              .prepare(
+                `UPDATE event_queue SET lease_until = NULL, next_attempt_at = ?, last_error = ?
                WHERE id = ? AND delivered_at IS NULL AND attempts = ? AND lease_until > ?`,
-            ).run(
-              retryAvailableAt(failedAt, Math.min(3_600_000, 60_000 * 2 ** (row.attempts - 1))),
-              "Email delivery failed",
-              row.id,
-              row.attempts,
-              failedAt,
-            );
+              )
+              .run(
+                retryAvailableAt(failedAt, Math.min(3_600_000, 60_000 * 2 ** (row.attempts - 1))),
+                "Email delivery failed",
+                row.id,
+                row.attempts,
+                failedAt,
+              );
         })();
       }
     }
@@ -297,19 +310,19 @@ function kindLabel(kind: string, locale: string): string {
   return labels[kind]?.[locale === "en" ? 0 : 1] ?? (locale === "en" ? "Notification" : "Уведомление");
 }
 
-function subscriptionAvailable(db: Database, subscriptionId: string, user: UserRow): boolean {
-  const row = db
+async function subscriptionAvailable(db: Database, subscriptionId: string, user: UserRow): Promise<boolean> {
+  const row = (await db
     .prepare(
       `SELECT f.shared, f.space_id, f.owner_id FROM filter_subscriptions s
     JOIN saved_filters f ON f.id = s.filter_id WHERE s.id = ? AND s.user_id = ?
     AND ${visibleSql(user, "f.is_test")} AND s.query_snapshot = f.query
     AND s.space_id_snapshot IS NOT DISTINCT FROM f.space_id`,
     )
-    .get(subscriptionId, user.id) as { shared: number; space_id: string | null; owner_id: string } | undefined;
+    .get(subscriptionId, user.id)) as { shared: number; space_id: string | null; owner_id: string } | undefined;
   if (!row) return false;
   if (!row.shared || !row.space_id) return row.owner_id === user.id;
   try {
-    requireVisibleSpace(db, user, row.space_id);
+    await requireVisibleSpace(db, user, row.space_id);
     return true;
   } catch {
     return false;

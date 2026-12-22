@@ -14,7 +14,7 @@ beforeEach(async () => {
 afterEach(async () => app?.close());
 const send = async (user: Client, method: string, path: string, body?: unknown) =>
   user.request(method, path, body, await csrf(user));
-const scan = () => filterSubscriptions(app.db, tqlService(app.db, ticketService(app.db, "AOS"))).scan();
+const scan = async () => await filterSubscriptions(app.db, tqlService(app.db, ticketService(app.db, "AOS"))).scan();
 async function create(title: string) {
   const spaces = (await admin.request("GET", "/api/v1/spaces")).json().items;
   const types = (await admin.request("GET", "/api/v1/ticket-types")).json().items;
@@ -31,47 +31,47 @@ async function filter(query = "priority = highest") {
   expect(response.statusCode, response.body).toBe(201);
   return response.json();
 }
-const queued = () =>
-  app.db.prepare("SELECT * FROM event_queue WHERE kind = 'filter_matched' AND channel = 'bell'").all() as {
+const queued = async () =>
+  (await app.db.prepare("SELECT * FROM event_queue WHERE kind = 'filter_matched' AND channel = 'bell'").all()) as {
     payload: string;
   }[];
-const urgent = (ticket: { id: string }) =>
-  app.db.prepare("UPDATE tickets SET priority = 'highest' WHERE id = ?").run(ticket.id);
+const urgent = async (ticket: { id: string }) =>
+  await app.db.prepare("UPDATE tickets SET priority = 'highest' WHERE id = ?").run(ticket.id);
 
 test("subscription seeds existing matches, groups newcomers and durably deduplicates across scans", async () => {
   const old = await create("Already urgent");
-  urgent(old);
+  await urgent(old);
   const saved = await filter();
   const path = `/api/v1/filters/${saved.id}/subscription`;
   expect((await admin.request("GET", path)).json()).toEqual({ enabled: false });
   expect((await send(admin, "PUT", path)).json()).toEqual({ enabled: true });
   expect((await send(admin, "PUT", path)).json()).toEqual({ enabled: true });
-  scan();
-  expect(queued()).toHaveLength(0);
+  await scan();
+  expect(await queued()).toHaveLength(0);
   const first = await create("New urgent 1");
   const second = await create("New urgent 2");
-  urgent(first);
-  urgent(second);
-  scan();
-  expect(queued()).toHaveLength(1);
+  await urgent(first);
+  await urgent(second);
+  await scan();
+  expect(await queued()).toHaveLength(1);
   expect(
-    JSON.parse(queued()[0]!.payload)
+    JSON.parse((await queued())[0]!.payload)
       .entries.map((e: { ticketId: string }) => e.ticketId)
       .sort(),
   ).toEqual([first.id, second.id].sort());
-  scan(); // A fresh service instance emulates worker restart; seen identities live in SQLite.
-  expect(queued()).toHaveLength(1);
-  app.db.prepare("UPDATE tickets SET priority = 'normal' WHERE id = ?").run(first.id);
-  scan();
-  urgent(first);
-  scan();
-  expect(queued()).toHaveLength(1);
+  await scan(); // A fresh service instance emulates worker restart; seen identities live in SQLite.
+  expect(await queued()).toHaveLength(1);
+  await app.db.prepare("UPDATE tickets SET priority = 'normal' WHERE id = ?").run(first.id);
+  await scan();
+  await urgent(first);
+  await scan();
+  expect(await queued()).toHaveLength(1);
   const listed = (await admin.request("GET", "/api/v1/filters")).json().items;
   expect(listed.find((f: { id: string }) => f.id === saved.id).subscribed).toBe(true);
   expect((await send(admin, "DELETE", path)).json()).toEqual({ enabled: false });
-  urgent(await create("After opt-out"));
-  scan();
-  expect(queued()).toHaveLength(1);
+  await urgent(await create("After opt-out"));
+  await scan();
+  expect(await queued()).toHaveLength(1);
 });
 
 test("personal saved filter subscriptions are isolated to their owner", async () => {
@@ -87,28 +87,28 @@ test("personal saved filter subscriptions are isolated to their owner", async ()
 test("query edits silently establish a new baseline and deactivated recipients receive no new matches", async () => {
   const saved = await filter();
   await send(admin, "PUT", `/api/v1/filters/${saved.id}/subscription`);
-  const before = app.db.prepare("SELECT id FROM filter_subscriptions WHERE filter_id = ?").get(saved.id) as {
+  const before = (await app.db.prepare("SELECT id FROM filter_subscriptions WHERE filter_id = ?").get(saved.id)) as {
     id: string;
   };
   await create("Previously normal");
   await send(admin, "PUT", `/api/v1/filters/${saved.id}`, { name: saved.name, query: "priority = normal" });
-  scan();
-  expect(queued()).toHaveLength(0);
-  const after = app.db.prepare("SELECT id FROM filter_subscriptions WHERE filter_id = ?").get(saved.id) as {
+  await scan();
+  expect(await queued()).toHaveLength(0);
+  const after = (await app.db.prepare("SELECT id FROM filter_subscriptions WHERE filter_id = ?").get(saved.id)) as {
     id: string;
   };
   expect(after.id).not.toBe(before.id);
   await create("Normal newcomer");
-  scan();
-  expect(queued()).toHaveLength(1);
+  await scan();
+  expect(await queued()).toHaveLength(1);
   await create("Another normal newcomer");
-  app.db
+  await app.db
     .prepare(
       "UPDATE users SET deactivated_at = ? WHERE id = (SELECT user_id FROM filter_subscriptions WHERE filter_id = ?)",
     )
     .run(Date.now(), saved.id);
-  scan();
-  expect(queued()).toHaveLength(1);
+  await scan();
+  expect(await queued()).toHaveLength(1);
 });
 
 test("worker checks subscriber ticket rights and stops when a shared filter becomes private", async () => {
@@ -136,18 +136,18 @@ test("worker checks subscriber ticket rights and stops when a shared filter beco
     });
     expect(response.statusCode, response.body).toBe(200);
   }
-  urgent(hidden);
-  urgent(titleOnly);
-  urgent(publicTicket);
-  scan();
-  expect(queued()).toHaveLength(1);
-  expect(JSON.parse(queued()[0]!.payload).entries.map((e: { ticketId: string }) => e.ticketId)).toEqual([
+  await urgent(hidden);
+  await urgent(titleOnly);
+  await urgent(publicTicket);
+  await scan();
+  expect(await queued()).toHaveLength(1);
+  expect(JSON.parse((await queued())[0]!.payload).entries.map((e: { ticketId: string }) => e.ticketId)).toEqual([
     publicTicket.id,
   ]);
   await send(admin, "PUT", `/api/v1/filters/${saved.id}`, { name: saved.name, query: saved.query, shared: false });
-  urgent(await create("Urgent after filter access loss"));
-  scan();
-  expect(queued()).toHaveLength(1);
+  await urgent(await create("Urgent after filter access loss"));
+  await scan();
+  expect(await queued()).toHaveLength(1);
   expect((await anna.request("GET", path)).statusCode).toBe(404);
 });
 
@@ -155,12 +155,15 @@ test("more than 500 new matches remain pending for subsequent scans", async () =
   const template = await create("Template");
   const saved = await filter();
   await send(admin, "PUT", `/api/v1/filters/${saved.id}/subscription`);
-  const original = app.db.prepare("SELECT * FROM tickets WHERE id = ?").get(template.id) as Record<string, unknown>;
+  const original = (await app.db.prepare("SELECT * FROM tickets WHERE id = ?").get(template.id)) as Record<
+    string,
+    unknown
+  >;
   const columns = Object.keys(original);
   const insert = app.db.prepare(
     `INSERT INTO tickets (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
   );
-  app.db.transaction(() => {
+  await app.db.transaction(async () => {
     for (let i = 0; i < 501; i++) {
       const row: Record<string, unknown> = {
         ...original,
@@ -169,13 +172,13 @@ test("more than 500 new matches remain pending for subsequent scans", async () =
         key: `AOS-${10000 + i}`,
         priority: "highest",
       };
-      insert.run(...columns.map((column) => row[column]));
+      await insert.run(...columns.map((column) => row[column]));
     }
   })();
-  expect(scan().matched).toBe(500);
-  expect(queued()).toHaveLength(1);
-  expect(JSON.parse(queued()[0]!.payload).entries).toHaveLength(500);
-  expect(scan().matched).toBe(1);
-  expect(queued()).toHaveLength(2);
-  expect(scan().matched).toBe(0);
+  expect((await scan()).matched).toBe(500);
+  expect(await queued()).toHaveLength(1);
+  expect(JSON.parse((await queued())[0]!.payload).entries).toHaveLength(500);
+  expect((await scan()).matched).toBe(1);
+  expect(await queued()).toHaveLength(2);
+  expect((await scan()).matched).toBe(0);
 });

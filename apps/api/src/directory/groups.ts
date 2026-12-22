@@ -1,9 +1,11 @@
+import { requireAdministrator } from "../access/administrator.js";
+import { accessService } from "../access/service.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import type { PersonRef } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
-import { requireSuperadmin, requireAuth, type UserRow } from "../auth/sessions.js";
+import { requireAuth, type UserRow } from "../auth/sessions.js";
 import {
   createdAsTest,
   groupRows,
@@ -58,6 +60,7 @@ export const FEATURE_TEAMS: GroupKind = {
 
 interface GroupRow {
   id: string;
+  is_game_design?: number;
   name: string;
   key: string | null;
   head_id: string | null;
@@ -71,119 +74,170 @@ type Group = { id: string; name: string; members: PersonRef[] } & Record<string,
 export function groupService(db: Database, kind: GroupKind) {
   const { table, membersTable, groupColumn, headColumn, head } = kind;
 
-  function hydrate(viewer: UserRow, rows: GroupRow[]): Group[] {
+  async function hydrate(viewer: UserRow, rows: GroupRow[]): Promise<Group[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const marks = ids.map(() => "?").join(",");
-    const members = db
+    const members = (await db
       .prepare(
         `SELECT m.${groupColumn} AS "groupId", u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated FROM ${membersTable} m
          JOIN users u ON u.id = m.user_id
          WHERE m.${groupColumn} IN (${marks}) AND ${visibleSql(viewer, "u.is_test")}
          ORDER BY lower(u.name)`,
       )
-      .all(...ids) as (PersonRefRow & { groupId: string })[];
+      .all(...ids)) as (PersonRefRow & { groupId: string })[];
     const byGroup = groupRows(members, (member) => member.groupId);
     const heads = new Map(
       (
-        db
+        (await db
           .prepare(
             `SELECT id, name, email, deactivated_at IS NOT NULL AS deactivated FROM users WHERE id IN (SELECT ${headColumn} FROM ${table} WHERE id IN (${marks}))`,
           )
-          .all(...ids) as PersonRefRow[]
+          .all(...ids)) as PersonRefRow[]
       ).map((person) => [person.id, toPersonRef(person)]),
     );
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
       key: row.key,
+      ...(head === "lead" ? { isGameDesign: row.is_game_design === 1 } : {}),
       [head]: row.head_id ? (heads.get(row.head_id) ?? null) : null,
       members: (byGroup.get(row.id) ?? []).map(toPersonRef),
     }));
   }
 
-  const select = `SELECT id, name, key, ${headColumn} AS head_id FROM ${table}`;
+  const select = `SELECT id, name, key, ${headColumn} AS head_id${head === "lead" ? ", is_game_design" : ""} FROM ${table}`;
 
   return {
-    list(viewer: UserRow) {
-      return hydrate(
+    async list(viewer: UserRow) {
+      return await hydrate(
         viewer,
-        db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY lower(name)`).all() as GroupRow[],
+        (await db.prepare(`${select} WHERE ${visibleSql(viewer)} ORDER BY lower(name)`).all()) as GroupRow[],
       );
     },
-    get(viewer: UserRow, id: string) {
-      const row = db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id) as GroupRow | undefined;
+    async get(viewer: UserRow, id: string) {
+      const row = (await db.prepare(`${select} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
+        | GroupRow
+        | undefined;
       if (!row) throw new AppError(404, "not_found", `${kind.title} not found`);
-      return hydrate(viewer, [row])[0] as Group;
+      return (await hydrate(viewer, [row]))[0] as Group;
     },
-    create(
+    async create(
       viewer: UserRow,
-      input: { name: string; key?: string | null; headId?: string | null; memberIds?: string[] },
+      input: {
+        name: string;
+        key?: string | null;
+        headId?: string | null;
+        memberIds?: string[];
+        isGameDesign?: boolean;
+      },
     ) {
       const id = randomUUID();
       const now = Date.now();
-      const headId = input.headId ? requireVisiblePeople(db, viewer, [input.headId], `${head}Id`)[0] : null;
-      const members = requireVisiblePeople(db, viewer, input.memberIds ?? [], "memberIds");
+      const headId = input.headId ? (await requireVisiblePeople(db, viewer, [input.headId], `${head}Id`))[0] : null;
+      const members = await requireVisiblePeople(db, viewer, input.memberIds ?? [], "memberIds");
       try {
-        db.transaction(() => {
-          db.prepare(
-            `INSERT INTO ${table} (id, name, key, ${headColumn}, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          ).run(id, input.name.trim(), input.key?.trim() || null, headId ?? null, createdAsTest(viewer), now, now);
-          setMembers(id, members, now);
+        await db.transaction(async () => {
+          await db
+            .prepare(
+              `INSERT INTO ${table} (id, name, key, ${headColumn}, is_test, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(id, input.name.trim(), input.key?.trim() || null, headId ?? null, createdAsTest(viewer), now, now);
+          if (head === "lead" && input.isGameDesign)
+            await db.prepare("UPDATE guilds SET is_game_design=1 WHERE id=?").run(id);
+          await setMembers(id, members, now);
         })();
       } catch (error) {
         if (isUniqueViolation(error))
           throw new AppError(409, "conflict", `${kind.title} with this name or system name already exists`);
         throw error;
       }
-      return this.get(viewer, id);
+      return await this.get(viewer, id);
     },
-    update(
+    async update(
       viewer: UserRow,
       id: string,
-      input: { name?: string; key?: string | null; headId?: string | null; memberIds?: string[] },
+      input: {
+        name?: string;
+        key?: string | null;
+        headId?: string | null;
+        memberIds?: string[];
+        isGameDesign?: boolean;
+      },
     ) {
-      this.get(viewer, id);
+      await this.get(viewer, id);
       const now = Date.now();
       const headId =
         input.headId === undefined || input.headId === null
           ? input.headId
-          : requireVisiblePeople(db, viewer, [input.headId], `${head}Id`)[0];
-      const members = input.memberIds ? requireVisiblePeople(db, viewer, input.memberIds, "memberIds") : undefined;
+          : (await requireVisiblePeople(db, viewer, [input.headId], `${head}Id`))[0];
+      const members = input.memberIds
+        ? await requireVisiblePeople(db, viewer, input.memberIds, "memberIds")
+        : undefined;
       try {
-        db.transaction(() => {
+        await db.transaction(async () => {
+          const access = accessService(db);
+          const admin = access.isAdmin(await access.context(viewer));
+          if (!admin) {
+            // Lock the assignment until the roster change commits, including on PostgreSQL.
+            if (
+              kind.path !== "feature-teams" ||
+              input.headId !== undefined ||
+              input.key !== undefined ||
+              !(
+                await db.prepare("UPDATE feature_teams SET updated_at=? WHERE id=? AND pm_id=?").run(now, id, viewer.id)
+              ).changes
+            )
+              throw new AppError(403, "forbidden", "Only the current PM can edit this team");
+            if (
+              members?.length &&
+              (await db
+                .prepare(
+                  "SELECT 1 FROM users u WHERE u.deactivated_at IS NOT NULL AND u.id IN (" +
+                    members.map(() => "?").join(",") +
+                    ") AND NOT EXISTS (SELECT 1 FROM feature_team_members m WHERE m.team_id=? AND m.user_id=u.id)",
+                )
+                .get(...members, id))
+            )
+              throw new AppError(400, "validation_failed", "Inactive team member");
+          }
           if (input.name !== undefined)
-            db.prepare(`UPDATE ${table} SET name = ? WHERE id = ?`).run(input.name.trim(), id);
+            await db.prepare(`UPDATE ${table} SET name = ? WHERE id = ?`).run(input.name.trim(), id);
           if (input.key !== undefined)
-            db.prepare(`UPDATE ${table} SET key = ? WHERE id = ?`).run(input.key?.trim() || null, id);
-          if (headId !== undefined) db.prepare(`UPDATE ${table} SET ${headColumn} = ? WHERE id = ?`).run(headId, id);
+            await db.prepare(`UPDATE ${table} SET key = ? WHERE id = ?`).run(input.key?.trim() || null, id);
+          if (head === "lead" && input.isGameDesign !== undefined)
+            await db.prepare("UPDATE guilds SET is_game_design=? WHERE id=?").run(+input.isGameDesign, id);
+          if (headId !== undefined)
+            await db.prepare(`UPDATE ${table} SET ${headColumn} = ? WHERE id = ?`).run(headId, id);
           if (members) {
             // Невидимых зрителю участников (тестовых) не трогаем.
-            db.prepare(
-              `DELETE FROM ${membersTable} WHERE ${groupColumn} = ? AND user_id IN (SELECT id FROM users WHERE ${visibleSql(viewer)})`,
-            ).run(id);
-            setMembers(id, members, now);
+            await db
+              .prepare(
+                `DELETE FROM ${membersTable} WHERE ${groupColumn} = ? AND user_id IN (SELECT id FROM users WHERE ${visibleSql(viewer)})`,
+              )
+              .run(id);
+            await setMembers(id, members, now);
           }
-          db.prepare(`UPDATE ${table} SET updated_at = ? WHERE id = ?`).run(now, id);
+          if (admin) await db.prepare(`UPDATE ${table} SET updated_at = ? WHERE id = ?`).run(now, id);
         })();
       } catch (error) {
         if (isUniqueViolation(error))
           throw new AppError(409, "conflict", `${kind.title} with this name or system name already exists`);
         throw error;
       }
-      return this.get(viewer, id);
+      return await this.get(viewer, id);
     },
-    remove(viewer: UserRow, id: string) {
-      this.get(viewer, id);
-      db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+    async remove(viewer: UserRow, id: string) {
+      await this.get(viewer, id);
+      await db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
     },
   };
 
-  function setMembers(groupId: string, userIds: readonly string[], now: number) {
+  async function setMembers(groupId: string, userIds: readonly string[], now: number) {
     const insert = db.prepare(
       `INSERT INTO ${membersTable} (${groupColumn}, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
     );
-    for (const userId of userIds) insert.run(groupId, userId, now);
+    for (const userId of userIds) await insert.run(groupId, userId, now);
   }
 }
 
@@ -191,6 +245,7 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
   return async (app, { db }) => {
     const service = groupService(db, kind);
     const headId = `${kind.head}Id`;
+    const guildProperties = kind.head === "lead" ? { isGameDesign: { type: "boolean" } } : {};
     const groupSchema = {
       type: "object",
       required: ["id", "name", kind.head, "members"],
@@ -199,10 +254,12 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
         name: { type: "string" },
         key: { type: ["string", "null"], description: "Latin system name for TQL: team = Frogs" },
         [kind.head]: { anyOf: [personRefSchema, { type: "null" }] },
+        ...guildProperties,
         members: { type: "array", items: personRefSchema },
       },
     };
     const inputProperties = {
+      ...guildProperties,
       name: nameSchema,
       key: { anyOf: [{ type: "null" }, { type: "string", maxLength: 0 }, { type: "string", pattern: KEY_PATTERN }] },
       [headId]: { type: ["string", "null"], maxLength: 64 },
@@ -210,6 +267,7 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
     };
     const base = `/api/v1/${kind.path}`;
     const write = (body: Record<string, unknown>) => ({
+      ...(kind.head === "lead" && typeof body.isGameDesign === "boolean" ? { isGameDesign: body.isGameDesign } : {}),
       ...(body.name === undefined ? {} : { name: body.name as string }),
       ...(body.key === undefined ? {} : { key: body.key as string | null }),
       ...(body[headId] === undefined ? {} : { headId: body[headId] as string | null }),
@@ -228,7 +286,7 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
           },
         },
       },
-      async (request) => ({ items: service.list(requireAuth(request).user) }),
+      async (request) => ({ items: await service.list(requireAuth(request).user) }),
     );
     app.get(
       `${base}/:id`,
@@ -240,21 +298,21 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
           response: { 200: groupSchema, ...problemResponses },
         },
       },
-      async (request) => service.get(requireAuth(request).user, (request.params as { id: string }).id),
+      async (request) => await service.get(requireAuth(request).user, (request.params as { id: string }).id),
     );
     app.post(
       base,
       {
         schema: {
           tags: [kind.tag],
-          summary: `Create a ${kind.title.toLowerCase()} (superadmin)`,
+          summary: `Create a ${kind.title.toLowerCase()} (application administrator)`,
           body: { type: "object", additionalProperties: false, required: ["name"], properties: inputProperties },
           response: { 201: groupSchema, ...problemResponses },
         },
       },
       async (request, reply) => {
-        const { user } = requireSuperadmin(request);
-        const group = service.create(user, write(request.body as Record<string, unknown>) as { name: string });
+        const { user } = await requireAdministrator(request, db);
+        const group = await service.create(user, write(request.body as Record<string, unknown>) as { name: string });
         request.log.info({ adminId: user.id, [kind.table]: group.id }, `${kind.title} created`);
         return reply.code(201).send(group);
       },
@@ -264,15 +322,19 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
       {
         schema: {
           tags: [kind.tag],
-          summary: `Update name, ${kind.head} or members (superadmin)`,
+          summary:
+            kind.path === "feature-teams"
+              ? "Update team (superadmin or current PM for name and members)"
+              : "Update guild (application administrator)",
           params: idParams,
           body: { type: "object", additionalProperties: false, minProperties: 1, properties: inputProperties },
           response: { 200: groupSchema, ...problemResponses },
         },
       },
       async (request) => {
-        const { user } = requireSuperadmin(request);
-        return service.update(
+        const { user } = requireAuth(request);
+        if (user.role === "superadmin" || kind.path !== "feature-teams") await requireAdministrator(request, db);
+        return await service.update(
           user,
           (request.params as { id: string }).id,
           write(request.body as Record<string, unknown>),
@@ -284,14 +346,14 @@ export function groupRoutes(kind: GroupKind): FastifyPluginAsync<{ db: Database 
       {
         schema: {
           tags: [kind.tag],
-          summary: `Delete a ${kind.title.toLowerCase()} (superadmin)`,
+          summary: `Delete a ${kind.title.toLowerCase()} (application administrator)`,
           params: idParams,
           response: { 204: { type: "null" }, ...problemResponses },
         },
       },
       async (request, reply) => {
-        const { user } = requireSuperadmin(request);
-        service.remove(user, (request.params as { id: string }).id);
+        const { user } = await requireAdministrator(request, db);
+        await service.remove(user, (request.params as { id: string }).id);
         return reply.code(204).send();
       },
     );

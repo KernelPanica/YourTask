@@ -101,8 +101,14 @@ export interface TaigaImport {
 
 export interface TaigaOptions {
   namespace?: string;
-  projectMap?: Record<string, { spaceSlug: string; typeKey?: string; archiveReason?: "unmarked" | "postponed" }>;
+  /** Create isolated spaces from explicit project-name mappings; never copy access grants. */
+  createSpaces?: boolean;
+  projectMap?: Record<
+    string,
+    { spaceSlug: string; spaceName?: string; typeKey?: string; archiveReason?: "unmarked" | "postponed" }
+  >;
   typeMap?: Record<string, string>;
   priorWork?: { hypotheses?: "tag" | "archive"; production?: "tag" | "archive" };
+  statusByType?: Record<string, Record<string, Record<string, string>>>;
   statusMap?: Record<string, Record<string, string>>;
 }

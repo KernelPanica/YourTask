@@ -75,6 +75,57 @@ async function upload(user: Client, key: string, name: string, data: Buffer) {
 }
 
 describe("attachments (R-2.24)", () => {
+  test("cleanup rechecks expiry at deletion and preserves a concurrent resume and its bytes", async () => {
+    const bug = await ticket();
+    const start = async (name: string) => {
+      const response = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+        name,
+        size: PNG.length,
+      });
+      expect(response.status).toBe(201);
+      return response.body.id;
+    };
+    const resumed = await start("resumed.png");
+    const expired = await start("expired.png");
+    const part = (id: string) => join(config.attachmentsPath, "uploads", `${id}.part`);
+    const prepare = app.db.prepare.bind(app.db);
+    await prepare("UPDATE attachment_uploads SET updated_at=1 WHERE id IN (?,?)").run(resumed, expired);
+    let updated = false;
+    const resume = async () => {
+      updated = true;
+      const result = await chunk(admin, resumed, 0, PNG.subarray(0, 40));
+      expect(result.status).toBe(200);
+    };
+    // Let another writer commit just before cleanup's deletion, after the old
+    // implementation would already have selected its list of stale IDs.
+    const pause = vi.spyOn(app.db, "prepare").mockImplementation((sql: string) => {
+      const stmt = prepare(sql);
+      if (updated || !sql.startsWith("DELETE FROM attachment_uploads")) return stmt;
+      const all = stmt.all.bind(stmt);
+      const run = stmt.run.bind(stmt);
+      return Object.assign(stmt, {
+        all: async (...args: unknown[]) => {
+          await resume();
+          return all(...args);
+        },
+        run: async (...args: unknown[]) => {
+          await resume();
+          return run(...args);
+        },
+      });
+    });
+    try {
+      await start("next.png");
+    } finally {
+      pause.mockRestore();
+    }
+    expect(updated).toBe(true);
+    expect(await readFile(part(resumed))).toEqual(PNG.subarray(0, 40));
+    await expect(readFile(part(expired))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await prepare("SELECT id FROM attachment_uploads WHERE id=?").get(expired)).toBeUndefined();
+    expect((await chunk(admin, resumed, 40, PNG.subarray(40))).body.attachment).toMatchObject({ name: "resumed.png" });
+  });
+
   test("a screenshot is attached, listed, shown inline with safe headers and recorded in the history; deleting too", async () => {
     const bug = await ticket();
     const done = await upload(admin, bug.key, "../../скриншот <камера>.png", PNG);
@@ -148,24 +199,56 @@ describe("attachments (R-2.24)", () => {
     expect((await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`)).items).toHaveLength(1);
   });
 
+  test("completed chunk retries conflict only for their owner and preserve published bytes", async () => {
+    const bug = await ticket();
+    const started = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+      name: "retry.png",
+      size: PNG.length,
+    });
+    const completed = await chunk(admin, started.body.id, 0, PNG);
+    expect(completed.status).toBe(200);
+    const retry = await chunk(admin, started.body.id, 0, PNG);
+    expect(retry.status).toBe(409);
+    expect(retry.body.offset).toBe(PNG.length);
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const unrelated = await chunk(anna, started.body.id, 0, PNG);
+    expect(unrelated.status).toBe(404);
+    expect(unrelated.body.offset).toBeUndefined();
+    expect((await admin.request("GET", completed.body.attachment!.url)).rawPayload).toEqual(PNG);
+    expect((await send(admin, "DELETE", `/api/v1/uploads/${started.body.id}`)).status).toBe(404);
+  });
+
+  test("chunks after cancellation remain unknown uploads", async () => {
+    const bug = await ticket();
+    const started = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+      name: "cancelled.png",
+      size: PNG.length,
+    });
+    expect((await send(admin, "DELETE", `/api/v1/uploads/${started.body.id}`)).status).toBe(204);
+    const retry = await chunk(admin, started.body.id, 0, PNG);
+    expect(retry.status).toBe(404);
+    expect(retry.body.offset).toBeUndefined();
+    expect((await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`)).items).toEqual([]);
+  });
+
   test("cancellation while the completed file is being finalized prevents publication", async () => {
     const bug = await ticket();
     const started = await send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
       name: "cancel.png",
       size: PNG.length,
     });
-    const viewer = app.db
+    const viewer = (await app.db
       .prepare(
         'SELECT *, is_test AS "isTest" FROM users WHERE id = (SELECT user_id FROM attachment_uploads WHERE id = ?)',
       )
-      .get(started.body.id) as UserRow;
+      .get(started.body.id)) as UserRow;
     const service = attachmentService(app.db, config.attachmentsPath, config.ticketKeyPrefix);
     const pending = service.chunk(viewer, started.body.id, 0, PNG);
     const rejected = expect(pending).rejects.toMatchObject({ status: 404, code: "not_found" });
     await service.cancel(viewer, started.body.id);
     await rejected;
-    expect(service.list(viewer, bug.key)).toEqual([]);
-    expect(app.db.prepare("SELECT id FROM attachment_uploads WHERE id = ?").get(started.body.id)).toBeUndefined();
+    expect(await service.list(viewer, bug.key)).toEqual([]);
+    expect(await app.db.prepare("SELECT id FROM attachment_uploads WHERE id = ?").get(started.body.id)).toBeUndefined();
   });
 
   test("a database error during publication restores the complete upload part", async () => {
@@ -186,7 +269,7 @@ describe("attachments (R-2.24)", () => {
       fault.mockRestore();
     }
     expect(await readFile(join(config.attachmentsPath, "uploads", `${started.body.id}.part`))).toEqual(PNG);
-    expect(app.db.prepare("SELECT received FROM attachment_uploads WHERE id = ?").get(started.body.id)).toEqual({
+    expect(await app.db.prepare("SELECT received FROM attachment_uploads WHERE id = ?").get(started.body.id)).toEqual({
       received: PNG.length,
     });
     expect((await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`)).items).toEqual([]);

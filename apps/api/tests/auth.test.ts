@@ -26,6 +26,7 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
     });
     expect(body.session).toMatchObject({ method: "password", mfa: false });
     expect(body.csrfToken).toEqual(expect.any(String));
+    expect(body.accentAccount).toBe("ys-test-anna");
   });
 
   test("linked Google account signs in; an unlinked one does not", async () => {
@@ -147,7 +148,7 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
       login: "anna",
       password: TEST_PASSWORD,
     });
-    app.db.prepare("UPDATE auth_flows SET return_to = '//evil.test'").run();
+    await app.db.prepare("UPDATE auth_flows SET return_to = '//evil.test'").run();
     const callback = await user.request("GET", location(response));
     expect(location(callback)).toBe("/");
     expect((await me(user)).statusCode).toBe(200);
@@ -164,7 +165,7 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
       login: "anna",
       password: TEST_PASSWORD,
     });
-    app.db.prepare("UPDATE auth_flows SET expires_at = 1").run();
+    await app.db.prepare("UPDATE auth_flows SET expires_at = 1").run();
     const callback = await user.request("GET", location(response));
     expect(location(callback)).toBe("/login?" + new URLSearchParams({ error: "login_expired", returnTo }));
     expect((await me(user)).statusCode).toBe(401);

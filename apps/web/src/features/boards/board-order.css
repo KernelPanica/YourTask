@@ -1,0 +1,116 @@
+/* Indicate the destination without moving the card or the column heading under the pointer. */
+.board-page .board-zone.board-zone--blocked,
+.board-page .board-cell.board-cell--cannot {
+  opacity: 1;
+  background-color: var(--yw-rack);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 7px,
+    color-mix(in srgb, var(--yw-ink) 10%, transparent) 7px 9px
+  );
+}
+.board-page .board-cell--cannot .board-card {
+  opacity: 0.78;
+}
+.board-page .board-cell--cannot .board-card.is-dragging {
+  opacity: 0.42;
+}
+.board-page .board-cell--cannot.board-cell--over {
+  outline: 1px solid var(--yw-hard);
+  outline-offset: -1px;
+}
+.board-page .board-card:is(.board-card--drop-swap, .board-card--drop-before, .board-card--drop-after) {
+  position: relative;
+  box-shadow: none;
+}
+.board-page .board-card--drop-swap {
+  outline: 2px solid var(--yw-tint);
+  outline-offset: 1px;
+}
+.board-page .board-card--drop-swap .board-card__footer {
+  position: relative;
+}
+.board-page .board-card--drop-swap .board-card__footer > :not(.board-card__swap) {
+  opacity: 0;
+}
+.board-page .board-card__swap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--yw-tint);
+  pointer-events: none;
+}
+.board-page .board-card:is(.board-card--drop-before, .board-card--drop-after)::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  height: 3px;
+  inset-inline: 0;
+  background: var(--yw-tint);
+  border-radius: 8px;
+}
+.board-page .board-card--drop-before::after {
+  top: -5px;
+}
+.board-page .board-card--drop-after::after {
+  bottom: -5px;
+}
+.board-order-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(112px, auto);
+  gap: 7px 12px;
+  align-items: center;
+  font-size: 14px;
+}
+.board-view-panel .board-order-control .board-select {
+  max-width: 100%;
+  min-width: 0;
+  width: 100%;
+}
+.board-order-control :is(small, p) {
+  grid-column: 1 / -1;
+  color: var(--yw-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.board-order-control [role="alert"] {
+  color: var(--yw-red);
+}
+.board-chooser__reorder {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.board-chooser__reorder button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--yw-ink);
+  background: var(--yw-face);
+  border: 1px solid var(--yw-line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.board-chooser__reorder button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.board-chooser__reorder button:enabled:hover {
+  background-color: var(--yw-sel);
+}
+@media (pointer: coarse) {
+  .board-chooser__reorder button,
+  .board-view-panel .board-order-control .board-select {
+    min-height: 44px;
+  }
+}

@@ -251,32 +251,21 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     expect(page.body).toContain("ys-test-anna");
   });
 
-  test("viewing lenses never borrow the real user's Wiki metadata or access requests", async () => {
+  test("Wiki metadata and access requests are scoped to the signed-in user", async () => {
     const { create } = await kit();
-    const story = await create("Lens Wiki privacy");
+    const story = await create("Wiki privacy");
     const added = await send<{ items: WebLink[] }>(admin, "POST", `/api/v1/tickets/${story.key}/web-links`, {
       url: wikiUrl("tech-camera"),
     });
     const linkId = added.body.items[0]!.id;
     expect(added.body.items[0]?.title).toBe("ТехГДД: камера");
-    const anna = app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-anna'").get() as {
-      id: string;
-    };
-    for (const lens of [
-      { kind: "person", id: anna.id, show: true },
-      { kind: "profile", id: "profile-member", show: true },
-    ]) {
-      expect((await send(admin, "PUT", "/api/v1/me/lens", lens)).status).toBe(204);
-      const seen = await items(admin, story.key);
-      expect(seen[0]).toMatchObject({ title: null, document: null, unavailable: "sign_in_again" });
-      expect(JSON.stringify(seen)).not.toContain("ТехГДД");
-      expect((await send(admin, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBeGreaterThanOrEqual(
-        400,
-      );
-      expect((await send(admin, "DELETE", "/api/v1/me/lens")).status).toBe(204);
-    }
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const seen = await items(anna, story.key);
+    expect(seen[0]).toMatchObject({ title: null, document: { access: "none", state: "unavailable" } });
+    expect(JSON.stringify(seen)).not.toContain("ТехГДД");
+    expect((await send(anna, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBe(200);
     expect((await items(admin, story.key))[0]?.title).toBe("ТехГДД: камера");
-    expect(app.db.prepare("SELECT count(*) AS n FROM yourwiki_access_requests").get()).toEqual({ n: 0 });
+    expect(await app.db.prepare("SELECT count(*) AS n FROM yourwiki_access_requests").get()).toEqual({ n: 1 });
   });
 
   test("a link to an outside site shows the page title", async () => {
@@ -319,13 +308,11 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     const address = await app.listen({ port: 0, host: "127.0.0.1" });
     const store = new SessionStore(orm(app.db), testConfig().secretKey, 168);
     const adminId = (
-      app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-admin'").get() as { id: string }
+      (await app.db.prepare("SELECT id FROM users WHERE yourspace_subject = 'ys-test-admin'").get()) as { id: string }
     ).id;
-    const row = orm(app.db)
-      .select()
-      .from(sessions)
-      .all()
-      .find((item) => item.userId === adminId && item.yourspaceToken) as typeof sessions.$inferSelect;
+    const row = (await orm(app.db).select().from(sessions).all()).find(
+      (item) => item.userId === adminId && item.yourspaceToken,
+    ) as typeof sessions.$inferSelect;
     const token = store.yourspaceToken(row);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(row.yourspaceToken).not.toContain(token as string);

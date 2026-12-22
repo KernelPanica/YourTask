@@ -18,7 +18,7 @@ import {
 import { Badge, Button, Card, Input, Select } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
-import { Notice, PageHeader, ReadOnlyNote, useErrorText, useIsSuperadmin } from "../directory/shared";
+import { Notice, PageHeader, ReadOnlyNote, useErrorText, useCanAdministerTask } from "../directory/shared";
 import { lines, Textarea } from "./shared";
 
 /** Поля тикетов (R-2.5, YT-04): список и конструктор. */
@@ -26,7 +26,7 @@ export function FieldsPage() {
   const { t } = useI18n();
   const fields = useFields();
   const types = useTicketTypes();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const usedBy = (field: TicketField) =>
     (types.data?.items ?? []).filter((type) => type.fieldIds.includes(field.id)).map((type) => type.name);
   return (
@@ -211,7 +211,7 @@ export function FieldPage() {
 /** Маска поля (R-2.20): от каких профилей поле скрыто. Видно, если хотя бы один профиль человека у тикета не скрывает его. */
 function FieldMask({ fieldId }: { fieldId: string }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const profiles = useProfiles();
   const masks = useMasks();
   const save = useSetMask(fieldId);
@@ -255,7 +255,7 @@ function FieldMask({ fieldId }: { fieldId: string }) {
 
 function FieldForm({ field }: { field: TicketField }) {
   const { t } = useI18n();
-  const isSuperadmin = useIsSuperadmin();
+  const isSuperadmin = useCanAdministerTask();
   const update = useUpdateField();
   const remove = useDeleteField();
   const types = useTicketTypes();

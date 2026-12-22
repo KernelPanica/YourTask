@@ -149,7 +149,7 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
   const { uploads, add, dismiss } = useTicketUploads(ticket.key);
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  const canUpload = ticket.permissions.comment;
+  const canUpload = ticket.permissions.attach === true;
 
   // Вставка из буфера на странице тикета, когда курсор не в поле ввода (там вставку обрабатывает само поле).
   useEffect(() => {

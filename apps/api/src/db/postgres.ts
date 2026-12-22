@@ -1,42 +1,37 @@
-import { PostgresTransport, type PostgresResult } from "./sdk-postgres-transport.js";
-export type { PostgresResult } from "./sdk-postgres-transport.js";
+import type { Connection, Prepared, Transaction } from "./connection.js";
+import { PostgresTransport, type PostgresResult } from "@yourworkspace/postgres/async-transport";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+export type { PostgresResult } from "@yourworkspace/postgres/async-transport";
 
-// Native synchronous repository bridge. Only positional markers are converted;
+// Native asynchronous PostgreSQL adapter. Only positional markers are converted;
 // repositories select PostgreSQL SQL explicitly. Failed statements are never retried.
 
 function placeholders(sql: string) {
+  // PostgreSQL JSON existence uses ?|. Keep it intact, while ?|| is a binding followed by concatenation.
   let n = 0;
-  return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?/g, (token) => (token === "?" ? "$" + ++n : token));
+  return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?\|(?!\|)|\?/g, (token) => (token === "?" ? "$" + ++n : token));
 }
 export interface PostgresOptions {
   driverModule?: string;
 }
-export class PostgresDatabase {
+export class PostgresDatabase implements Connection {
   readonly dialect = "postgres";
   private readonly transport: PostgresTransport;
-  private depth = 0;
-  private pin: string | undefined;
   constructor(url: string, options: PostgresOptions = {}) {
     this.transport = new PostgresTransport({
       url,
-      module: options.driverModule ?? import.meta.resolve("pg"),
+      module: options.driverModule ?? pathToFileURL(createRequire(import.meta.url).resolve("pg")).href,
       numericOids: [20],
     });
-    try {
-      this.query("SELECT 1");
-    } catch (error) {
-      void this.close();
-      throw error;
-    }
   }
-  query(text: string, values: unknown[] = [], options: { timeoutMs?: number } = {}): PostgresResult {
-    return this.transport.query(text, values, options.timeoutMs, this.depth ? this.pin : undefined, this.depth > 0);
+  query(text: string, values: unknown[] = [], options: { timeoutMs?: number } = {}): Promise<PostgresResult> {
+    return this.transport.query(text, values, options.timeoutMs);
   }
-  exec(sql: string) {
-    this.query(sql);
-    return this;
+  async exec(sql: string) {
+    await this.query(sql);
   }
-  prepare(sql: string) {
+  prepare(sql: string): Prepared {
     const query = placeholders(sql),
       execute = this.query.bind(this);
     let raw = false,
@@ -46,21 +41,21 @@ export class PostgresDatabase {
         throw new Error("SQLite-only query requires explicit PostgreSQL migration");
       return execute(query, args.length === 1 && Array.isArray(args[0]) ? args[0] : args);
     };
-    const rows = (args: unknown[]) => {
-      const result = run(args);
+    const rows = async (args: unknown[]) => {
+      const result = await run(args);
       return result.rows.map((row) =>
         pluck ? row[0] : raw ? row : Object.fromEntries(result.fields.map((field, i) => [field, row[i]])),
       );
     };
-    const statement = {
-      run(...args: unknown[]) {
-        return { changes: run(args).changes, lastInsertRowid: 0 };
+    const statement: Prepared = {
+      async run(...args: unknown[]) {
+        return { changes: (await run(args)).changes, lastInsertRowid: 0 };
       },
       all(...args: unknown[]) {
         return rows(args);
       },
-      get(...args: unknown[]) {
-        return rows(args)[0];
+      async get(...args: unknown[]) {
+        return (await rows(args))[0];
       },
       raw(value = true) {
         raw = value;
@@ -73,35 +68,15 @@ export class PostgresDatabase {
     };
     return statement;
   }
-  transaction<T, A extends unknown[]>(callback: (...args: A) => T) {
-    const run = (...args: A): T => {
-      const level = this.depth,
-        savepoint = "yourtask_" + level;
-      const begin = this.query(level ? "SAVEPOINT " + savepoint : "BEGIN");
-      if (!level) this.pin = begin.connection;
-      this.depth = level + 1;
-      try {
-        const result = callback(...args);
-        if (result && typeof (result as { then?: unknown }).then === "function")
-          throw new Error("Synchronous transaction cannot return a promise");
-        this.query(level ? "RELEASE SAVEPOINT " + savepoint : "COMMIT");
-        return result;
-      } catch (error) {
-        // A failed rollback must not hide an ambiguous COMMIT or the original failure.
-        try {
-          this.query(level ? "ROLLBACK TO SAVEPOINT " + savepoint : "ROLLBACK");
-        } catch {}
-        throw error;
-      } finally {
-        this.depth = level;
-        if (!level) this.pin = undefined;
-      }
-    };
-    run.deferred = run.immediate = run.exclusive = run;
-    return run;
+  transaction<T, A extends unknown[]>(
+    callback: (...args: A) => T | Promise<T>,
+    options: { timeoutMs?: number } = {},
+  ): Transaction<T, A> {
+    const run = (...args: A) => this.transport.transaction(() => callback(...args), options);
+    return Object.assign(run, { immediate: run, deferred: run, exclusive: run });
   }
   get inTransaction() {
-    return this.depth > 0;
+    return this.transport.inTransaction;
   }
   close() {
     return this.transport.close();

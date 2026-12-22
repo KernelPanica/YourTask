@@ -13,7 +13,7 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkUpload, FILE_KINDS, isBuiltInFileKind, kindFromName, type AttachmentSettings } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
-import { safeName } from "../attachments/routes.js";
+import { safeName } from "../attachments/names.js";
 import { sniff } from "../attachments/sniff.js";
 import { historyService } from "../tickets/history.js";
 import type { ImportEntry, ReportImport, TaigaAttachment } from "./model.js";
@@ -91,14 +91,14 @@ function bytesOf(attachment: TaigaAttachment, options: AttachmentImportOptions, 
 }
 
 /** Publish new random files before the SQLite commit; failures remove them and preserve prior files. */
-export function writeTaigaAttachments(
+export async function writeTaigaAttachments(
   db: Database,
   attachments: readonly TaigaAttachment[],
   ticketIds: ReadonlyMap<string, string>,
   storageRoot: string,
   report: ReportImport,
   options: AttachmentImportOptions = {},
-): void {
+): Promise<void> {
   if (db.inTransaction) throw new Error("Attachment import must own its database transaction");
   const createdFiles: string[] = [];
   const obsoleteFiles: { path: string; sourceKey: string }[] = [];
@@ -110,197 +110,217 @@ export function writeTaigaAttachments(
     return join(root, "files", key.slice(0, 2), key);
   };
   try {
-    db.transaction(() => {
-      const now = Date.now();
-      const settingsRow = db.prepare("SELECT * FROM attachment_settings WHERE id = 1").get() as {
-        max_file_bytes: number;
-        max_ticket_bytes: number;
-        max_space_bytes: number;
-        allowed: string;
-        custom_types: string;
-      };
-      const settings: AttachmentSettings = {
-        maxFileBytes: settingsRow.max_file_bytes,
-        maxTicketBytes: settingsRow.max_ticket_bytes,
-        maxSpaceBytes: settingsRow.max_space_bytes,
-        allowed: JSON.parse(settingsRow.allowed),
-        customTypes: JSON.parse(settingsRow.custom_types),
-        updatedAt: "",
-      };
-      const sum = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number | null }).n ?? 0;
-      for (const attachment of attachments) {
-        const ticketId = ticketIds.get(attachment.ticketKey);
-        const ticket = ticketId
-          ? (db
-              .prepare(
-                "SELECT id, space_id FROM tickets WHERE id = ? AND deleted_at IS NULL AND purged_at IS NULL AND is_test = 0",
-              )
-              .get(ticketId) as { id: string; space_id: string } | undefined)
-          : undefined;
-        if (!ticket) {
-          loss(attachment.sourceKey, "Attachment ticket is missing, deleted, or unavailable");
-          continue;
-        }
-        const imported = db
-          .prepare("SELECT target_id, fingerprint FROM import_records WHERE kind = 'attachment' AND source_key = ?")
-          .get(attachment.sourceKey) as { target_id: string; fingerprint: string } | undefined;
-        const prior = imported
-          ? (db.prepare("SELECT * FROM attachments WHERE id = ?").get(imported.target_id) as
-              | StoredAttachment
-              | undefined)
-          : undefined;
-        if (imported && (!prior || snapshot(prior) !== imported.fingerprint)) {
-          loss(attachment.sourceKey, "Local attachment was changed or removed; source replacement requires review");
-          continue;
-        }
-        if (prior) {
-          try {
-            if (digest(readFileSync(fileOf(prior.storage_key, options.existingStorageRoot))) !== prior.sha256) {
-              loss(attachment.sourceKey, "Stored attachment bytes changed locally; source replacement requires review");
+    await db
+      .transaction(async () => {
+        const now = Date.now();
+        const settingsRow = (await db.prepare("SELECT * FROM attachment_settings WHERE id = 1").get()) as {
+          max_file_bytes: number;
+          max_ticket_bytes: number;
+          max_space_bytes: number;
+          allowed: string;
+          custom_types: string;
+        };
+        const settings: AttachmentSettings = {
+          maxFileBytes: settingsRow.max_file_bytes,
+          maxTicketBytes: settingsRow.max_ticket_bytes,
+          maxSpaceBytes: settingsRow.max_space_bytes,
+          allowed: JSON.parse(settingsRow.allowed),
+          customTypes: JSON.parse(settingsRow.custom_types),
+          updatedAt: "",
+        };
+        // PostgreSQL returns SUM(bigint) as text. Convert before adding pending uploads.
+        const sum = async (sql: string, ...args: unknown[]) =>
+          Number(((await db.prepare(sql).get(...args)) as { n: string | number | null }).n ?? 0);
+        for (const attachment of attachments) {
+          const ticketId = ticketIds.get(attachment.ticketKey);
+          const ticket = ticketId
+            ? ((await db
+                .prepare(
+                  "SELECT id, space_id FROM tickets WHERE id = ? AND deleted_at IS NULL AND purged_at IS NULL AND is_test = 0",
+                )
+                .get(ticketId)) as { id: string; space_id: string } | undefined)
+            : undefined;
+          if (!ticket) {
+            loss(attachment.sourceKey, "Attachment ticket is missing, deleted, or unavailable");
+            continue;
+          }
+          const imported = (await db
+            .prepare("SELECT target_id, fingerprint FROM import_records WHERE kind = 'attachment' AND source_key = ?")
+            .get(attachment.sourceKey)) as { target_id: string; fingerprint: string } | undefined;
+          const prior = imported
+            ? ((await db.prepare("SELECT * FROM attachments WHERE id = ?").get(imported.target_id)) as
+                | StoredAttachment
+                | undefined)
+            : undefined;
+          if (imported && (!prior || snapshot(prior) !== imported.fingerprint)) {
+            loss(attachment.sourceKey, "Local attachment was changed or removed; source replacement requires review");
+            continue;
+          }
+          if (prior) {
+            try {
+              if (digest(readFileSync(fileOf(prior.storage_key, options.existingStorageRoot))) !== prior.sha256) {
+                loss(
+                  attachment.sourceKey,
+                  "Stored attachment bytes changed locally; source replacement requires review",
+                );
+                continue;
+              }
+            } catch {
+              loss(attachment.sourceKey, "Stored attachment file is unavailable; source replacement requires review");
               continue;
             }
-          } catch {
-            loss(attachment.sourceKey, "Stored attachment file is unavailable; source replacement requires review");
+          }
+          let bytes: Buffer;
+          try {
+            bytes = bytesOf(attachment, options, settings.maxFileBytes);
+          } catch (error) {
+            if (
+              error instanceof InvalidAttachment ||
+              (error &&
+                typeof error === "object" &&
+                "code" in error &&
+                ["ENOENT", "ELOOP", "EACCES", "EISDIR"].includes(String(error.code)))
+            ) {
+              loss(
+                attachment.sourceKey,
+                error instanceof InvalidAttachment ? error.message : "Manifest file unavailable",
+              );
+              continue;
+            }
+            throw error;
+          }
+          if (attachment.size !== undefined && attachment.size !== bytes.length) {
+            loss(attachment.sourceKey, "Declared attachment size differs from actual bytes");
             continue;
           }
-        }
-        let bytes: Buffer;
-        try {
-          bytes = bytesOf(attachment, options, settings.maxFileBytes);
-        } catch (error) {
+          const name = safeName(attachment.name);
+          const kind = kindFromName(name, settings.customTypes);
+          const used = {
+            ticket:
+              (await sum("SELECT sum(size) n FROM attachments WHERE ticket_id = ?", ticket.id)) +
+              (await sum("SELECT sum(size) n FROM attachment_uploads WHERE ticket_id = ?", ticket.id)) -
+              (prior?.ticket_id === ticket.id ? prior.size : 0),
+            space:
+              (await sum(
+                "SELECT sum(a.size) n FROM attachments a JOIN tickets t ON t.id = a.ticket_id WHERE t.space_id = ?",
+                ticket.space_id,
+              )) +
+              (await sum(
+                "SELECT sum(a.size) n FROM attachment_uploads a JOIN tickets t ON t.id = a.ticket_id WHERE t.space_id = ?",
+                ticket.space_id,
+              )) -
+              (prior?.ticket_id === ticket.id ? prior.size : 0),
+          };
+          const refusal = checkUpload(settings, { name, size: bytes.length }, used);
+          if (refusal || !kind) {
+            loss(attachment.sourceKey, `Attachment refused by configured policy: ${refusal?.reason ?? "type"}`);
+            continue;
+          }
+          const head = bytes.subarray(0, 4096);
           if (
-            error instanceof InvalidAttachment ||
-            (error &&
-              typeof error === "object" &&
-              "code" in error &&
-              ["ENOENT", "ELOOP", "EACCES", "EISDIR"].includes(String(error.code)))
+            isBuiltInFileKind(kind)
+              ? !sniff(head).includes(kind)
+              : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"))
           ) {
-            loss(
-              attachment.sourceKey,
-              error instanceof InvalidAttachment ? error.message : "Manifest file unavailable",
-            );
+            loss(attachment.sourceKey, "Attachment content does not match an allowed file type");
             continue;
           }
-          throw error;
-        }
-        if (attachment.size !== undefined && attachment.size !== bytes.length) {
-          loss(attachment.sourceKey, "Declared attachment size differs from actual bytes");
-          continue;
-        }
-        const name = safeName(attachment.name);
-        const kind = kindFromName(name, settings.customTypes);
-        const used = {
-          ticket:
-            sum("SELECT sum(size) n FROM attachments WHERE ticket_id = ?", ticket.id) +
-            sum("SELECT sum(size) n FROM attachment_uploads WHERE ticket_id = ?", ticket.id) -
-            (prior?.ticket_id === ticket.id ? prior.size : 0),
-          space:
-            sum(
-              "SELECT sum(a.size) n FROM attachments a JOIN tickets t ON t.id = a.ticket_id WHERE t.space_id = ?",
-              ticket.space_id,
-            ) +
-            sum(
-              "SELECT sum(a.size) n FROM attachment_uploads a JOIN tickets t ON t.id = a.ticket_id WHERE t.space_id = ?",
-              ticket.space_id,
-            ) -
-            (prior?.ticket_id === ticket.id ? prior.size : 0),
-        };
-        const refusal = checkUpload(settings, { name, size: bytes.length }, used);
-        if (refusal || !kind) {
-          loss(attachment.sourceKey, `Attachment refused by configured policy: ${refusal?.reason ?? "type"}`);
-          continue;
-        }
-        const head = bytes.subarray(0, 4096);
-        if (
-          isBuiltInFileKind(kind)
-            ? !sniff(head).includes(kind)
-            : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"))
-        ) {
-          loss(attachment.sourceKey, "Attachment content does not match an allowed file type");
-          continue;
-        }
-        const person = attachment.authorKey
-          ? (db
-              .prepare("SELECT target_id FROM import_records WHERE kind = 'person' AND source_key = ?")
-              .get(attachment.authorKey) as { target_id: string } | undefined)
-          : undefined;
-        if (attachment.authorKey && !person) loss(attachment.sourceKey, "Historical uploader could not be mapped");
-        const next = {
-          ticket_id: ticket.id,
-          name,
-          kind,
-          mime: isBuiltInFileKind(kind) ? FILE_KINDS[kind].mime : "application/octet-stream",
-          sha256: digest(bytes),
-          size: bytes.length,
-          created_at: attachment.createdAt ?? prior?.created_at ?? now,
-          uploaded_by: person?.target_id ?? null,
-        };
-        const hash = snapshot(next);
-        if (prior && imported?.fingerprint === hash) {
-          entries.push({ kind: "attachment", sourceKey: attachment.sourceKey, state: "unchanged", targetId: prior.id });
-          continue;
-        }
-        if (name !== attachment.name)
-          loss(attachment.sourceKey, "Attachment display name normalized by existing filename policy");
-        const id = prior?.id ?? randomUUID();
-        const storageKey = randomUUID();
-        const path = fileOf(storageKey);
-        mkdirSync(join(storageRoot, "files", storageKey.slice(0, 2)), { recursive: true });
-        createdFiles.push(path);
-        writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
-        if (prior) {
-          db.prepare(
-            "UPDATE attachments SET ticket_id = ?, name = ?, kind = ?, mime = ?, size = ?, sha256 = ?, storage_key = ?, uploaded_by = ?, created_at = ? WHERE id = ?",
-          ).run(
-            next.ticket_id,
-            next.name,
-            next.kind,
-            next.mime,
-            next.size,
-            next.sha256,
-            storageKey,
-            next.uploaded_by,
-            next.created_at,
-            id,
+          const person = attachment.authorKey
+            ? ((await db
+                .prepare("SELECT target_id FROM import_records WHERE kind = 'person' AND source_key = ?")
+                .get(attachment.authorKey)) as { target_id: string } | undefined)
+            : undefined;
+          if (attachment.authorKey && !person) loss(attachment.sourceKey, "Historical uploader could not be mapped");
+          const next = {
+            ticket_id: ticket.id,
+            name,
+            kind,
+            mime: isBuiltInFileKind(kind) ? FILE_KINDS[kind].mime : "application/octet-stream",
+            sha256: digest(bytes),
+            size: bytes.length,
+            created_at: attachment.createdAt ?? prior?.created_at ?? now,
+            uploaded_by: person?.target_id ?? null,
+          };
+          const hash = snapshot(next);
+          if (prior && imported?.fingerprint === hash) {
+            entries.push({
+              kind: "attachment",
+              sourceKey: attachment.sourceKey,
+              state: "unchanged",
+              targetId: prior.id,
+            });
+            continue;
+          }
+          if (name !== attachment.name)
+            loss(attachment.sourceKey, "Attachment display name normalized by existing filename policy");
+          const id = prior?.id ?? randomUUID();
+          const storageKey = randomUUID();
+          const path = fileOf(storageKey);
+          mkdirSync(join(storageRoot, "files", storageKey.slice(0, 2)), { recursive: true });
+          createdFiles.push(path);
+          writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
+          if (prior) {
+            await db
+              .prepare(
+                "UPDATE attachments SET ticket_id = ?, name = ?, kind = ?, mime = ?, size = ?, sha256 = ?, storage_key = ?, uploaded_by = ?, created_at = ? WHERE id = ?",
+              )
+              .run(
+                next.ticket_id,
+                next.name,
+                next.kind,
+                next.mime,
+                next.size,
+                next.sha256,
+                storageKey,
+                next.uploaded_by,
+                next.created_at,
+                id,
+              );
+            if (!options.existingStorageRoot)
+              obsoleteFiles.push({ path: fileOf(prior.storage_key), sourceKey: attachment.sourceKey });
+            await db
+              .prepare(
+                "UPDATE import_records SET fingerprint = ?, imported_at = ? WHERE kind = 'attachment' AND source_key = ?",
+              )
+              .run(hash, now, attachment.sourceKey);
+          } else {
+            await db
+              .prepare(
+                "INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                id,
+                next.ticket_id,
+                next.name,
+                next.kind,
+                next.mime,
+                next.size,
+                next.sha256,
+                storageKey,
+                next.uploaded_by,
+                next.created_at,
+              );
+            await db
+              .prepare(
+                "INSERT INTO import_records (kind, source_key, target_id, fingerprint, imported_at) VALUES ('attachment', ?, ?, ?, ?)",
+              )
+              .run(attachment.sourceKey, id, hash, now);
+          }
+          await historyService(db).record(
+            ticket.id,
+            { id: next.uploaded_by, name: null, source: "system", detail: "import:taiga:attachment" },
+            [{ field: "attachments", from: prior ? { raw: id, text: prior.name } : null, to: { raw: id, text: name } }],
+            attachment.createdAt ?? now,
           );
-          if (!options.existingStorageRoot)
-            obsoleteFiles.push({ path: fileOf(prior.storage_key), sourceKey: attachment.sourceKey });
-          db.prepare(
-            "UPDATE import_records SET fingerprint = ?, imported_at = ? WHERE kind = 'attachment' AND source_key = ?",
-          ).run(hash, now, attachment.sourceKey);
-        } else {
-          db.prepare(
-            "INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          ).run(
-            id,
-            next.ticket_id,
-            next.name,
-            next.kind,
-            next.mime,
-            next.size,
-            next.sha256,
-            storageKey,
-            next.uploaded_by,
-            next.created_at,
-          );
-          db.prepare(
-            "INSERT INTO import_records (kind, source_key, target_id, fingerprint, imported_at) VALUES ('attachment', ?, ?, ?, ?)",
-          ).run(attachment.sourceKey, id, hash, now);
+          entries.push({
+            kind: "attachment",
+            sourceKey: attachment.sourceKey,
+            state: prior ? "updated" : "created",
+            targetId: id,
+          });
         }
-        historyService(db).record(
-          ticket.id,
-          { id: next.uploaded_by, name: null, source: "system", detail: "import:taiga:attachment" },
-          [{ field: "attachments", from: prior ? { raw: id, text: prior.name } : null, to: { raw: id, text: name } }],
-          attachment.createdAt ?? now,
-        );
-        entries.push({
-          kind: "attachment",
-          sourceKey: attachment.sourceKey,
-          state: prior ? "updated" : "created",
-          targetId: id,
-        });
-      }
-    }).immediate();
+      })
+      .immediate();
   } catch (error) {
     for (const path of createdFiles) {
       try {
