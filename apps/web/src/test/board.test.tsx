@@ -167,7 +167,8 @@ describe("board", () => {
     view.board.lanes = "none";
     const calls = api(view);
     renderApp("/boards/b-frogs");
-    const item = within(await screen.findByRole("article", { name: "AOS-701 Сборка" }));
+    // The first board visit also loads the lazy route on a cold CI runner.
+    const item = within(await screen.findByRole("article", { name: "AOS-701 Сборка" }, { timeout: 5000 }));
     expect(item.queryByText("AOS-22")).not.toBeInTheDocument();
     expect(item.getByRole("link", { name: "Дочерняя задача: AOS-4" })).toHaveAttribute("href", "/tickets/AOS-4");
     const button = item.getByRole("button", { name: "Связи: 3" });
