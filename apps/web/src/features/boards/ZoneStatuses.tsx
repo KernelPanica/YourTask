@@ -14,9 +14,11 @@ interface Props {
 export function ZoneStatuses({ legend, russian, disabled, statuses, options, onChange }: Props) {
   const [query, setQuery] = useState("");
   const [drag, setDrag] = useState<{ source: string; target: string } | null>(null);
-  const available = options.filter(
-    (name) => !statuses.includes(name) && name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-  );
+  const term = query.trim().toLocaleLowerCase();
+  const matches = (name: string) => name.toLocaleLowerCase().includes(term);
+  const selected = statuses.filter(matches);
+  const available = options.filter((name) => !statuses.includes(name) && matches(name));
+  const sortable = statuses.length > 1 && !term;
 
   function move(source: string, to: number) {
     const from = statuses.indexOf(source);
@@ -30,7 +32,12 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, onC
   return (
     <fieldset className="board-settings__statuses">
       <legend>{legend}</legend>
-      {statuses.length > 1 && (
+      <TextField
+        label={russian ? "Поиск статуса" : "Search statuses"}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {sortable && (
         <small>
           {russian
             ? "Порядок колонок слева направо. Перетащите за ручку или используйте стрелки."
@@ -38,7 +45,7 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, onC
         </small>
       )}
       <ol className="board-status-order">
-        {statuses.map((name, index) => (
+        {selected.map((name, index) => (
           <li
             key={name}
             data-placement={
@@ -49,19 +56,19 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, onC
                 : undefined
             }
             onDragOver={(event) => {
-              if (!drag || disabled) return;
+              if (!drag || disabled || !sortable) return;
               event.preventDefault();
               event.dataTransfer.dropEffect = "move";
               if (drag.target !== name) setDrag({ ...drag, target: name });
             }}
             onDrop={(event) => {
-              if (!drag) return;
+              if (!drag || !sortable) return;
               event.preventDefault();
               move(drag.source, index);
               setDrag(null);
             }}
           >
-            {statuses.length > 1 && (
+            {sortable && (
               <button
                 type="button"
                 className="board-zone-order__grip"
@@ -91,7 +98,7 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, onC
                 {!options.includes(name) && (russian ? " (вне схемы)" : " (outside scheme)")}
               </span>
             </label>
-            {statuses.length > 1 && (
+            {sortable && (
               <div className="board-zone-order__buttons">
                 {([-1, 1] as const).map((delta) => (
                   <button
@@ -109,19 +116,16 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, onC
           </li>
         ))}
       </ol>
-      <TextField
-        label={russian ? "Поиск статуса" : "Search statuses"}
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-      />
-      {available.map((name) => (
-        <label key={name}>
-          <input type="checkbox" checked={false} disabled={disabled} onChange={() => onChange([...statuses, name])} />
-          {name}
-        </label>
-      ))}
-      {!available.length && query.trim() && (
-        <small>{russian ? "Нет других подходящих статусов" : "No other matching statuses"}</small>
+      <div className="board-status-options">
+        {available.map((name) => (
+          <label key={name}>
+            <input type="checkbox" checked={false} disabled={disabled} onChange={() => onChange([...statuses, name])} />
+            {name}
+          </label>
+        ))}
+      </div>
+      {!available.length && !selected.length && term && (
+        <small>{russian ? "Статусы не найдены" : "No matching statuses"}</small>
       )}
     </fieldset>
   );
