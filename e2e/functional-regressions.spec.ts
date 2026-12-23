@@ -194,3 +194,36 @@ test("scheme editor locks until server confirms and persists changes", async ({ 
   await button(page, "Сохранить").click();
   await expect(field).toBeEnabled();
 });
+
+test("third-level columns can be reordered inside a zone and survive reload", async ({ page }) => {
+  const id = await openBoard(page);
+  const openZone = async () => {
+    await button(page, "Настроить").click();
+    await page.getByRole("tab", { name: "Зоны", exact: true }).click();
+    await page.locator(".board-settings__zone-summary").filter({ hasText: "Производство" }).click();
+  };
+  await openZone();
+  const order = page.locator(".board-status-order");
+  const names = order.locator("label span");
+  const before = await names.allTextContents();
+  expect(before).toContain("Implementation");
+  expect(before).toContain("Creation Done");
+  const after = before.filter((item) => item !== "Creation Done");
+  after.splice(after.indexOf("Implementation"), 0, "Creation Done");
+  await button(page, "Перетащить статус: Creation Done").dragTo(
+    order.locator("li").filter({ has: page.getByText("Implementation", { exact: true }) }),
+  );
+  await expect(names).toHaveText(after);
+  await button(page, "Статус ниже: Creation Done").click();
+  await button(page, "Статус выше: Creation Done").click();
+  await expect(names).toHaveText(after);
+  const saving = page.waitForResponse(
+    (r) => r.request().method() === "PUT" && r.url().endsWith("/boards/" + id + "/zones"),
+  );
+  await button(page, "Сохранить зоны").click();
+  const response = await saving;
+  expect(response.ok()).toBeTruthy();
+  await page.reload();
+  await openZone();
+  await expect(names).toHaveText(after);
+});

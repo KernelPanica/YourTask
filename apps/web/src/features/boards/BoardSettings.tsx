@@ -1,4 +1,5 @@
 import { automaticZoneColor } from "./BoardNavigation";
+import { ZoneStatuses } from "./ZoneStatuses";
 import { BoardCardSettings } from "./BoardCardSettings";
 import type { BoardPersonal } from "./board-personal";
 import { FilterTemplates } from "../search/FilterTemplates";
@@ -73,7 +74,6 @@ export function BoardSettings({
   const [moveAnnouncement, setMoveAnnouncement] = useState("");
   const [section, setSection] = useState("general");
   const [expandedZone, setExpandedZone] = useState<string | null>(null);
-  const [statusSearch, setStatusSearch] = useState("");
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [closeError, setCloseError] = useState<unknown>(null);
@@ -607,7 +607,6 @@ export function BoardSettings({
                               aria-expanded={expandedZone === zone.id}
                               onClick={() => {
                                 setExpandedZone(expandedZone === zone.id ? null : zone.id);
-                                setStatusSearch("");
                               }}
                             >
                               <strong>
@@ -693,39 +692,15 @@ export function BoardSettings({
                                     </option>
                                   ))}
                               </Select>
-                              <fieldset className="board-settings__statuses">
-                                <legend>{t("board.zoneStatuses")}</legend>
-                                <Input
-                                  label={locale === "ru" ? "Поиск статуса" : "Search statuses"}
-                                  value={statusSearch}
-                                  onChange={(event) => setStatusSearch(event.target.value)}
-                                />
-                                {[...new Set([...statusNames, ...zone.statuses])]
-                                  .filter((status) =>
-                                    status.toLocaleLowerCase().includes(statusSearch.toLocaleLowerCase()),
-                                  )
-                                  .map((status) => (
-                                    <label key={status}>
-                                      <input
-                                        type="checkbox"
-                                        checked={zone.statuses.includes(status)}
-                                        onChange={(event) =>
-                                          patchZone(index, {
-                                            statuses: event.target.checked
-                                              ? [...zone.statuses, status]
-                                              : zone.statuses.filter((item) => item !== status),
-                                          })
-                                        }
-                                      />
-                                      {status}
-                                      {!statusNames.includes(status)
-                                        ? locale === "ru"
-                                          ? " (вне схемы)"
-                                          : " (outside scheme)"
-                                        : ""}
-                                    </label>
-                                  ))}
-                              </fieldset>
+                              <ZoneStatuses
+                                key={zone.id}
+                                legend={t("board.zoneStatuses")}
+                                russian={locale === "ru"}
+                                disabled={busy}
+                                statuses={zone.statuses}
+                                options={statusNames}
+                                onChange={(statuses) => patchZone(index, { statuses })}
+                              />
                               <Input
                                 label={t("board.zoneWip")}
                                 min={1}

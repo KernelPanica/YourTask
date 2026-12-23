@@ -106,3 +106,28 @@
     transition: none;
   }
 }
+.board-status-order {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.board-status-order > li {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--color-border);
+}
+.board-status-order label {
+  flex: 1;
+  min-width: 0;
+}
+.board-status-order input,
+.board-status-order .board-zone-order__buttons {
+  flex: none;
+}
+.board-status-order [data-placement="before"] {
+  box-shadow: inset 0 2px var(--color-primary, currentColor);
+}
+.board-status-order [data-placement="after"] {
+  box-shadow: inset 0 -2px var(--color-primary, currentColor);
+}
