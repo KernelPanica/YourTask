@@ -757,7 +757,10 @@ describe("board", () => {
         status: 422,
         body: {
           ...problem(422, "transition_blocked").body,
-          errors: [{ field: "values.due_date", message: "fill in the field: Срок" }],
+          errors: [
+            { field: "values.due_date", message: "fill in the field: Срок" },
+            { field: "comment.tester", message: "add a comment from the responsible role" },
+          ],
         },
       }),
     });
@@ -766,6 +769,7 @@ describe("board", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("AOS-5 не перенесён в «Test»");
     expect(alert).toHaveTextContent("Срок");
+    expect(alert).toHaveTextContent("комментарий назначенного тестировщика после перехода в текущий статус");
     expect(within(alert).getByRole("link", { name: "Открыть тикет" })).toHaveAttribute("href", "/tickets/AOS-5");
   });
 

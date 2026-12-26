@@ -1,3 +1,4 @@
+import { requirementField, transitionRequirementText } from "./transitionRequirements";
 import {
   ARCHIVE_REASONS,
   CANCELLED_OUTCOME,
@@ -154,22 +155,7 @@ export function StatusCard({
       ? {
           title: t("ticket.blockedMove", { status: targetStatus.name }),
           items: (transition.error.problem?.errors ?? []).map((error) =>
-            error.field.startsWith("values.")
-              ? t("ticket.req.field", { name: fieldName(error.field.slice(7)) })
-              : error.field.startsWith("people.")
-                ? t(`ticket.req.people.${error.field.slice(7)}` as MessageKey)
-                : [
-                      "description",
-                      "checklist_done",
-                      "checklist_present",
-                      "goal_or_milestone",
-                      "no_blocking_bugs",
-                      "bug_report",
-                      "tester_if_required",
-                      "comment",
-                    ].includes(error.field)
-                  ? t(`ticket.req.${error.field}` as MessageKey)
-                  : error.message,
+            transitionRequirementText(error.field, error.message, t, fieldName, ticket),
           ),
         }
       : null;
@@ -247,7 +233,10 @@ export function StatusCard({
               {targetStatus?.category === "done" ? (
                 <Select
                   label={t("ticket.outcome")}
-                  onChange={(e) => setOutcome(e.target.value)}
+                  onChange={(e) => {
+                    setOutcome(e.target.value);
+                    transition.reset();
+                  }}
                   value={outcome || doneOutcomes[0]}
                 >
                   {doneOutcomes.map((key) => (
@@ -272,17 +261,13 @@ export function StatusCard({
                 })}
               </p>
             ) : null}
-            {missing.length ? (
+            {missing.length && !blocked ? (
               <div className="ui-field__hint">
                 <strong>{t("ticket.blockedMove", { status: targetStatus?.name ?? "" })}</strong>
                 <ul>
                   {missing.map((requirement, index) => (
                     <li key={index}>
-                      {requirement.kind === "field"
-                        ? t("ticket.req.field", { name: fieldName(requirement.fieldKey) })
-                        : requirement.kind === "people"
-                          ? t(`ticket.req.people.${requirement.role}` as MessageKey)
-                          : t(`ticket.req.${requirement.kind}` as MessageKey)}
+                      {transitionRequirementText(requirementField(requirement), "", t, fieldName, ticket)}
                     </li>
                   ))}
                 </ul>

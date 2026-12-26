@@ -1,3 +1,4 @@
+import { requirementField, transitionRequirementText } from "../tickets/transitionRequirements";
 import { creationSpaces } from "../tickets/creation-spaces";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "../tickets/TicketTypeSelect";
@@ -17,7 +18,7 @@ import {
 } from "../../api/hooks";
 import { ErrorState, Loading } from "../../app/states";
 import { Button, Input, Select } from "../../components/ui";
-import { useI18n, type MessageKey } from "../../i18n";
+import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { AbsenceFields, type AbsenceDraft } from "../tickets/AbsenceFields";
 
@@ -247,24 +248,7 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
     scheme.data?.statuses.some((status) => status.category === "done" && status.outcomes.includes(CANCELLED_OUTCOME));
   const fieldName = (key: string) => fields.data?.items.find((field) => field.key === key)?.name ?? key;
   const requirementText = (field: string, fallback: string) =>
-    field.startsWith("values.")
-      ? t("ticket.req.field", { name: fieldName(field.slice(7)) })
-      : field.startsWith("comment.")
-        ? t(`ticket.req.comment.${field.slice(8)}` as MessageKey)
-        : field.startsWith("people.")
-          ? t(`ticket.req.people.${field.slice(7)}` as MessageKey)
-          : [
-                "description",
-                "checklist_done",
-                "checklist_present",
-                "goal_or_milestone",
-                "no_blocking_bugs",
-                "bug_report",
-                "tester_if_required",
-                "comment",
-              ].includes(field)
-            ? t(`ticket.req.${field}` as MessageKey)
-            : fallback;
+    transitionRequirementText(field, fallback, t, fieldName, ticket);
   const blocked =
     transition.error instanceof ApiError && transition.error.code === "transition_blocked"
       ? (transition.error.problem?.errors ?? [])
@@ -300,6 +284,7 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
             onChange={(event) => {
               setSelected(event.target.value);
               setOutcome("");
+              transition.reset();
             }}
           >
             {targets.map((status) => (
@@ -313,7 +298,10 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
               label={t("ticket.outcome")}
               disabled={pending}
               value={chosenOutcome ?? ""}
-              onChange={(event) => setOutcome(event.target.value)}
+              onChange={(event) => {
+                setOutcome(event.target.value);
+                transition.reset();
+              }}
             >
               {outcomes.map((key) => (
                 <option key={key} value={key}>
@@ -329,21 +317,13 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
               <strong>{t("ticket.blockedMove", { status: target.name })}</strong>
               <ul>
                 {missing.map((requirement, index) => (
-                  <li key={index}>
-                    {requirement.kind === "field"
-                      ? t("ticket.req.field", { name: fieldName(requirement.fieldKey) })
-                      : requirement.kind === "people"
-                        ? t(`ticket.req.people.${requirement.role}` as MessageKey)
-                        : requirement.kind === "comment"
-                          ? t(`ticket.req.comment.${requirement.role}` as MessageKey)
-                          : t(`ticket.req.${requirement.kind}` as MessageKey)}
-                  </li>
+                  <li key={index}>{requirementText(requirementField(requirement), "")}</li>
                 ))}
               </ul>
             </div>
           ) : null}
           <Notice
-            error={transition.isError ? errorText(transition.error) : null}
+            error={transition.isError && !blocked.length ? errorText(transition.error) : null}
             onDismiss={() => transition.reset()}
           />
           {blocked.length ? (

@@ -1,9 +1,10 @@
+import { transitionRequirementText } from "../tickets/transitionRequirements";
 import { dropOptions, UNMAPPED_ZONE, type BoardCard, type BoardColumn, type TicketType } from "@yourtask/contracts";
 import { useState, type DragEvent } from "react";
 import { useMoveCard, useReorder, type LoadedBoard } from "../../api/boards";
 import { ApiError } from "../../api/client";
 import { useFields } from "../../api/hooks";
-import { useI18n, type MessageKey } from "../../i18n";
+import { useI18n } from "../../i18n";
 import { useErrorText } from "../directory/shared";
 import type { Choice, Chooser, NoticeState } from "./board-screen-types";
 import { orderSnapshot, placementAt, reorderCards, type DropMark } from "./cardOrder";
@@ -112,27 +113,12 @@ export function useBoardMoves({
               text: t("board.blocked", { key: card.key, status: choice.status.name }),
               // Что заполнить — тем же языком, что в карточке тикета.
               items: (error.problem?.errors ?? []).map((item) =>
-                item.field.startsWith("values.")
-                  ? t("ticket.req.field", {
-                      name:
-                        fields.data?.items.find((field) => field.key === item.field.slice(7))?.name ??
-                        item.field.slice(7),
-                    })
-                  : item.field.startsWith("people.")
-                    ? t(`ticket.req.people.${item.field.slice(7)}` as MessageKey)
-                    : [
-                          "description",
-                          "checklist_done",
-                          "checklist_present",
-                          "goal_or_milestone",
-                          "tester_if_required",
-                          "no_blocking_bugs",
-                          "bug_report",
-                          "comment.assignees",
-                          "comment.tester",
-                        ].includes(item.field)
-                      ? t(`ticket.req.${item.field}` as MessageKey)
-                      : item.message,
+                transitionRequirementText(
+                  item.field,
+                  item.message,
+                  t,
+                  (key) => fields.data?.items.find((field) => field.key === key)?.name ?? key,
+                ),
               ),
               link: `/tickets/${card.key}`,
             });

@@ -683,7 +683,7 @@ export const en: Record<MessageKey, string> = {
   "ticket.conflict":
     "While you were editing, {name} changed the ticket. The current version is shown: {fields}. Your edits in the form are kept — check them and save again.",
   "ticket.conflictFields": "changed fields",
-  "ticket.blockedMove": "To move to “{status}”, fill in:",
+  "ticket.blockedMove": "What’s needed to move to “{status}”",
   "ticket.req.field": "the field “{name}”",
   "ticket.req.people.assignees": "an assignee",
   "ticket.req.people.customer": "a customer",
@@ -695,8 +695,12 @@ export const en: Record<MessageKey, string> = {
   "ticket.req.tester_if_required": "a tester if testing is required",
   "ticket.req.no_blocking_bugs": "a decision on open bugs and a fix for acceptance-blocking bugs",
   "ticket.req.bug_report": "a completed bug report and a link to its feature",
-  "ticket.req.comment.assignees": "an assignee’s comment on what was fixed",
-  "ticket.req.comment.tester": "a tester’s verification comment",
+  "ticket.req.comment.assignees": "a comment from an assignee since the last status change",
+  "ticket.req.comment.tester": "a comment from the assigned tester since the last status change",
+  "ticket.req.unassigned.tester":
+    "No tester is assigned. Choose a tester in the ticket properties and ask them to comment while the ticket is in this status.",
+  "ticket.req.unassigned.assignees":
+    "This ticket has no assignee. Choose one in the ticket properties and ask them to comment while the ticket is in this status.",
   "ticket.req.comment": "a comment from the responsible role",
   "ticket.legacyNumber": "Previous Taiga reference",
   "ticket.historyIncomplete": "Incomplete history",

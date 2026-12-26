@@ -212,7 +212,9 @@ describe("palette inline actions", () => {
     mount("status", withChecks);
     await screen.findByRole("option", { name: "Completed" });
     expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
-    expect(screen.getByText("an assignee’s comment on what was fixed")).toBeInTheDocument();
+    expect(
+      screen.getByText(/This ticket has no assignee.*comment while the ticket is in this status/),
+    ).toBeInTheDocument();
     expect(calls.some((call) => call.method === "POST")).toBe(false);
   });
 
@@ -225,7 +227,10 @@ describe("palette inline actions", () => {
           status: 422,
           code: "transition_blocked",
           title: "Blocked",
-          errors: [{ field: "values.due", message: "Required" }],
+          errors: [
+            { field: "values.due", message: "Required" },
+            { field: "comment.tester", message: "add a comment from the responsible role" },
+          ],
         },
       }),
     });
@@ -233,6 +238,8 @@ describe("palette inline actions", () => {
     await screen.findByRole("option", { name: "Completed" });
     await userEvent.click(screen.getByRole("button", { name: "Move" }));
     expect(await screen.findByText(/Due date/)).toBeInTheDocument();
+    expect(screen.getByText(/No tester is assigned.*comment while the ticket is in this status/)).toBeInTheDocument();
+    expect(screen.queryByText(/comment\.tester|responsible role/)).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Move to" })).toHaveValue("done");
     expect(onDone).not.toHaveBeenCalled();
   });

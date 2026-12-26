@@ -299,6 +299,8 @@ describe("ticket card", () => {
           errors: [
             { field: "values.due_date", message: "fill in the field: Срок" },
             { field: "people.assignees", message: "assign: assignees" },
+            { field: "comment.tester", message: "add a comment from the responsible role" },
+            { field: "comment.assignees", message: "add a comment from the responsible role" },
           ],
         },
       }),
@@ -307,9 +309,46 @@ describe("ticket card", () => {
     await userEvent.selectOptions(await screen.findByLabelText("Перевести в"), "s-todo");
     await userEvent.click(screen.getByRole("button", { name: "Перевести" }));
     const alert = await within(document.querySelector(".ticket-status-control") as HTMLElement).findByRole("alert");
-    expect(alert).toHaveTextContent("Чтобы перейти в «To Do», заполните:");
+    expect(alert).toHaveTextContent("Что нужно для перехода в «To Do»");
     expect(within(alert).getByText("поле «Срок»")).toBeInTheDocument();
-    expect(within(alert).getByText("исполнителя")).toBeInTheDocument();
+    expect(within(alert).getByText("исполнитель")).toBeInTheDocument();
+    expect(alert).toHaveTextContent("Тестировщик не назначен. Назначьте его в свойствах карточки");
+    expect(alert).toHaveTextContent("Исполнитель не назначен. Назначьте его в свойствах карточки");
+    expect(alert).toHaveTextContent("попросите оставить комментарий в текущем статусе.");
+    expect(alert).not.toHaveTextContent("responsible role");
+  });
+
+  test("Done preview explains the assigned role and the current-status comment window", async () => {
+    api({
+      "GET /api/v1/tickets/AOS-7": () => ({
+        status: 200,
+        body: {
+          ...ticket,
+          people: { ...ticket.people, tester: person("tester", "Тестировщик") },
+          workflowChecks: {
+            goalOrMilestone: true,
+            noBlockingBugs: true,
+            bugReportComplete: true,
+            comments: { tester: false, assignees: false },
+          },
+        },
+      }),
+      "GET /api/v1/ticket-types/type-story/scheme?spaceId=space-core": () => ({
+        status: 200,
+        body: {
+          ...scheme,
+          statuses: scheme.statuses.map((item) =>
+            item.id === "s-done" ? { ...item, requirements: [{ kind: "comment", role: "tester" }] } : item,
+          ),
+        },
+      }),
+    });
+    renderApp("/tickets/AOS-7");
+    await userEvent.selectOptions(await screen.findByLabelText("Перевести в"), "s-done");
+    expect(
+      screen.getByText("комментарий назначенного тестировщика после перехода в текущий статус"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Тестировщик не назначен/)).not.toBeInTheDocument();
   });
 
   test("a parallel edit is not lost silently: who changed what is shown, the draft stays", async () => {
