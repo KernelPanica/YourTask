@@ -158,7 +158,7 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await expect(page.getByRole("checkbox", { name: "Звук согласован" })).not.toBeChecked();
   await expect(page.getByRole("checkbox", { name: "Документы по ссылкам прочитаны" })).toBeChecked();
 
-  // Discovery также требует связь с целью.
+  // Проверяем создание родительской цели через панель связей.
   await page.locator("summary", { hasText: "Связи" }).click();
   await page.getByRole("button", { name: "+ родитель" }).click();
   const parent = page.getByRole("form", { name: /^Родительская карточка для .+/ });
@@ -176,7 +176,8 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   // To Do требует ещё и стрим (его добавил админ) — понятная ошибка.
   await page.getByLabel("Перевести в").selectOption({ label: "To Do" });
   await page.getByRole("button", { name: "Перевести" }).click();
-  await expect(page.getByRole("alert")).toContainText("Чтобы перейти в «To Do», заполните:");
+  await expect(page.getByRole("alert")).toContainText("Что нужно для перехода в «To Do»");
+  await expect(page.getByRole("alert")).toContainText("поле «Стрим»");
 
   // Другую стори отменяем с причиной.
   await page.locator(".back-link").click();
