@@ -66,10 +66,6 @@
   font-size: 13px;
   color: var(--yw-sub);
 }
-.studio-ticket-status svg {
-  color: var(--yw-tint);
-  flex-shrink: 0;
-}
 .studio-ticket-assignees {
   display: grid;
   gap: 6px;
@@ -186,14 +182,4 @@
     width: 100%;
     min-width: 0;
   }
-}
-.studio-ticket-status[data-category="done"] svg {
-  color: var(--color-success, #67c6a0);
-}
-.studio-ticket-status[data-category="in_progress"] svg {
-  color: var(--yw-tint);
-}
-.studio-ticket-status[data-category="backlog"] svg,
-.studio-ticket-status[data-category="todo"] svg {
-  color: var(--yw-muted);
 }

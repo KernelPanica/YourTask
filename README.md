@@ -206,8 +206,49 @@ docker compose -f compose.prod.yaml up -d --build
 
 ### Локальные ключи API
 
-`/API` работает в каждой установке YourTask, в том числе с внешним OIDC. Страница входа сохраняет возврат на `/API`. Выпуск, список и отзыв доступны только суперадмину с MFA; формы защищены CSRF. Имя и произвольная будущая дата UTC задаются при выпуске. Секрет показывается один раз, в SQLite/PostgreSQL хранится только SHA-256. Утрата роли или деактивация владельца безвозвратно отзывает его ключи.
+`/API` работает в каждой установке YourTask, включая внешний OIDC. Суперадмин с MFA выбирает операции, разрешённые пространства, поля и срок. Пустая дата означает бессрочный ключ. Владелец может изменить действующий ключ без смены секрета. При выпуске секрет показывается однократно. В базе хранится только его хеш.
 
-Ключ `ytt_…` даёт только `tickets:read` для `GET /api/v1/external/tickets/:key`: ключ, название, тип и статус существующего тикета. Действуют права владельца и изоляция тестовых данных; корзина и удалённые тикеты не выдаются. Ключ не создаёт сессию и не разрешает изменения или вызов других API. Передавайте его только в `Authorization: Bearer …` по HTTPS. Выпуск, использование и отзыв записываются в журнал без секрета; отзыв действует немедленно. Ключи локальны и не подходят для YourSpace/YourWiki/YourDash.
+`tickets:read` разрешает получить одну карточку через `GET /api/v1/external/tickets/:key`, а `tickets:list` — до 100 карточек через `GET /api/v1/external/tickets`. Ключ ограничен правами владельца. Он не разрешает изменять данные и не создаёт сеанс. Передавайте ключ в `Authorization: Bearer …` по HTTPS. [Подробности и подключение бота](docs/API-KEYS.md).
 
 Проверка: `npm test --workspace @yourtask/api -- tests/api-keys.test.ts`; PostgreSQL: тот же тест с `TEST_POSTGRES_SUITE_URL` на изолированной тестовой базе. Браузер: `node --conditions development --import tsx tools/api-keys.browser.mjs`.
+
+## Страница временной недоступности
+
+Когда прокси не может связаться с YourTask, он может показать автономную страницу из [deploy/unavailable](deploy/unavailable/). Браузер получает HTML при переходе на страницу, а запросы к API и отправка форм получают JSON. Код ошибки сохраняется. Ответы приложения, включая режим обслуживания, проходят без подмены. Если выключен сам прокси или сервер недоступен по сети, эта страница не загрузится.
+
+### Nginx
+
+Из корня репозитория установите файлы на хост с Nginx.
+
+```sh
+sudo install -d -m 755 /var/www/yourworkspace/YourTask /etc/nginx/snippets
+sudo install -m 644 deploy/unavailable/index.html deploy/unavailable/error.json /var/www/yourworkspace/YourTask/
+sudo install -m 644 deploy/unavailable/http.conf /etc/nginx/conf.d/yourtask-unavailable-map.conf
+sudo install -m 644 deploy/unavailable/server.conf /etc/nginx/snippets/yourtask-unavailable.conf
+```
+
+Подключите `include /etc/nginx/snippets/yourtask-unavailable.conf;` внутри HTTPS-блока `server`. Проверьте, что `conf.d/*.conf` загружается один раз в блоке `http` перед сайтами. Если в `location` уже есть свои правила `error_page` или заголовки HSTS, проверьте наследование. Затем выполните `sudo nginx -t && sudo systemctl reload nginx`.
+
+### Caddy
+
+Установите два статических файла по тому же пути. В блок сайта рядом с `reverse_proxy` добавьте обработчик и проверьте конфигурацию командой `caddy validate --config /etc/caddy/Caddyfile`.
+
+```caddy
+handle_errors 502 503 504 {
+    root * /var/www/yourworkspace/YourTask
+    header Cache-Control no-store
+    @html {
+        method GET HEAD
+        header Accept *text/html*
+        not path /api/* /oauth/* /auth/* /health /healthz /metrics /socket.io/*
+    }
+    handle @html {
+        rewrite * /index.html
+        file_server
+    }
+    handle {
+        rewrite * /error.json
+        file_server
+    }
+}
+```

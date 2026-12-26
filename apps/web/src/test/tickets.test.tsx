@@ -137,6 +137,25 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket card", () => {
+  test("status keeps only its dropdown arrow and overflow closes with Escape and outside pointer", async () => {
+    api();
+    const { container } = renderApp("/tickets/AOS-7");
+    await screen.findByText("Backlog");
+    const status = container.querySelector(".ticket-status-control > summary")!;
+    expect(status.querySelectorAll("svg")).toHaveLength(1);
+    expect(status).toHaveTextContent("Backlog");
+    const summary = container.querySelector<HTMLElement>(".ticket-overflow > summary")!;
+    const menu = summary.parentElement as HTMLDetailsElement;
+    await userEvent.click(summary);
+    expect(menu.open).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(menu.open).toBe(false);
+    expect(summary).toHaveFocus();
+    await userEvent.click(summary);
+    fireEvent.pointerDown(document.body);
+    expect(menu.open).toBe(false);
+  });
+
   test("changes ticket type from the header with edit permission", async () => {
     const task = { ...story, id: "type-task", key: "task", name: "Задача" };
     const editable = { ...ticket, typeId: task.id, permissions: { ...ticket.permissions, status: false } };

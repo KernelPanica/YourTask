@@ -31,11 +31,8 @@ export function useSessionHeartbeat(sessionId: string | undefined) {
         else setExpired(true);
       },
     });
-    const revoke = () => heartbeat.expire();
-    window.addEventListener("yourtask:session-rejected", revoke);
     return () => {
       heartbeat.stop();
-      window.removeEventListener("yourtask:session-rejected", revoke);
       document.removeEventListener("input", dirty, true);
       setSessionExpired(false);
     };

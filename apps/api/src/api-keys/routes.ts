@@ -17,6 +17,7 @@ import {
   apiKeyStyles,
   renderApiKeyManagement,
 } from "@yourworkspace/service/api-key-management";
+import { apiKeyListOperation } from "./scope.js";
 import { externalTicketPath, productApiKeys } from "./service.js";
 
 // The body is not available during onRequest. Reject unauthorized actors before
@@ -28,7 +29,7 @@ async function adminBeforeBody(request: FastifyRequest) {
   if (!auth.session.mfa) throw new AppError(403, "mfa_required");
 }
 const scopeDescription =
-  "Только чтение: tickets:read — GET /api/v1/external/tickets/:key (номер и выбранные поля карточки в отмеченных пространствах). Без права изменений и доступа к другим API.";
+  "Только чтение: tickets:read — GET /api/v1/external/tickets/:key (номер и выбранные поля карточки в отмеченных пространствах). tickets:list — GET /api/v1/external/tickets (до 100 карточек). Без права изменений и доступа к другим API.";
 
 export const apiKeyRoutes: FastifyPluginAsync<{
   db: Database;
@@ -68,7 +69,8 @@ export const apiKeyRoutes: FastifyPluginAsync<{
         .send(
           renderApiKeyManagement({
             product: "YourTask",
-            keys: await keys.list(),
+            keys: await keys.list(auth.user.id),
+            connections: await keys.connections(),
             groups: await keys.groups(auth.user.isTest),
             csrfToken: auth.session.csrfToken,
             scopeDescription,
@@ -99,16 +101,18 @@ export const apiKeyRoutes: FastifyPluginAsync<{
         const result = await submitApiKeyForm(body, {
           groups: await keys.groups(auth.user.isTest),
           issue: async (label, expiry, _ttl, choices) => await keys.issue(auth.user, label, expiry, choices),
+          update: async (id, label, expiry, _ttl, choices) => await keys.update(auth.user, id, label, expiry, choices),
           revoke: async (id) => await keys.revoke(auth.user, id),
         });
-        if (result.kind === "revoked")
+        if (result.kind === "revoked" || result.kind === "updated")
           return reply.redirect(apiKeyRevokeRedirect.location, apiKeyRevokeRedirect.status);
         if (result.kind === "invalid") throw new AppError(400, "bad_request", result.message);
         const issuedToken = result.token;
         return reply.type("text/html; charset=utf-8").send(
           renderApiKeyManagement({
             product: "YourTask",
-            keys: await keys.list(),
+            keys: await keys.list(auth.user.id),
+            connections: await keys.connections(),
             groups: await keys.groups(auth.user.isTest),
             issuedToken,
             csrfToken: auth.session.csrfToken,
@@ -123,7 +127,8 @@ export const apiKeyRoutes: FastifyPluginAsync<{
           .send(
             renderApiKeyManagement({
               product: "YourTask",
-              keys: await keys.list(),
+              keys: await keys.list(auth.user.id),
+              connections: await keys.connections(),
               groups: await keys.groups(auth.user.isTest),
               csrfToken: auth.session.csrfToken,
               scopeDescription,
@@ -131,13 +136,45 @@ export const apiKeyRoutes: FastifyPluginAsync<{
                 error.status === 404
                   ? "Ключ не найден или уже отозван. Обновите список."
                   : error.status === 400
-                    ? "Проверьте название, будущую дату UTC и выбор хотя бы одного доступного пространства."
+                    ? "Проверьте название, срок (будущая дата UTC или без срока), операции и выбор хотя бы одного доступного пространства."
                     : "Недостаточно прав для управления ключами.",
             }),
           );
       }
     });
   }
+  app.get(
+    "/api/v1/external/tickets",
+    {
+      schema: {
+        tags: ["integrations"],
+        summary: "List up to 100 scoped ticket summaries",
+        security: [{ productApiKey: [] }],
+        response: { ...problemResponses },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const token = /^Bearer ([^ ]+)$/i.exec(request.headers.authorization ?? "")?.[1];
+      try {
+        if (ownerStatus) {
+          const owner = await keys.ownerForToken(token, apiKeyListOperation);
+          if (!owner) throw new AppError(401, "unauthenticated");
+          let active: boolean;
+          try {
+            active = await ownerStatus(owner);
+          } catch {
+            throw new AppError(503, "identity_provider_error", "Current identity status is unavailable");
+          }
+          if (!active) throw new AppError(401, "unauthenticated");
+        }
+        return await keys.ticketList(token);
+      } catch (error) {
+        if (error instanceof AppError && error.status === 401) reply.header("WWW-Authenticate", "Bearer");
+        throw error;
+      }
+    },
+  );
   app.get(
     externalTicketPath,
     {

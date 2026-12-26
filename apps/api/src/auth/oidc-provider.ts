@@ -232,7 +232,11 @@ export class OidcYourSpace implements IdentityProvider {
     return url.toString();
   }
 
-  async checkAvailability(accessToken: string | null, subject?: string, active = false): Promise<boolean> {
+  async checkAvailability(
+    accessToken: string | null,
+    subject?: string,
+    active = false,
+  ): Promise<boolean | "token-rejected"> {
     const userinfo = (await this.metadata()).userinfo_endpoint;
     const issuer = this.config.issuer.replace(/\/+$/, "");
     const hasUserinfo = userinfo && safeEndpoint(userinfo, this.config.issuer);
@@ -246,6 +250,7 @@ export class OidcYourSpace implements IdentityProvider {
         ...(active && !this.external && hasUserinfo && accessToken ? sessionActivityHeaders : {}),
       },
     });
+    if (hasUserinfo && response.status === 401 && accessToken && !this.external) return "token-rejected";
     if (hasUserinfo && (response.status === 401 || response.status === 403)) return accessToken === null;
     if (!response.ok) throw new IdentityProviderError("The issuer is unavailable", false);
     if (hasUserinfo && accessToken && subject) {
@@ -299,6 +304,7 @@ export class OidcYourSpace implements IdentityProvider {
 
   async exchange({ code, codeVerifier, redirectUri, nonce }: CodeExchange): Promise<Identity> {
     const { token_endpoint } = await this.metadata();
+    const requestedAt = Date.now();
     let response: Response;
     try {
       response = await this.fetchImpl(token_endpoint, {
@@ -323,12 +329,13 @@ export class OidcYourSpace implements IdentityProvider {
     if (response.status >= 500) throw new IdentityProviderError(`Token endpoint returned ${response.status}`, false);
     if (!response.ok) throw new IdentityProviderError("Authorization code was rejected", true);
 
-    return this.tokenIdentity(await response.json(), nonce);
+    return this.tokenIdentity(await response.json(), nonce, requestedAt);
   }
 
   async refresh(refreshToken: string, nonce: string, subject: string, requireMfa: boolean): Promise<Identity> {
     if (this.external) throw new IdentityProviderError("External refresh is disabled", true);
     const { token_endpoint } = await this.metadata();
+    const requestedAt = Date.now();
     let response: Response;
     try {
       response = await this.fetchImpl(token_endpoint, {
@@ -354,13 +361,18 @@ export class OidcYourSpace implements IdentityProvider {
       tokens.expires_in <= 0
     )
       throw new IdentityProviderError("Refresh credentials are invalid", true);
-    const identity = await this.tokenIdentity(tokens, nonce, true);
+    const identity = await this.tokenIdentity(tokens, nonce, requestedAt, true);
     if (identity.subject !== subject || (requireMfa && !identity.mfa) || !identity.accessToken)
       throw new IdentityProviderError("Refresh identity mismatch", true);
     return identity;
   }
 
-  private async tokenIdentity(value: unknown, nonce: string, refreshing = false): Promise<Identity> {
+  private async tokenIdentity(
+    value: unknown,
+    nonce: string,
+    requestedAt: number,
+    refreshing = false,
+  ): Promise<Identity> {
     const tokens = value as {
       id_token?: unknown;
       access_token?: unknown;
@@ -411,6 +423,12 @@ export class OidcYourSpace implements IdentityProvider {
     const amr = Array.isArray(claims.amr) ? claims.amr.filter((item): item is string => typeof item === "string") : [];
     const locale = typeof claims.locale === "string" ? claims.locale.slice(0, 2) : undefined;
     const role = claims.yourspace_role;
+    // Space starts the access-token clock before signing and sending the response.
+    // Leave room for an in-flight UserInfo request, without shortening the browser login.
+    const lifetime = typeof tokens.expires_in === "number" ? tokens.expires_in * 1000 : 3_600_000;
+    const renewable =
+      !this.external && (refreshing || (typeof tokens.refresh_token === "string" && !!tokens.refresh_token));
+    const renewBefore = renewable ? Math.min(5_000, Math.floor(lifetime / 10)) : 0;
     return {
       refreshToken:
         !this.external && typeof tokens.refresh_token === "string" && tokens.refresh_token
@@ -434,8 +452,7 @@ export class OidcYourSpace implements IdentityProvider {
       method: amr.some((item) => FEDERATED_AMR.has(item)) ? "google" : "password",
       mfa: claims.acr === "mfa" || amr.some((item) => MFA_AMR.has(item)),
       accessToken: typeof tokens.access_token === "string" ? tokens.access_token : undefined,
-      accessTokenExpiresAt:
-        typeof tokens.expires_in === "number" ? Date.now() + tokens.expires_in * 1000 : Date.now() + 3_600_000,
+      accessTokenExpiresAt: requestedAt + lifetime - renewBefore,
       role: !this.external && (role === "superadmin" || role === "admin" || role === "member") ? role : undefined,
     };
   }

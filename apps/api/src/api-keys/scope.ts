@@ -2,10 +2,16 @@ import type { Database } from "../db/index.js";
 
 export const apiKeyAudience = "yourtask";
 export const apiKeyOperation = "tickets:read";
-export const fields = [
+export const apiKeyListOperation = "tickets:list";
+export const legacyFields = [
   { id: "field.title", label: "Название" },
   { id: "field.typeId", label: "Тип" },
   { id: "field.statusId", label: "Статус" },
+];
+export const fields = [
+  ...legacyFields,
+  { id: "field.createdAt", label: "Дата создания" },
+  { id: "field.updatedAt", label: "Дата изменения" },
 ];
 
 /** Run inside the startup transaction, after importing protected-space policies.
@@ -31,7 +37,7 @@ export async function freezeLegacyReadScopes(db: Database) {
     const ops: unknown = JSON.parse(key.operations);
     if (!Array.isArray(ops) || ops.length !== 1 || ops[0] !== apiKeyOperation) continue;
     const scope = spaces.filter((s) => !s.is_test || key.is_test).map((s) => "space." + s.id);
-    const snapshot = [apiKeyOperation, ...fields.map((f) => f.id), ...scope];
+    const snapshot = [apiKeyOperation, ...legacyFields.map((f) => f.id), ...scope];
     await db
       .prepare("UPDATE product_api_keys SET operations=? WHERE id=? AND operations=? AND revoked_at IS NULL")
       .run(JSON.stringify(snapshot), key.id, key.operations);

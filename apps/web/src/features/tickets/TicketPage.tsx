@@ -314,22 +314,6 @@ function TicketView({
                     <summary>
                       <span className="ticket-property__label">{t("ticket.status")}</span>
                       <span className="ticket-property__value">
-                        {status && (
-                          <StudioIcon
-                            name={
-                              status.category === "done"
-                                ? "CheckCircle"
-                                : status.waiting
-                                  ? "Review"
-                                  : status.category === "queue"
-                                    ? "ArchiveTray"
-                                    : "Working"
-                            }
-                            size={16}
-                            filled
-                            className="ticket-status-symbol"
-                          />
-                        )}
                         {status?.name ?? "—"}
                         <StudioIcon name="CaretDown" size={12} />
                       </span>

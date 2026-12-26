@@ -22,6 +22,7 @@ import { projectTicketHistory } from "../tickets/comments.js";
 import { ticketService } from "../tickets/service.js";
 import { tqlService } from "../tickets/tql-service.js";
 import { AppError, problemResponses } from "../errors.js";
+import { readYourDashWorkFilters } from "./yourdash-work-filters.js";
 import { listYourDashPeople } from "./yourdash-people.js";
 
 const group = {
@@ -130,6 +131,30 @@ export const yourDashRoutes: FastifyPluginAsync<{ db: Database; publicKey: strin
   const loose = { type: "object", additionalProperties: true } as const;
   const response = { 200: loose, ...problemResponses };
   const security = [{ yourDashDelegation: [] }];
+  app.get(
+    "/api/v1/integrations/yourdash/work-filters",
+    {
+      schema: {
+        tags: ["integrations"],
+        summary: "Filter options from the delegated viewer's active readable work",
+        security,
+        querystring: { type: "object", properties: {}, additionalProperties: false },
+        response: {
+          200: {
+            type: "object",
+            required: ["spaces", "featureTeams", "assignees"],
+            properties: {
+              spaces: { type: "array", items: group },
+              featureTeams: { type: "array", items: group },
+              assignees: { type: "array", items: group },
+            },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request, reply) => readYourDashWorkFilters(db, tickets, () => workViewer(request, reply)),
+  );
   app.get<{ Querystring: { q: string; spaceId?: string; limit?: number; offset?: number } }>(
     "/api/v1/integrations/yourdash/tickets",
     {

@@ -29,6 +29,7 @@ function fakeYourSpace(claimsFor: (nonce: string) => Record<string, unknown>, ke
     tokens: {} as Record<string, unknown>,
     tokenStatus: 200,
     onToken: undefined as (() => Promise<void>) | undefined,
+    userinfo: undefined as ((authorization: string | null) => Response) | undefined,
     keys: [{ ...signing.publicKey.export({ format: "jwk" }), kid: KID, alg: "RS256", use: "sig" }],
   };
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -45,7 +46,11 @@ function fakeYourSpace(claimsFor: (nonce: string) => Record<string, unknown>, ke
         authorization_endpoint: `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
         jwks_uri: `${issuer}/oauth/jwks`,
+        ...(signingState.userinfo ? { userinfo_endpoint: `${issuer}/userinfo` } : {}),
       });
+    }
+    if (url === `${issuer}/userinfo` && signingState.userinfo) {
+      return signingState.userinfo(new Headers(init?.headers).get("authorization"));
     }
     if (url === `${issuer}/oauth/jwks`) {
       return Response.json({
@@ -586,6 +591,76 @@ test("OIDC heartbeat has a fixed grace deadline, and a short outage can recover"
 });
 
 describe("persistent YourSpace credentials", () => {
+  test.each(["latency", "early-401", "revoked", "rejected-twice", "different-user", "forbidden", "outage"])(
+    "a short Space token is separate from the browser login: %s",
+    async (scenario) => {
+      let now = Date.now();
+      const signedInAt = Math.floor(now / 1000) - 36_000;
+      const subject = "still-signed-in";
+      const fake = fakeYourSpace((nonce) => ({
+        iss: issuer,
+        aud: "yourtask",
+        auth_time: signedInAt,
+        exp: Math.floor(now / 1000) + 600,
+        nonce,
+        sub: subject,
+        email: "rotation@example.com",
+        amr: ["pwd", "otp"],
+      }));
+      const seen: (string | null)[] = [];
+      fake.signingState.userinfo = (authorization) => {
+        seen.push(authorization);
+        if (scenario === "different-user") return Response.json({ sub: "someone-else" });
+        if (scenario === "forbidden") return new Response(null, { status: 403 });
+        if (authorization === "Bearer initial" || scenario === "rejected-twice")
+          return new Response(null, { status: 401 });
+        return Response.json({ sub: subject, active: true });
+      };
+      fake.signingState.tokens = { access_token: "initial", refresh_token: "refresh-one", expires_in: 600 };
+      app = await createTestApp(
+        { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+        { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog(subject) },
+      );
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      try {
+        const start = now;
+        fake.signingState.onToken = async () => {
+          now += 650;
+        };
+        const { user } = await oidcCallback(fake);
+        const original = await app.db.prepare("SELECT id, expires_at FROM sessions").get();
+        now = start + (scenario === "latency" ? 599_000 : 60_000);
+        fake.signingState.tokens = { access_token: "rotated", refresh_token: "refresh-two", expires_in: 600 };
+        if (scenario === "revoked") fake.signingState.tokenStatus = 400;
+        if (scenario === "outage") fake.signingState.tokenStatus = 503;
+        const heartbeat = () => user.request("GET", "/api/session/heartbeat");
+        const healthy = scenario === "latency" || scenario === "early-401";
+        const results = await Promise.all(healthy ? [heartbeat(), heartbeat(), me(user)] : [heartbeat()]);
+        expect(results.map((r) => r.statusCode)).toEqual(
+          healthy ? [200, 200, 200] : [scenario === "outage" ? 503 : 401],
+        );
+        const grants = () => fake.requests.filter((r) => r.body?.includes("grant_type=refresh_token"));
+        expect(grants()).toHaveLength(["different-user", "forbidden"].includes(scenario) ? 0 : 1);
+        if (scenario === "latency") expect(seen).not.toContain("Bearer initial");
+        if (scenario === "outage") {
+          expect(results[0]!.json().code).toBe("IDENTITY_UNAVAILABLE");
+          fake.signingState.tokenStatus = 200;
+          now += 5000;
+          expect((await heartbeat()).statusCode).toBe(200);
+        } else if (!healthy) {
+          expect((await heartbeat()).statusCode).toBe(401);
+          return;
+        }
+        expect(seen).toContain("Bearer rotated");
+        expect(await app.db.prepare("SELECT id, expires_at FROM sessions WHERE revoked_at IS NULL").get()).toEqual(
+          original,
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   test.each(["ok", "signed", "subject", "mfa", "revoked", "during-revoke", "expired", "idle", "invalid-grant"])(
     "refresh after short access expiry: %s",
     async (scenario) => {

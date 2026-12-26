@@ -44,7 +44,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(0, "network");
   }
   if (sessionExpired) throw new ApiError(401, "unauthenticated");
-  if (response.status === 401) window.dispatchEvent(new Event("yourtask:session-rejected"));
+  // An individual integration can return 401 while the Task login is still valid.
+  // Only the session heartbeat can end the editor session.
   if (!response.ok) {
     let problem: Problem | undefined;
     try {

@@ -98,7 +98,11 @@ export class SessionStore {
     }
   }
 
-  async renew(session: SessionRow, refresh: (token: string, nonce: string) => Promise<Identity>): Promise<boolean> {
+  async renew(
+    session: SessionRow,
+    refresh: (token: string, nonce: string) => Promise<Identity>,
+    rejected = false,
+  ): Promise<boolean> {
     const pending = this.renewals.get(session.id);
     if (pending) return pending;
     const work = (async () => {
@@ -109,7 +113,8 @@ export class SessionStore {
         current.revokedAt !== null ||
         current.expiresAt <= now ||
         (!this.spaceAuthoritative && now - current.lastSeenAt >= this.idleMinutes * 60_000) ||
-        this.yourspaceToken(current)
+        // A late 401 for a previous token must not consume the next rotating refresh token.
+        (this.yourspaceToken(current) && (!rejected || current.yourspaceToken !== session.yourspaceToken))
       )
         return false;
       const tokens = this.credentials(current);

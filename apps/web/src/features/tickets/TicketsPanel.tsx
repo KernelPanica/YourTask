@@ -1,4 +1,3 @@
-import { StudioIcon } from "../../components/StudioIcon";
 import "./tickets-list.css";
 import { CreateTicketDescription, DESCRIPTION_LIMIT } from "./CreateTicketDescription";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
@@ -183,19 +182,7 @@ function TicketCard({
           {ticket.title}
         </Link>
         <span className="studio-ticket-status" data-category={status?.category}>
-          {status ? (
-            <>
-              <StudioIcon
-                name={
-                  status.category === "done" ? "CheckCircle" : status.category === "in_progress" ? "Clock" : "Files"
-                }
-                size={16}
-              />
-              {status.name}
-            </>
-          ) : (
-            "—"
-          )}
+          {status?.name ?? "—"}
         </span>
         <span className="studio-ticket-assignees">
           {!ticket.titleOnly

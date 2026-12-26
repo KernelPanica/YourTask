@@ -4,6 +4,24 @@ import { api } from "../api/client";
 import { useSessionHeartbeat } from "../app/useSessionHeartbeat";
 import { mockApi } from "./utils";
 
+test("one rejected request does not end a login confirmed by heartbeat or replay the write", async () => {
+  const calls = mockApi({
+    "POST /upstream": () => ({ status: 401, body: { code: "unauthenticated" } }),
+    "GET /still-here": () => ({ status: 200, body: { ok: true } }),
+  });
+  function Page() {
+    const expired = useSessionHeartbeat("fixture");
+    return <p>{expired ? "locked" : "working"}</p>;
+  }
+  render(<Page />);
+  await act(async () => {
+    await expect(api("/upstream", { method: "POST" })).rejects.toMatchObject({ status: 401 });
+  });
+  expect(screen.getByText("working")).toBeVisible();
+  await expect(api("/still-here")).resolves.toEqual({ ok: true });
+  expect(calls.filter((c) => c.path === "/upstream")).toHaveLength(1);
+});
+
 test("a session can save during grace; server rejection retains the draft and fences its writes", async () => {
   vi.useFakeTimers();
   document.documentElement.lang = "en";

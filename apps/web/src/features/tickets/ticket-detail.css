@@ -83,7 +83,8 @@
   border-radius: var(--radius-md);
   box-shadow: 0 8px 24px #0002;
 }
-.ticket-overflow .ticket-header__actions > button {
+.ticket-overflow .ticket-header__actions > button,
+.ticket-overflow .ticket-header__actions > .form-stack > button {
   justify-content: flex-start;
   width: 100%;
 }
@@ -540,24 +541,9 @@
 .status-secondary-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--yw-line, var(--color-border));
-}
-.status-secondary-actions button {
-  background: transparent;
-  border: none;
-  border-radius: 6px;
-  color: var(--yw-sub, var(--color-text-secondary));
-  padding: 6px 10px;
-  min-height: 34px;
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-}
-.status-secondary-actions button:is(:hover, [aria-expanded="true"]) {
-  color: var(--yw-ink, var(--color-text));
-  background: var(--yw-hover, var(--color-surface-hover));
 }
 @container (max-width: 22rem) {
   .ticket-workflow :is(.status-transition__row, .status-secondary-form) > button {
@@ -793,7 +779,8 @@
   padding: 8px;
   min-width: 220px;
 }
-.ticket-page .ticket-overflow .ticket-header__actions > button {
+.ticket-page .ticket-overflow .ticket-header__actions > button,
+.ticket-page .ticket-overflow .ticket-header__actions > .form-stack > button {
   font-size: 13px;
   min-height: 36px;
 }
@@ -1008,9 +995,6 @@
   margin: 0;
   height: 0;
 }
-.ticket-status-symbol {
-  color: var(--yw-tint);
-}
 .ticket-page .ticket-property > summary .ticket-property__value::after {
   content: "";
   display: inline-block;
@@ -1043,4 +1027,31 @@
 }
 .ticket-page .ticket-empty-section:not([open]) + .ticket-empty-section {
   margin-block-start: -12px;
+}
+
+/* Select wrappers are layout containers, not padded input controls. */
+.ticket-workflow .ui-select {
+  padding: 0;
+  min-height: 0;
+}
+.ticket-workflow .ui-select__control {
+  min-height: 40px;
+}
+.ticket-workflow :is(.status-transition__row, .status-secondary-form) > button {
+  min-height: 40px;
+}
+.ticket-overflow > summary:focus-visible,
+.ticket-status-control > summary:focus-visible {
+  outline: 2px solid var(--yw-brand, var(--color-primary));
+  outline-offset: 3px;
+}
+.ticket-overflow .ticket-header__actions {
+  gap: 4px;
+}
+.ticket-overflow .ticket-header__actions > .form-stack {
+  min-width: 0;
+  gap: 8px;
+}
+.ticket-overflow .ticket-header__actions:has(form) {
+  width: min(320px, calc(100vw - 48px));
 }

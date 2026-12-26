@@ -293,21 +293,23 @@ export function StatusCard({
 
           <div className="status-secondary-actions">
             {ticket.permissions.archive && (
-              <button
+              <Button
+                variant="secondary"
                 type="button"
                 aria-expanded={action === "archive"}
                 onClick={() => setAction(action === "archive" ? null : "archive")}
               >
                 {t("ticket.archive")}
-              </button>
+              </Button>
             )}
-            <button
+            <Button
+              variant="secondary"
               type="button"
               aria-expanded={action === "cancel"}
               onClick={() => setAction(action === "cancel" ? null : "cancel")}
             >
               {t("ticket.cancel")}
-            </button>
+            </Button>
           </div>
           <form
             hidden={action !== "cancel"}

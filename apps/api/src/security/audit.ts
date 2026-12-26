@@ -13,7 +13,21 @@ export async function recordSecurityEvent(
   action: string,
   detail: Record<string, unknown>,
 ) {
+  await recordSecurityEvents(db, actor, action, [detail]);
+}
+
+/** One audit row per resource, one INSERT for bounded lists of up to 100. */
+export async function recordSecurityEvents(
+  db: Database,
+  actor: SecurityActor,
+  action: string,
+  details: Record<string, unknown>[],
+) {
+  if (details.length === 0) return;
+  const at = Date.now();
   await db
-    .prepare("INSERT INTO security_events (id, at, actor_id, actor_name, action, detail) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(randomUUID(), Date.now(), actor.id, actor.name, action, JSON.stringify(detail));
+    .prepare(
+      `INSERT INTO security_events (id, at, actor_id, actor_name, action, detail) VALUES ${details.map(() => "(?, ?, ?, ?, ?, ?)").join(",")}`,
+    )
+    .run(...details.flatMap((detail) => [randomUUID(), at, actor.id, actor.name, action, JSON.stringify(detail)]));
 }

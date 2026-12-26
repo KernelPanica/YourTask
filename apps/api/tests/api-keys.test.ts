@@ -21,6 +21,7 @@ async function issue(user: Client, fields: Record<string, string> = {}) {
     label: "Team <report>",
     expiresAt: future,
     csrfToken,
+    "grant.tickets:read": "1",
     "grant.space.space-production": "1",
     "grant.field.title": "1",
     "grant.field.statusId": "1",
@@ -123,7 +124,7 @@ test("management rejects anonymous/member, missing CSRF, bad origins, invalid da
   expect((await member.request("GET", "/API")).statusCode).toBe(403);
   expect((await member.form("/API", { action: "issue" })).statusCode).toBe(403);
   expect((await issue(admin, { csrfToken: "" })).statusCode).toBe(403);
-  for (const expiresAt of ["", "not-a-date", "2000-01-01T12:00", "2100-02-30T12:00"])
+  for (const expiresAt of ["not-a-date", "2000-01-01T12:00", "2100-02-30T12:00"])
     expect((await issue(admin, { expiresAt })).statusCode).toBe(400);
   expect((await issue(admin, { label: "" })).statusCode).toBe(400);
   const csrfToken = (await me(admin)).json().csrfToken;
@@ -361,6 +362,7 @@ test("selected spaces and fields restrict external reads; old tokens do not expa
   const form = {
     action: "issue",
     label: "Status only",
+    "grant.tickets:read": "1",
     expiresAt: future,
     csrfToken: (await me(admin)).json().csrfToken,
   };
@@ -435,6 +437,7 @@ test("restricted spaces are excluded from API key selection and legacy reads", a
         await admin.form("/API", {
           action: "issue",
           label: "Core",
+          "grant.tickets:read": "1",
           expiresAt: future,
           csrfToken: (await me(admin)).json().csrfToken,
           "grant.space.space-core": "1",
@@ -446,4 +449,170 @@ test("restricted spaces are excluded from API key selection and legacy reads", a
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+test("owned keys update in place with unbounded expiry and immediately changed operations", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const target = await ticket(admin);
+  const token = secret((await issue(admin)).body);
+  const row = (await app.db
+    .prepare('SELECT id,owner_id AS "ownerId",token_hash AS "hash" FROM product_api_keys')
+    .get()) as { id: string; ownerId: string; hash: string };
+  const before = (await app.db
+    .prepare("SELECT operations,expires_at AS expiry FROM product_api_keys WHERE id=?")
+    .get(row.id)) as { operations: string; expiry: number };
+  const original = JSON.parse(before.operations) as string[];
+  const grantFields = Object.fromEntries(original.map((op) => ["grant." + op, "1"]));
+  expect(
+    (
+      await admin.form("/API", {
+        action: "update",
+        id: row.id,
+        label: "Renamed only",
+        expiresAt: future,
+        csrfToken: (await me(admin)).json().csrfToken,
+        ...grantFields,
+      })
+    ).statusCode,
+  ).toBe(303);
+  expect(
+    await app.db.prepare("SELECT operations,expires_at AS expiry FROM product_api_keys WHERE id=?").get(row.id),
+  ).toEqual(before);
+  const form = {
+    action: "update",
+    id: row.id,
+    label: "List timestamps",
+    expiresAt: "",
+    csrfToken: (await me(admin)).json().csrfToken,
+    "grant.tickets:list": "1",
+    "grant.space.space-production": "1",
+    "grant.field.updatedAt": "1",
+  };
+  expect((await admin.form("/API", form)).statusCode).toBe(303);
+  expect((await read(token, target.key)).statusCode).toBe(401);
+  const list = await app.inject({ url: "/api/v1/external/tickets", headers: { authorization: "Bearer " + token } });
+  expect(list.statusCode).toBe(200);
+  expect(list.json().items).toContainEqual({ key: target.key, updatedAt: expect.any(Number) });
+  expect(
+    list.json().items.every((item: Record<string, unknown>) => Object.keys(item).sort().join() === "key,updatedAt"),
+  ).toBe(true);
+  expect(
+    await app.db.prepare('SELECT token_hash AS "hash",expires_at AS "expiry" FROM product_api_keys').get(),
+  ).toEqual({ hash: row.hash, expiry: 8640000000000000 });
+  const service = productApiKeys(app.db);
+  expect((await service.list(row.ownerId))[0]?.selected).toContain("tickets:list");
+  expect((await service.list("other-owner"))[0]?.selected).toBeUndefined();
+  const another = (await app.db.prepare("SELECT id FROM users WHERE id<>? LIMIT 1").get(row.ownerId)) as { id: string };
+  await app.db.prepare("UPDATE users SET role='superadmin',deactivated_at=NULL WHERE id=?").run(another.id);
+  expect((await service.list(another.id))[0]?.selected).toBeUndefined();
+  await expect(
+    service.update({ id: another.id, name: "Other admin" }, row.id, "Stolen", "", [
+      "tickets:list",
+      "space.space-production",
+    ]),
+  ).rejects.toMatchObject({ status: 404 });
+
+  await expect(
+    service.update({ id: "other-owner", name: "Other" }, row.id, "Stolen", "", [
+      "tickets:list",
+      "space.space-production",
+    ]),
+  ).rejects.toMatchObject({ status: 403 });
+  expect((await admin.form("/API", { ...form, "grant.space.missing": "1" })).statusCode).toBe(400);
+  await app.db.prepare("UPDATE spaces SET access_policy='direct' WHERE id='space-production'").run();
+  expect(
+    (await app.inject({ url: "/api/v1/external/tickets", headers: { authorization: "Bearer " + token } })).json(),
+  ).toEqual({ items: [] });
+  expect((await admin.form("/API", form)).statusCode).toBe(400);
+  expect((await admin.form("/API", { action: "revoke", id: row.id, csrfToken: form.csrfToken })).statusCode).toBe(303);
+  expect((await admin.form("/API", form)).statusCode).toBe(400);
+  expect(
+    (await app.inject({ url: "/api/v1/external/tickets", headers: { authorization: "Bearer " + token } })).statusCode,
+  ).toBe(401);
+});
+
+test("list uses a fixed SQL budget and audits every returned ticket without exposing hidden rows", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const token = secret((await issue(admin, { "grant.tickets:list": "1" })).body);
+  const service = productApiKeys(app.db);
+  async function count() {
+    const spy = vi.spyOn(app.db, "prepare");
+    try {
+      const { items } = await service.ticketList(token);
+      return { items, statements: spy.mock.calls.length };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  const created = await ticket(admin);
+  const first = await count();
+  expect(first.items).toContainEqual(await service.ticket(token, created.key));
+  const batch = app.db
+    .prepare(`INSERT INTO tickets(id,number,key,space_id,type_id,status_id,title,created_at,updated_at,status_changed_at)
+    VALUES(?,?,?,'space-production','type-task','status-task-backlog','List fixture',1,1,1)`);
+  await app.db.transaction(async () => {
+    for (let n = 0; n < 103; n++) await batch.run("scoped-" + n, 50000 + n, "EXT-" + (50000 + n));
+  })();
+  await app.db.prepare("UPDATE tickets SET deleted_at=2 WHERE id='scoped-0'").run();
+  await app.db.prepare("UPDATE tickets SET purged_at=2 WHERE id='scoped-1'").run();
+  const reads = async () =>
+    (
+      (await app.db.prepare("SELECT count(*) AS n FROM security_events WHERE action='api_key.read'").get()) as {
+        n: number;
+      }
+    ).n;
+  const before = await reads();
+  const many = await count();
+  expect(many.items).toHaveLength(100);
+  expect(many.items.some((item) => item.key === "EXT-50000" || item.key === "EXT-50001")).toBe(false);
+  expect((await reads()) - before).toBe(100);
+  expect(many.statements).toBe(first.statements);
+  expect(many.statements).toBeLessThanOrEqual(8);
+});
+
+test("bot connections disclose only separate scope and expiry metadata", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const user = (await me(admin)).json().user;
+  const expiry = Date.now() + 86400000;
+  await app.db
+    .prepare(
+      "INSERT INTO bot_notification_credentials(user_id,subject,token_hash,created_at,expires_at) VALUES(?,?,?,?,?)",
+    )
+    .run(user.id, "private-bot-subject", "private-notification-hash", Date.now(), expiry);
+  await app.db
+    .prepare("INSERT INTO bot_ticket_credentials(id,user_id,subject,client,token_hash,expires_at) VALUES(?,?,?,?,?,?)")
+    .run("private-bot-id", user.id, "private-bot-subject", "yourtask-bot", "private-ticket-hash", expiry);
+  const service = productApiKeys(app.db);
+  const connections = await service.connections();
+  expect(connections).toHaveLength(2);
+  expect(connections.map((c) => c.permissions).join()).toContain("notifications:read");
+  expect(connections.map((c) => c.permissions).join()).toContain("tickets:preview");
+  const page = await admin.request("GET", "/API");
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain("notifications:read");
+  expect(page.body).toContain("tickets:preview");
+  expect(page.body).not.toContain("private-");
+  expect(page.body).not.toContain(user.id);
+  expect(await app.db.prepare("SELECT count(*) AS n FROM bot_ticket_credentials").get()).toEqual({ n: 1 });
+});
+
+test("explicit blank expiry issues an unbounded key without adding list or date grants", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const target = await ticket(admin);
+  const token = secret((await issue(admin, { expiresAt: "" })).body);
+  expect((await read(token, target.key)).json()).toEqual({
+    key: target.key,
+    title: target.title,
+    typeId: target.typeId,
+    statusId: target.statusId,
+  });
+  expect(
+    (await app.inject({ url: "/api/v1/external/tickets", headers: { authorization: "Bearer " + token } })).statusCode,
+  ).toBe(401);
+  const row = (await app.db.prepare('SELECT owner_id AS "ownerId" FROM product_api_keys').get()) as { ownerId: string };
+  expect((await productApiKeys(app.db).list(row.ownerId))[0]?.expiresAt).toBeNull();
 });

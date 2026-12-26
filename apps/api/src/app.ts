@@ -375,19 +375,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       readCookie(request, configuredSessionCookie),
       !isBackgroundRead && !(await (await maintenanceService(db)).state()).enabled,
     );
-    if (
+    const renew = async (auth: Auth, issuer: OidcYourSpace, rejected = false) =>
+      sessions.renew(
+        auth.session,
+        async (token, nonce) => {
+          const subject = await identitySubject(auth.user.id);
+          if (!subject) throw new IdentityProviderError("Session identity missing", true);
+          return issuer.refresh(token, nonce, subject, auth.session.mfa);
+        },
+        rejected,
+      );
+    const needsRefresh =
       request.auth &&
       liveProvider &&
       config.authProvider === "yourspace" &&
-      !sessions.yourspaceToken(request.auth.session)
-    ) {
+      !sessions.yourspaceToken(request.auth.session);
+    if (needsRefresh && request.auth && liveProvider) {
       const auth = request.auth;
       try {
-        const renewed = await sessions.renew(auth.session, async (token, nonce) => {
-          const subject = await identitySubject(auth.user.id);
-          if (!subject) throw new IdentityProviderError("Session identity missing", true);
-          return liveProvider.refresh(token, nonce, subject, auth.session.mfa);
-        });
+        const renewed = await renew(auth, liveProvider);
         const outage = await sessionOutages!.deadline(auth.session.id);
         if (renewed && (outage === undefined || outage > Date.now())) await sessionOutages!.clear(auth.session.id);
         request.auth = await sessions.resolve(readCookie(request, configuredSessionCookie), false);
@@ -429,12 +435,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     if (!liveProvider || !sessionOutages) return;
     // A suspended tab may miss every heartbeat. Bound freshness on API requests too.
     if (!heartbeat && (!spaceManagesSessions(config) || path?.startsWith("/api/v1/auth/"))) return;
-    const probe = async () =>
-      liveProvider.checkAvailability(
-        sessions.yourspaceToken(session),
-        await identitySubject(auth.user.id),
-        heartbeat && hasSessionActivity(request.headers),
-      );
+    const probe = async () => {
+      const active = heartbeat && hasSessionActivity(request.headers);
+      const subject = await identitySubject(auth.user.id);
+      const access = sessions.yourspaceToken(session);
+      const result = await liveProvider.checkAvailability(access, subject, active);
+      if (result !== "token-rejected") return result;
+      if (needsRefresh || config.authProvider !== "yourspace" || !subject) return false;
+      // Only retry the identity check, never the application's original write.
+      try {
+        await renew(auth, liveProvider, true);
+      } catch (error) {
+        if (error instanceof IdentityProviderError && error.rejected) return false;
+        throw error;
+      }
+      const current = await sessions.resolve(readCookie(request, configuredSessionCookie), false);
+      if (!current || current.session.id !== session.id) return false;
+      const next = sessions.yourspaceToken(current.session);
+      if (!next || next === access) return false;
+      request.auth = current;
+      return (await liveProvider.checkAvailability(next, subject, active)) === true;
+    };
     let accepted: boolean;
     const startedAt = Date.now();
     try {
