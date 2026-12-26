@@ -54,6 +54,9 @@ const BoardPage = lazy(() => import("../features/boards/BoardPage").then((m) => 
 const NotificationSettingsPage = lazy(() =>
   import("../features/notifications/Bell").then((m) => ({ default: m.NotificationSettingsPage })),
 );
+const MaintenanceSettingsPage = lazy(() =>
+  import("../features/backup/MaintenanceControls").then((m) => ({ default: m.MaintenanceSettingsPage })),
+);
 const BackupSettingsPage = lazy(() =>
   import("../features/backup/BackupSettingsPage").then((m) => ({ default: m.BackupSettingsPage })),
 );
@@ -148,6 +151,7 @@ function ProductRoutes() {
           <Route element={<ProfilePage />} path="/access/profiles/:id" />
           <Route element={<NotificationSettingsPage />} path="/settings/notifications" />
           <Route element={<SessionsPage />} path="/settings/sessions" />
+          <Route element={<MaintenanceSettingsPage />} path="/settings/maintenance" />
           <Route element={<BackupSettingsPage />} path="/settings/backup" />
           <Route element={<BotTicketSettingsPage />} path="/integrations/ys-ai" />
           <Route element={<BotTicketPlanPage />} path="/integrations/ys-ai/ticket-plans/:id" />

@@ -320,18 +320,37 @@
   align-items: stretch;
 }
 .board-page .board-zone {
-  padding: 8px 8px 6px 15px;
+  display: grid;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  padding: 0;
   min-width: 0;
-  min-height: 50px;
-  justify-content: center;
+  min-height: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
+/* A short branch spans several levels. Its label starts in the last one,
+   alongside the other columns. Hints grow below the first line. */
+.board-page .board-zone__content {
+  grid-row: -2;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 8px 6px 15px;
+}
 .board-page .board-zone__title {
+  --zone-control: 32px;
+  min-height: var(--zone-control);
   gap: 9px;
   min-width: 0;
   flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.board-zone__title > .board-zone__accent {
+  margin-block-start: calc((var(--zone-control) - 18px) / 2);
 }
 .board-page .board-zone__title strong {
   min-width: 0;
@@ -341,6 +360,7 @@
   letter-spacing: -0.01em;
 }
 .board-page .board-zone__sub {
+  margin-inline-start: 13px;
   font-size: 12px;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -355,19 +375,22 @@
   white-space: nowrap;
   background: none;
 }
+.board-page .board-zone__title > :is(strong, .board-zone__count) {
+  margin-block-start: max(0px, (var(--zone-control) - 1lh) / 2);
+}
 .board-page .board-zone__toggle {
   order: 1;
   background: none;
   color: var(--yw-muted);
   margin-inline-start: auto;
   min-width: 26px;
-  min-height: 30px;
+  min-height: var(--zone-control);
 }
 .board-page .board-zone .board-column-create {
-  width: 32px;
-  min-width: 32px;
-  min-height: 32px;
-  height: 32px;
+  width: var(--zone-control);
+  min-width: var(--zone-control);
+  min-height: var(--zone-control);
+  height: var(--zone-control);
   padding: 0;
   margin: 0 0 0 auto;
   order: 2;
@@ -706,26 +729,28 @@
     position: static;
     background: transparent;
   }
-  .board-page .board-zone {
-    background: transparent;
-    padding: 0;
-    min-height: 44px;
-  }
   .board-page .board-zone__toggle {
-    min-width: 32px;
-    min-height: 36px;
+    min-width: 40px;
   }
-  .board-page .board-zone .board-column-create {
-    min-width: 38px;
-    min-height: 40px;
-    margin-bottom: 0;
+  /* Keep the group label and its toggle with the current column on swipe. */
+  .board-page .board-zone__content {
+    position: sticky;
+    inset-inline-start: 0;
+    justify-self: start;
+    width: min(100%, 100cqi);
+    padding: 2px 0;
   }
   .board-page .board-zone__title {
+    --zone-control: 40px;
     gap: 6px;
+  }
+  .board-page .board-zone__sub {
+    margin-inline-start: 10px;
   }
   .board-zone__title .board-pager {
     order: 1;
     flex: none;
+    min-height: var(--zone-control);
     margin-inline-start: auto;
     white-space: nowrap;
   }

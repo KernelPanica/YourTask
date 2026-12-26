@@ -1,0 +1,163 @@
+.attachments {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+.attachments--over {
+  outline: 2px dashed var(--color-primary-soft);
+  outline-offset: var(--space-2);
+}
+.ticket-empty-section .attachments {
+  padding-top: var(--space-3);
+}
+.attachments .ticket-section__head:empty {
+  display: none;
+}
+.attachments__help > summary {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  list-style: none;
+  cursor: pointer;
+}
+.attachments__help > summary::-webkit-details-marker {
+  display: none;
+}
+.attachments__formats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.attachments__help > summary:hover .attachments__formats {
+  color: var(--color-text);
+}
+.attachments__help[open] svg {
+  transform: rotate(180deg);
+}
+.attachments__help > p {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+}
+.attachment-grid {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.attachment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "preview preview"
+    "name name"
+    "meta actions";
+  align-items: center;
+  align-content: start;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+}
+.attachment__image,
+.attachment__preview {
+  grid-area: preview;
+  min-width: 0;
+}
+.attachment__preview {
+  display: block;
+  width: 100%;
+  height: 9rem;
+  margin-bottom: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  object-fit: contain;
+}
+.attachment__name {
+  grid-area: name;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.attachment__meta {
+  grid-area: meta;
+  overflow-wrap: anywhere;
+}
+.attachment__actions {
+  grid-area: actions;
+  display: flex;
+  justify-self: end;
+}
+.attachment__actions .ui-icon-button {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+}
+.attachment__actions .attachment__delete:is(:hover, :focus-visible) {
+  color: var(--color-danger);
+}
+.attachment--document {
+  grid-column: 1 / -1;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon name actions"
+    "icon meta actions";
+  column-gap: var(--space-3);
+}
+.attachment__doc {
+  grid-area: icon;
+  display: flex;
+  color: var(--color-text-secondary);
+}
+@container ticket-main (max-width: 28rem) {
+  .attachments__drop-hint {
+    display: none;
+  }
+  .attachment--document {
+    grid-template-areas:
+      "icon name name"
+      "meta meta actions";
+    gap: var(--space-1) var(--space-2);
+  }
+  .attachment {
+    padding-bottom: var(--space-1);
+  }
+}
+@container ticket-main (max-width: 20rem) {
+  .attachments .ticket-section__head {
+    gap: var(--space-1);
+  }
+  .attachments .ticket-section__head button {
+    padding-inline: var(--space-2);
+  }
+  .attachment--document {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "icon actions"
+      "name name"
+      "meta meta";
+    padding-block: var(--space-1) var(--space-3);
+  }
+}
+@media (pointer: coarse) {
+  .attachments__drop-hint {
+    display: none;
+  }
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .attachments__help > summary {
+    min-height: 32px;
+  }
+  .attachment__actions .ui-icon-button {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+}

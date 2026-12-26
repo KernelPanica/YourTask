@@ -12,6 +12,8 @@ export interface Identity {
   subject: string;
   /** Время полноценного входа у провайдера в миллисекундах, если оно подтверждено. */
   authenticatedAt?: number | undefined;
+  /** Absolute deadline confirmed by the signed Space ID token, in milliseconds. */
+  sessionExpiresAt?: number | undefined;
   email: string;
   name: string;
   locale?: Locale | undefined;

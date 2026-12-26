@@ -680,19 +680,97 @@
 .ticket-page .comment-composer__footer button {
   width: auto;
 }
-.ticket-page .comment-list {
+.comment-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.ticket-page .comment {
-  border-bottom: 1px solid var(--yw-line, var(--color-border));
-  padding: 16px 0;
+.comment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-3) clamp(var(--space-3), 3cqi, var(--space-4));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
 }
-.ticket-page .comment__meta,
+.comment:target {
+  outline: 2px solid var(--color-focus);
+  outline-offset: var(--space-1);
+}
+.comment__meta,
+.comment__task {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  margin: 0;
+}
+.comment__meta,
 .ticket-page .history-list__when {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--yw-muted, var(--color-text-secondary));
+}
+.comment__meta strong {
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.comment > .markdown-preview p {
+  margin-block: 0 var(--space-2);
+  white-space: pre-wrap;
+}
+.comment > .markdown-preview :is(ul, ol):not(.contains-task-list) {
+  padding-inline-start: 1.5em;
+}
+.comment__actions {
+  --action-inset: var(--space-2);
+  display: flex;
+  flex-wrap: wrap;
+  /* Align the labels with the text while keeping the whole button clickable. */
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--action-inset));
+}
+.comment__actions .ui-button {
+  min-height: 32px;
+  padding: var(--space-1) var(--action-inset);
+  border: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.comment__actions .comment__delete {
+  margin-inline-start: auto;
+}
+.comment__actions .comment__delete:is(:hover, :focus-visible) {
+  color: var(--color-danger);
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .comment__actions .ui-button {
+    min-height: 44px;
+  }
+}
+@container ticket-main (max-width: 18.5rem) {
+  .comment__actions {
+    --action-inset: var(--space-1);
+  }
+  .comment__actions .ui-button {
+    font-size: var(--text-xs);
+  }
+  .comment .comment__actions .ui-button:focus-visible {
+    outline-offset: 0;
+  }
+  .comments .md-compact-bar {
+    padding-inline: var(--space-1);
+  }
+  .comments .md-compact .md-compact-bar button.md-add {
+    padding-inline: var(--space-1);
+  }
+  .comments .md-add > svg {
+    display: none;
+  }
 }
 .ticket-page .history-list {
   padding-left: 20px;

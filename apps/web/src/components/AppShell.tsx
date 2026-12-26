@@ -418,7 +418,10 @@ function WorkspaceShell({ me }: { me: Me }) {
           {me.user.role === "superadmin" && me.session.mfa ? (
             <div aria-label={t("shell.administration")} className="app-navigation__group" role="group">
               <span className="ui-eyebrow app-navigation__section">{t("shell.administration")}</span>
-              {renderLinks([{ to: "/settings/backup", label: t("backup.title"), icon: "Save", end: false }])}
+              {renderLinks([
+                { to: "/settings/backup", label: t("backup.title"), icon: "Save", end: false },
+                { to: "/settings/maintenance", label: t("maintenance.title"), icon: "SlidersHorizontal", end: false },
+              ])}
             </div>
           ) : null}
           {setup.length ? (

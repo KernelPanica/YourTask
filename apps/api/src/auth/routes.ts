@@ -34,6 +34,12 @@ interface AuthRouteOptions {
 const FLOW_COOKIE = "yourtask_login";
 const FLOW_TTL_MS = 10 * 60_000;
 const CALLBACK_PATH = "/api/v1/auth/callback";
+type LoginExpiryReason =
+  | "flow_cookie_missing"
+  | "flow_state_mismatch"
+  | "flow_missing"
+  | "flow_expired"
+  | "session_deadline_elapsed";
 
 const userSchema = {
   type: "object",
@@ -157,8 +163,9 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     return reply.header("Set-Cookie", flowCookie(state, FLOW_TTL_MS / 1000)).redirect(location, 302);
   }
 
-  async function failLogin(reply: FastifyReply, code: ErrorCode, returnTo = "/") {
-    await recordSecurityEvent(db, { id: null, name: "Sign-in" }, "auth.failure", { code });
+  async function failLogin(reply: FastifyReply, code: ErrorCode, returnTo = "/", reason?: LoginExpiryReason) {
+    // Keep callback parameters and credentials out of both the audit log and the redirect.
+    await recordSecurityEvent(db, { id: null, name: "Sign-in" }, "auth.failure", { code, reason });
     const params = new URLSearchParams({ error: code });
     const next = safeReturnTo(returnTo);
     if (next !== "/") params.set("returnTo", next);
@@ -230,7 +237,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
     async (request, reply) => {
       const { code, state, error } = request.query as { code?: string; state?: string; error?: string };
       const cookieState = readCookie(request, flowCookieName);
-      if (!state || !cookieState || cookieState !== state) return await failLogin(reply, "login_expired");
+      if (!cookieState) return await failLogin(reply, "login_expired", "/", "flow_cookie_missing");
+      if (!state || cookieState !== state) return await failLogin(reply, "login_expired", "/", "flow_state_mismatch");
 
       const flow = await orm
         .select()
@@ -241,7 +249,8 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         .delete(authFlows)
         .where(eq(authFlows.stateHash, hash(state)))
         .run();
-      if (!flow || flow.expiresAt < Date.now()) return await failLogin(reply, "login_expired", flow?.returnTo);
+      if (!flow) return await failLogin(reply, "login_expired", "/", "flow_missing");
+      if (flow.expiresAt <= Date.now()) return await failLogin(reply, "login_expired", flow.returnTo, "flow_expired");
       if (error)
         return await failLogin(reply, error === "mfa_unavailable" ? "mfa_required" : "login_failed", flow.returnTo);
       if (!code) return await failLogin(reply, "login_failed", flow.returnTo);
@@ -290,15 +299,13 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         return await failLogin(reply, "mfa_required", flow.returnTo);
       }
 
-      if (
-        identity.authenticatedAt !== undefined &&
-        identity.authenticatedAt + config.sessionTtlHours * 3_600_000 <= Date.now() + 1000
-      )
-        return await failLogin(reply, "login_expired", flow.returnTo);
+      if (sessions.deadlineFor(identity) <= Date.now() + 1000)
+        return await failLogin(reply, "login_expired", flow.returnTo, "session_deadline_elapsed");
       if (request.auth) await sessions.revoke(request.auth.user.id, request.auth.session.id);
       const session = await sessions.create({
         userId: user.id,
         authenticatedAt: identity.authenticatedAt,
+        sessionExpiresAt: identity.sessionExpiresAt,
         method: identity.method,
         mfa: identity.mfa,
         userAgent: request.headers["user-agent"],

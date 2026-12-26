@@ -605,58 +605,61 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                   gridRow: `${cell.row} / span ${cell.rowSpan}`,
                 }}
               >
-                <div className="board-zone__title">
-                  {cell.expandable ? (
-                    <button
-                      aria-expanded={!cell.collapsed}
-                      aria-label={t(cell.collapsed ? "board.expandZone" : "board.collapseZone", { zone: cell.name })}
-                      className="board-zone__toggle"
-                      onClick={() => toggleZone(cell.zoneId, cell.collapsed)}
-                      type="button"
-                    >
-                      {cell.collapsed ? (
-                        <CaretRight aria-hidden="true" size={14} />
-                      ) : (
-                        <CaretDown aria-hidden="true" size={14} />
-                      )}
-                    </button>
-                  ) : null}
-                  <span
-                    className="board-zone__accent"
-                    aria-hidden="true"
-                    style={{
-                      backgroundColor: zoneColors.get(cell.zoneId) ?? automaticZoneColor(cell.statuses, schemeOptions),
-                    }}
+                <div className="board-zone__content">
+                  <div className="board-zone__title">
+                    {cell.expandable ? (
+                      <button
+                        aria-expanded={!cell.collapsed}
+                        aria-label={t(cell.collapsed ? "board.expandZone" : "board.collapseZone", { zone: cell.name })}
+                        className="board-zone__toggle"
+                        onClick={() => toggleZone(cell.zoneId, cell.collapsed)}
+                        type="button"
+                      >
+                        {cell.collapsed ? (
+                          <CaretRight aria-hidden="true" size={14} />
+                        ) : (
+                          <CaretDown aria-hidden="true" size={14} />
+                        )}
+                      </button>
+                    ) : null}
+                    <span
+                      className="board-zone__accent"
+                      aria-hidden="true"
+                      style={{
+                        backgroundColor:
+                          zoneColors.get(cell.zoneId) ?? automaticZoneColor(cell.statuses, schemeOptions),
+                      }}
+                    />
+                    <strong title={cell.statuses.join(", ")}>{unmapped ? t("board.unmapped") : cell.name}</strong>
+                    {unmapped && !blocked && <span className="visually-hidden">{t("board.unmappedIcon")}</span>}
+                    <span className="board-zone__count">
+                      {cell.wipLimit !== null ? `${wip} / ${cell.wipLimit}` : count}
+                    </span>
+                    {inlinePager && (
+                      <ColumnControls area={scrollArea} selected={cell.col - 1} count={layout.columns.length} />
+                    )}
+                    {canCreateOnBoard &&
+                    !hasLanes &&
+                    !unmapped &&
+                    column &&
+                    cell.colSpan === 1 &&
+                    cell.row + cell.rowSpan - 1 === layout.rows
+                      ? createButton(column)
+                      : null}
+                  </div>
+                  <ProcessHints
+                    targets={Object.values(schemes).flatMap((statuses) =>
+                      statuses
+                        .filter((status) => cell.statuses.includes(status.name))
+                        .map((status) => ({ kind: "status" as const, targetId: status.id })),
+                    )}
                   />
-                  <strong title={cell.statuses.join(", ")}>{unmapped ? t("board.unmapped") : cell.name}</strong>
-                  {unmapped && !blocked && <span className="visually-hidden">{t("board.unmappedIcon")}</span>}
-                  <span className="board-zone__count">
-                    {cell.wipLimit !== null ? `${wip} / ${cell.wipLimit}` : count}
-                  </span>
-                  {inlinePager && (
-                    <ColumnControls area={scrollArea} selected={cell.col - 1} count={layout.columns.length} />
-                  )}
-                  {canCreateOnBoard &&
-                  !hasLanes &&
-                  !unmapped &&
-                  column &&
-                  cell.colSpan === 1 &&
-                  cell.row + cell.rowSpan - 1 === layout.rows
-                    ? createButton(column)
-                    : null}
+                  {cell.status && waiting.has(cell.status) ? (
+                    <span className="board-zone__sub">{t("board.waiting")}</span>
+                  ) : null}
+                  {overLimit ? <span className="board-zone__sub">{t("board.wipOver")}</span> : null}
+                  {unmapped ? <span className="board-zone__sub">{cell.statuses.join(", ")}</span> : null}
                 </div>
-                <ProcessHints
-                  targets={Object.values(schemes).flatMap((statuses) =>
-                    statuses
-                      .filter((status) => cell.statuses.includes(status.name))
-                      .map((status) => ({ kind: "status" as const, targetId: status.id })),
-                  )}
-                />
-                {cell.status && waiting.has(cell.status) ? (
-                  <span className="board-zone__sub">{t("board.waiting")}</span>
-                ) : null}
-                {overLimit ? <span className="board-zone__sub">{t("board.wipOver")}</span> : null}
-                {unmapped ? <span className="board-zone__sub">{cell.statuses.join(", ")}</span> : null}
               </div>
             );
           })}

@@ -129,7 +129,7 @@ test("a site administrator can enable maintenance, retain backup access, and dis
     "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/boards": () => ({ status: 200, body: { items: [] } }),
   });
-  renderApp("/settings/backup", "en");
+  renderApp("/settings/maintenance", "en");
   fireEvent.click(await screen.findByRole("button", { name: "Turn maintenance on" }));
   expect(await screen.findByText(maintenanceMessage)).toBeInTheDocument();
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
@@ -138,6 +138,8 @@ test("a site administrator can enable maintenance, retain backup access, and dis
   fireEvent.click(screen.getByRole("button", { name: "Turn maintenance off" }));
   await waitFor(() => expect(screen.queryByText(maintenanceMessage)).not.toBeInTheDocument());
   expect(await screen.findByRole("navigation", { name: "Navigation" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Maintenance", level: 1 })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
   expect(
     calls
       .filter((call) => call.path === "/api/v1/admin/maintenance")

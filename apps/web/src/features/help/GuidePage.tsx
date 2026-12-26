@@ -58,7 +58,7 @@ const ru = {
     "Суперадминистратор проверяет людей и назначает роли и права в разделе «Организация».",
     "В разделе «Настройка тикетов» подготовьте типы тикетов, поля и статусы, необходимые команде.",
     "Создайте пространство и настройте доступ команды. Для общей доски назначьте право «Настроить доски пространства».",
-    "В разделе «Администрирование → Резервное копирование» задайте расписание, срок хранения и проверьте последнюю успешную копию. Для ручного запуска используйте «Создать копию».",
+    "В разделе «Администрирование → Резервные копии» задайте расписание, срок хранения и проверьте последнюю успешную копию. Для ручного запуска используйте «Создать копию сейчас». В этом же меню есть «Режим обслуживания».",
     "Добавьте рабочие инструкции в «Как у нас»: выберите тип, статус или поле, заполните текст на русском и английском и при необходимости добавьте ссылку на регламент.",
   ],
   boardTitle: "Создать доску",
@@ -91,7 +91,7 @@ const en = {
     "Under Ticket setup, prepare the ticket types, fields, and statuses your team needs.",
     "Create a space and configure team access. Grant the Configure space boards right to people who manage its shared boards.",
     "Add team instructions under How we work: choose a type, status, or field, enter Russian and English text, and optionally add a process document link.",
-    "In Administration → Backups, set the schedule and retention and check the last successful backup. Choose Run backup to start one immediately.",
+    "In Administration → Backups, set the schedule and retention and check the last successful backup. Choose Back up now to start one immediately. Maintenance is a separate item in the same menu.",
   ],
   boardTitle: "Create a board",
   board: [

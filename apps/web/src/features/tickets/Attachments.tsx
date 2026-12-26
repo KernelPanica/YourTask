@@ -1,7 +1,14 @@
-import { DownloadSimple, FileText, Paperclip, TextAlignLeft, Trash } from "@phosphor-icons/react";
+import { CaretDown, DownloadSimple, FileText, FileZip, Paperclip, TextAlignLeft, Trash } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type DragEvent } from "react";
-import { checkUpload, type Attachment, type Ticket, type UploadRefusal } from "@yourtask/contracts";
+import { Fragment, useEffect, useRef, useState, type DragEvent } from "react";
+import {
+  checkUpload,
+  FILE_KINDS,
+  type Attachment,
+  type AttachmentSettings,
+  type Ticket,
+  type UploadRefusal,
+} from "@yourtask/contracts";
 import { ApiError } from "../../api/client";
 import {
   attachmentKeys,
@@ -16,6 +23,7 @@ import { Button, Card } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { EmptyTicketSection } from "./TicketDetailControls";
+import "./attachments.css";
 
 /** «12,4 МБ» — размер по-человечески. */
 export function formatSize(bytes: number, locale: string) {
@@ -44,6 +52,13 @@ interface Upload {
   error: string | null;
 }
 
+function allowedExtensions(settings: AttachmentSettings) {
+  return [
+    ...settings.allowed.flatMap((kind) => FILE_KINDS[kind].extensions),
+    ...(settings.customTypes ?? []).map((type) => type.extension),
+  ].join(", ");
+}
+
 /** Загрузки тикета: проверка до начала, части с докачкой, понятные ошибки (R-2.24, R-3.3). */
 export function useTicketUploads(ticketKey: string) {
   const { t, locale } = useI18n();
@@ -62,7 +77,7 @@ export function useTicketUploads(ticketKey: string) {
         return t("attachments.refused.type", {
           name,
           kind: refusal.kind || "?",
-          allowed: (settings.data?.allowed ?? []).join(", "),
+          allowed: settings.data ? allowedExtensions(settings.data) : "",
         });
       case "file_size":
         return t("attachments.refused.file", { name, limit: size(refusal.limit) });
@@ -173,18 +188,11 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
     if (canUpload) void add(filesFrom(event.dataTransfer));
   };
   const items = attachments.data?.items ?? [];
-  const hint = settings.data
-    ? t("attachments.hint", {
-        size: formatSize(settings.data.maxFileBytes, locale),
-        types: settings.data.allowed.join(", "),
-      })
-    : "";
+  const empty = !items.length && !uploads.length && !attachments.isPending && !attachments.isError;
+  const formats = canUpload && settings.data && allowedExtensions(settings.data);
 
   return (
-    <EmptyTicketSection
-      empty={!items.length && !uploads.length && !attachments.isPending && !attachments.isError}
-      label={t("attachments.title")}
-    >
+    <EmptyTicketSection empty={empty} label={t("attachments.title")}>
       <Card className="ticket-section">
         <section
           aria-label={t("attachments.title")}
@@ -198,15 +206,15 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
           onDrop={onDrop}
         >
           <div className="ticket-section__head">
-            <h2>{t("attachments.title")}</h2>
+            {!empty && <h2>{t("attachments.title")}</h2>}
             {canUpload ? (
               <>
-                <Button onClick={() => input.current?.click()} variant="secondary">
+                <Button onClick={() => input.current?.click()} variant="secondary" size="sm">
                   <Paperclip aria-hidden="true" size={16} /> {t("attachments.attach")}
                 </Button>
                 <input
                   aria-label={t("attachments.attach")}
-                  className="visually-hidden"
+                  hidden
                   multiple
                   onChange={(event) => {
                     void add([...(event.target.files ?? [])]);
@@ -218,7 +226,21 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
               </>
             ) : null}
           </div>
-          {canUpload ? <p className="ui-field__hint">{hint}</p> : null}
+          {formats && settings.data ? (
+            <details className="attachments__help ui-field__hint">
+              <summary>
+                <span>
+                  <span className="attachments__drop-hint">{t("attachments.hint")} </span>
+                  {t("attachments.fileLimit", { size: formatSize(settings.data.maxFileBytes, locale) })}
+                </span>
+                <span className="attachments__formats">
+                  {t("attachments.formats")}
+                  <CaretDown aria-hidden="true" size={13} />
+                </span>
+              </summary>
+              <p>{formats}</p>
+            </details>
+          ) : null}
           <Notice
             error={remove.isError ? errorText(remove.error) : update.isError ? errorText(update.error) : null}
             onDismiss={() => {
@@ -232,9 +254,9 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
           {items.length ? (
             <ul className="attachment-grid">
               {items.map((item) => (
-                <li className="attachment" key={item.id}>
+                <li className={`attachment attachment--${item.group}`} key={item.id}>
                   {item.group === "image" ? (
-                    <a href={item.url} rel="noopener" target="_blank">
+                    <a className="attachment__image" href={item.url} rel="noopener" target="_blank">
                       <img alt={item.name} className="attachment__preview" loading="lazy" src={item.url} />
                     </a>
                   ) : item.group === "video" ? (
@@ -246,17 +268,25 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                       src={item.url}
                     />
                   ) : (
-                    <span className="attachment__doc">
-                      <FileText aria-hidden="true" size={32} />
+                    <span className="attachment__doc" aria-hidden="true">
+                      {item.kind === "zip" ? <FileZip size={24} /> : <FileText size={24} />}
                     </span>
                   )}
-                  <span className="attachment__name">{item.name}</span>
-                  <span className="ui-field__hint">
+                  <span className="attachment__name">
+                    {item.name.split(/(?<=_)/).map((part, index) => (
+                      <Fragment key={index}>
+                        {index > 0 && <wbr />}
+                        {part}
+                      </Fragment>
+                    ))}
+                  </span>
+                  <span className="attachment__meta ui-field__hint">
                     {formatSize(item.size, locale)} · {item.uploadedBy?.name ?? "—"}
                   </span>
                   <span className="attachment__actions">
                     <a
                       aria-label={t("attachments.download", { name: item.name })}
+                      title={t("attachments.download", { name: item.name })}
                       className="ui-icon-button"
                       href={`${item.url}?download=1`}
                     >
@@ -265,6 +295,8 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                     {ticket.permissions.edit ? (
                       <Button
                         aria-label={t("attachments.toDescription", { name: item.name })}
+                        title={t("attachments.toDescription", { name: item.name })}
+                        className="ui-icon-button"
                         loading={Boolean(update.isPending && update.variables?.description?.includes(item.url))}
                         onClick={() =>
                           update.mutate({
@@ -280,6 +312,8 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                     {item.canDelete ? (
                       <Button
                         aria-label={t("attachments.delete", { name: item.name })}
+                        title={t("attachments.delete", { name: item.name })}
+                        className="ui-icon-button attachment__delete"
                         loading={remove.isPending && remove.variables === item.id}
                         onClick={() => remove.mutate(item.id)}
                         variant="ghost"
@@ -291,9 +325,9 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                 </li>
               ))}
             </ul>
-          ) : attachments.isPending ? null : (
-            <p className="ui-field__hint">{canUpload ? t("attachments.emptyDrop") : t("attachments.empty")}</p>
-          )}
+          ) : empty && !canUpload ? (
+            <p className="ui-field__hint">{t("attachments.empty")}</p>
+          ) : null}
         </section>
       </Card>
     </EmptyTicketSection>

@@ -24,8 +24,8 @@
     "drizzle-orm": "0.45.4",
     "fastify": "5.12.8",
     "saxes": "6.0.0",
-    "@yourworkspace/client": "file:../../vendor/sdk/yourworkspace-client-1.1.0.tgz",
-    "@yourworkspace/service": "file:../../vendor/sdk/yourworkspace-service-1.0.0.tgz",
+    "@yourworkspace/client": "file:../../vendor/sdk/yourworkspace-client-1.2.0.tgz",
+    "@yourworkspace/service": "file:../../vendor/sdk/yourworkspace-service-1.1.0.tgz",
     "@yourworkspace/postgres": "file:../../vendor/sdk/yourworkspace-postgres-1.0.0.tgz"
   },
   "devDependencies": {

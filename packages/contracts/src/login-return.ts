@@ -14,6 +14,7 @@ export function isTaskLoginScreen(pathname: string): boolean {
       "/settings/notifications",
       "/settings/sessions",
       "/settings/backup",
+      "/settings/maintenance",
       "/integrations/ys-ai",
       "/people",
       "/types",

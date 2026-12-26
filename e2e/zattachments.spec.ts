@@ -38,6 +38,11 @@ test("a video and a screenshot are attached and inserted into the description; a
   await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
   await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Камера дёргается при переключении" })).toBeVisible();
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Вложения$/ })
+    .click();
+  await expect(page.getByText("Прикрепить файл", { exact: true })).toBeVisible();
 
   // Большое видео: связь рвётся на второй части — загрузка продолжается с места обрыва.
   let broken = false;
@@ -102,4 +107,59 @@ test("a video and a screenshot are attached and inserted into the description; a
     buffer: Buffer.from("<html><script>alert(1)</script></html>"),
   });
   await expect(page.getByText(/«картинка\.png»: содержимое не совпадает с расширением/)).toBeVisible();
+});
+
+test("a long document attachment fits its row at mobile and desktop widths", async ({ page }) => {
+  await signIn(page, "anna");
+  await page.goto("/spaces/test?tab=tickets");
+  await page.getByRole("button", { name: "Создать тикет" }).click();
+  await page.getByLabel("Название нового тикета").fill("Проверка длинного имени вложения");
+  await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
+  await page.getByRole("link", { name: "Открыть тикет" }).click();
+
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Вложения$/ })
+    .click();
+  await expect(page.getByText("Прикрепить файл", { exact: true })).toBeVisible();
+  const name = "YourSpace_Комплексная_стабилизация_и_развитие_длинного_проекта.txt";
+  await page.getByLabel("Прикрепить файл").setInputFiles({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from("Тестовое содержимое", "utf8"),
+  });
+  const region = page.getByRole("region", { name: "Вложения" });
+  const filename = region.getByText(name, { exact: true });
+  const download = region.getByRole("link", { name: `Скачать «${name}»` });
+  await expect(filename).toBeVisible();
+  await expect(download).toBeVisible();
+
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => document.fonts.ready);
+    const bounds = await region.evaluate((element) => {
+      const row = element.querySelector(".attachment")!.getBoundingClientRect();
+      const name = element.querySelector(".attachment__name")!.getBoundingClientRect();
+      const actions = element.querySelector(".attachment__actions")!;
+      const buttons = actions.getBoundingClientRect();
+      return {
+        unusedWidth: element.clientWidth - row.width,
+        overflow: element.scrollWidth - element.clientWidth,
+        overlap: name.right > buttons.left && name.bottom > buttons.top && buttons.bottom > name.top,
+        smallestTarget: Math.min(
+          ...Array.from(actions.children, (button) => {
+            const box = button.getBoundingClientRect();
+            return Math.min(box.width, box.height);
+          }),
+        ),
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    expect(bounds.pageOverflow).toBe(false);
+    expect(bounds.overflow).toBe(0);
+    expect(Math.abs(bounds.unusedWidth)).toBeLessThanOrEqual(1);
+    expect(bounds.overlap).toBe(false);
+    expect(bounds.smallestTarget).toBeGreaterThanOrEqual(width <= 390 ? 44 : 36);
+    await expect(download).toBeVisible();
+  }
 });

@@ -9,7 +9,7 @@ import { Notice, PageHeader, useErrorText } from "../directory/shared";
 import { MaintenanceControls } from "./MaintenanceControls";
 import "./backup-settings.css";
 
-export function BackupSettingsPage() {
+export function BackupSettingsPage({ recovery = false }: { recovery?: boolean }) {
   const { t } = useI18n();
   const me = useMe();
   const allowed = me.data?.user.role === "superadmin" && me.data.session.mfa;
@@ -19,7 +19,7 @@ export function BackupSettingsPage() {
   return (
     <section className="page backup-settings">
       <PageHeader title={t("backup.title")} description={t("backup.lead")} />
-      <MaintenanceControls />
+      {recovery ? <MaintenanceControls /> : null}
       {settings.isPending ? <Loading /> : null}
       {settings.isError ? <ErrorState error={settings.error} onRetry={() => void settings.refetch()} /> : null}
       {settings.data ? <BackupForm settings={settings.data} /> : null}

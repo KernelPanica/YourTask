@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { meFixture, mockApi, renderApp } from "./utils";
@@ -40,7 +40,7 @@ test("an administrator can save the schedule, disable automatic backups and crea
     },
   });
   renderApp("/settings/backup");
-  await screen.findByRole("heading", { name: "Резервное копирование" });
+  await screen.findByRole("heading", { name: "Резервные копии" });
   await userEvent.click(await screen.findByRole("checkbox", { name: "Включить ежедневное копирование" }));
   const hour = screen.getByRole("spinbutton", { name: "Час запуска (UTC)" });
   await userEvent.clear(hour);
@@ -77,7 +77,56 @@ test("members cannot open backup settings or request backup state", async () => 
   const calls = mockApi(shell("member"));
   renderApp("/settings/backup");
   await screen.findByRole("alert");
-  await waitFor(() => expect(screen.queryByRole("heading", { name: "Резервное копирование" })).not.toBeInTheDocument());
-  expect(screen.queryByRole("link", { name: "Резервное копирование" })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Резервные копии" })).not.toBeInTheDocument());
+  expect(screen.queryByRole("link", { name: "Резервные копии" })).not.toBeInTheDocument();
   expect(calls.some((call) => call.path === "/api/v1/admin/backup")).toBe(false);
 });
+
+test.each([
+  ["ru", "Администрирование", "Резервные копии", "Режим обслуживания", "Включить обслуживание"],
+  ["en", "Administration", "Backups", "Maintenance", "Turn maintenance on"],
+] as const)(
+  "administration has two independent destinations in %s",
+  async (locale, group, backup, maintenance, enable) => {
+    const calls = mockApi({
+      ...shell(),
+      "GET /api/v1/me": () => ({ status: 200, body: meFixture(locale, "superadmin") }),
+      "GET /api/v1/admin/backup": () => ({ status: 200, body: initial }),
+      "GET /api/v1/maintenance": () => ({
+        status: 200,
+        body: { enabled: false, manual: false, backup: false, canManage: true },
+      }),
+    });
+    renderApp("/", locale);
+    const links = within(await screen.findByRole("group", { name: group }));
+    expect(links.getAllByRole("link")).toHaveLength(2);
+    expect(links.getByRole("link", { name: backup })).toHaveAttribute("href", "/settings/backup");
+    expect(links.getByRole("link", { name: maintenance })).toHaveAttribute("href", "/settings/maintenance");
+    expect(screen.queryByRole("link", { name: /Настройки сайта|Site settings/ })).not.toBeInTheDocument();
+    await userEvent.click(links.getByRole("link", { name: maintenance }));
+    expect(await screen.findByRole("heading", { name: maintenance, level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: enable })).toBeEnabled();
+    expect(calls.some((call) => call.path === "/api/v1/admin/backup")).toBe(false);
+    await userEvent.click(screen.getByRole("link", { name: backup }));
+    expect(await screen.findByRole("heading", { name: backup, level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: enable })).not.toBeInTheDocument();
+  },
+);
+
+test.each(["member", "without-mfa"] as const)(
+  "maintenance rejects %s without requesting admin data",
+  async (access) => {
+    const me = meFixture("en", access === "member" ? "member" : "superadmin");
+    if (access === "without-mfa") me.session.mfa = false;
+    const calls = mockApi({
+      ...shell(),
+      "GET /api/v1/me": () => ({ status: 200, body: me }),
+    });
+    renderApp("/settings/maintenance", "en");
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("group", { name: "Administration" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Turn maintenance on" })).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path.startsWith("/api/v1/admin/"))).toBe(false);
+  },
+);

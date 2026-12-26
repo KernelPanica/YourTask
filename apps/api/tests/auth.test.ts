@@ -168,6 +168,10 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
     await app.db.prepare("UPDATE auth_flows SET expires_at = 1").run();
     const callback = await user.request("GET", location(response));
     expect(location(callback)).toBe("/login?" + new URLSearchParams({ error: "login_expired", returnTo }));
+    const audit = (await app.db.prepare("SELECT detail FROM security_events WHERE action = 'auth.failure'").get()) as {
+      detail: string;
+    };
+    expect(JSON.parse(audit.detail)).toEqual({ code: "login_expired", reason: "flow_expired" });
     expect((await me(user)).statusCode).toBe(401);
   });
 

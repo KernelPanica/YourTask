@@ -95,7 +95,7 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await field.pressSequentially("@be");
   await page.getByRole("option", { name: /@ben/ }).click();
   await field.pressSequentially("озвучишь?");
-  await page.keyboard.insertText(" **Звук** <u>прыжка</u>");
+  await page.keyboard.insertText(" **Звук** <u>прыжка</u>\n\n- Проверить громкость");
   const composer = page.locator(".comment-composer");
   await composer.getByRole("button", { name: "Режим просмотра" }).click();
   await composer.getByRole("button", { name: "Код + результат" }).click();
@@ -112,9 +112,38 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await expect(comment.locator("strong").filter({ hasText: "Звук" })).toBeVisible();
   await expect(comment.locator("u")).toHaveText("прыжка");
 
+  // Отступы относятся к комментарию целиком, не к пунктам списка внутри Markdown.
+  await expect(comment.locator(".markdown-preview li")).toHaveCSS("border-top-width", "0px");
+  const viewport = page.viewportSize()!;
+  for (const width of [320, 390, viewport.width]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    await page.evaluate(() => document.fonts.ready);
+    const layout = await comment.evaluate((el) => {
+      const card = el.getBoundingClientRect();
+      const body = el.querySelector(".markdown-preview")!.getBoundingClientRect();
+      const actions = Array.from(el.querySelectorAll(".comment__actions button"));
+      return {
+        inset: Math.min(body.left - card.left, card.right - body.right),
+        rows: new Set(actions.map((button) => button.getBoundingClientRect().top)).size,
+        overflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+    expect(layout.inset).toBeGreaterThanOrEqual(10);
+    expect(layout.rows).toBe(1);
+    expect(layout.overflow).toBe(0);
+  }
+
   // Задача из комментария; комментарий показывает её статус.
-  await comment.getByRole("button", { name: "Сделать тикетом" }).click();
-  await comment.getByLabel("Название задачи").fill("Озвучить прыжок жабы");
+  const makeTicket = comment.getByRole("button", { name: "Сделать тикетом" });
+  const taskTitle = comment.getByLabel("Название задачи");
+  await makeTicket.click();
+  await taskTitle.fill("Озвучить прыжок жабы");
+  await comment.getByRole("button", { name: "Изменить" }).click();
+  await expect(taskTitle).toBeHidden();
+  await comment.getByRole("button", { name: "Отмена" }).click();
+  await expect(makeTicket).toHaveAttribute("aria-expanded", "false");
+  await makeTicket.click();
+  await expect(taskTitle).toHaveValue("Озвучить прыжок жабы");
   await comment.getByLabel("Исполнитель").selectOption({ label: "Ben Tester" });
   await comment.getByRole("button", { name: "Создать задачу" }).click();
   await expect(comment.getByText("Backlog")).toBeVisible();

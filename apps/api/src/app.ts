@@ -1,6 +1,7 @@
 import { onboardingRoutes } from "./onboarding.js";
 import { apiKeyRoutes } from "./api-keys/routes.js";
 import { apiKeyPagePaths } from "@yourworkspace/service/api-key-management";
+import { hasSessionActivity } from "@yourworkspace/client/session-heartbeat";
 import { sourceLinkRoutes } from "./tickets/source-links.js";
 import { installMaintenanceGate, scheduleMaintenance, maintenanceRoutes, maintenanceService } from "./maintenance.js";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import fastifyStatic from "@fastify/static";
 import fastifySwagger from "@fastify/swagger";
 import fastifySwaggerUi from "@fastify/swagger-ui";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
-import { loadConfig, type AppConfig } from "./config.js";
+import { loadConfig, spaceManagesSessions, type AppConfig } from "./config.js";
 import { migrate, openDatabase, orm as createOrm, type Database } from "./db/index.js";
 import { problemResponses, registerErrorHandling, sendProblem } from "./errors.js";
 import { DevYourSpace, devYourSpaceRoutes } from "./auth/dev-yourspace.js";
@@ -301,6 +302,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     config.sessionTtlHours,
     config.sessionIdleMinutes,
     sessionRepository,
+    spaceManagesSessions(config),
   );
   let provider = options.provider;
   let devCatalog: DevCatalog | undefined;
@@ -314,6 +316,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   }
   const liveProvider = provider instanceof OidcYourSpace && config.yourspace.mode === "oidc" ? provider : null;
   const ownerIdentity = new IdentityChecks<boolean>(5_000);
+  const sessionChecks = new IdentityChecks<boolean>();
   const sessionOutages = liveProvider ? new SqlSessionOutages(db) : undefined;
   const identitySubject = async (userId: string) => {
     if (config.yourspace.mode !== "oidc") return;
@@ -409,50 +412,59 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
         }
       }
     }
-    const session = request.auth?.session;
-    if (session) {
-      const outage = await sessionOutages?.deadline(session.id);
-      if (readCookie(request, "yws_expired_session") === session.id || (outage !== undefined && outage <= Date.now())) {
-        await sessions.revoke(request.auth!.user.id, session.id);
-        await sessionOutages?.clear(session.id);
-        request.auth = null;
-        reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
-      }
+    const auth = request.auth;
+    if (!auth) return;
+    const { session } = auth;
+    const outage = await sessionOutages?.deadline(session.id);
+    const revoke = async () => {
+      await sessions.revoke(auth.user.id, session.id);
+      if (outage !== undefined) await sessionOutages?.clear(session.id);
+      request.auth = null;
+      reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
+    };
+    if (readCookie(request, "yws_expired_session") === session.id || (outage !== undefined && outage <= Date.now())) {
+      return revoke();
     }
+    const heartbeat = path === "/api/session/heartbeat";
+    if (!liveProvider || !sessionOutages) return;
+    // A suspended tab may miss every heartbeat. Bound freshness on API requests too.
+    if (!heartbeat && (!spaceManagesSessions(config) || path?.startsWith("/api/v1/auth/"))) return;
+    const probe = async () =>
+      liveProvider.checkAvailability(
+        sessions.yourspaceToken(session),
+        await identitySubject(auth.user.id),
+        heartbeat && hasSessionActivity(request.headers),
+      );
+    let accepted: boolean;
+    const startedAt = Date.now();
+    try {
+      if (heartbeat || outage !== undefined) {
+        accepted = await probe();
+        sessionChecks.remember(session.id, accepted, startedAt);
+      } else {
+        accepted = await sessionChecks.check(session.id, probe);
+      }
+    } catch {
+      const expiresAt = await sessionOutages.fail(session.id, session.expiresAt);
+      if (expiresAt <= Date.now()) return revoke();
+      if (!heartbeat) return; // A user can still save during the existing outage grace period.
+      return reply.code(503).send({
+        state: "degraded",
+        code: "IDENTITY_UNAVAILABLE",
+        expiresAt,
+        sessionId: session.id,
+        requestId: request.id,
+      });
+    }
+    if (!accepted || session.expiresAt <= Date.now() || (outage !== undefined && outage <= Date.now())) return revoke();
+    if (outage !== undefined) await sessionOutages.clear(session.id);
+    if (heartbeat && !(await sessions.resolve(readCookie(request, configuredSessionCookie), false)))
+      request.auth = null;
   });
   app.get("/api/session/heartbeat", { schema: { hide: true } }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
-    const auth = request.auth;
-    if (!auth) return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
-    if (liveProvider && sessionOutages) {
-      let accepted = false;
-      try {
-        accepted = await liveProvider.checkAvailability(
-          sessions.yourspaceToken(auth.session),
-          await identitySubject(auth.user.id),
-        );
-      } catch {
-        const expiresAt = await sessionOutages.fail(auth.session.id, auth.session.expiresAt);
-        if (expiresAt > Date.now())
-          return reply.code(503).send({
-            state: "degraded",
-            code: "IDENTITY_UNAVAILABLE",
-            expiresAt,
-            sessionId: auth.session.id,
-            requestId: request.id,
-          });
-      }
-      const deadline = await sessionOutages.deadline(auth.session.id);
-      if (deadline !== undefined) await sessionOutages.clear(auth.session.id);
-      if (!accepted || (deadline !== undefined && deadline <= Date.now())) {
-        await sessions.revoke(auth.user.id, auth.session.id);
-        reply.header("Set-Cookie", clearSessionCookie(config.secureCookies));
-        return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
-      }
-      if (!(await sessions.resolve(readCookie(request, configuredSessionCookie), false)))
-        return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
-    }
-    return { state: "ok", sessionId: auth.session.id };
+    if (!request.auth) return reply.code(401).send({ code: "unauthenticated", requestId: request.id });
+    return { state: "ok", sessionId: request.auth.session.id };
   });
   // Пакет уведомлений на запрос (R-2.27, docs/adr/0024): события копятся до ответа; удачный ответ — одно
   // сообщение на получателя в массовой операции, ошибка — ничего (транзакция откатилась, и рассказывать не о чем).

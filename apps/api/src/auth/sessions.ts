@@ -1,3 +1,4 @@
+import { spaceSessionDeadline } from "@yourworkspace/service/session-deadline";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -63,6 +64,7 @@ export class SessionStore {
     private readonly ttlHours: number,
     private readonly idleMinutes = ttlHours * 60,
     private readonly repository: SessionRepository = createSessionRepository(orm),
+    private readonly spaceAuthoritative = false,
   ) {}
 
   private hash(token: string) {
@@ -106,7 +108,7 @@ export class SessionStore {
         !current ||
         current.revokedAt !== null ||
         current.expiresAt <= now ||
-        now - current.lastSeenAt >= this.idleMinutes * 60_000 ||
+        (!this.spaceAuthoritative && now - current.lastSeenAt >= this.idleMinutes * 60_000) ||
         this.yourspaceToken(current)
       )
         return false;
@@ -140,9 +142,24 @@ export class SessionStore {
     return this.credentials(session)?.access ?? null;
   }
 
+  deadlineFor(
+    identity: Pick<Identity, "authenticatedAt" | "sessionExpiresAt" | "accessTokenExpiresAt" | "refreshToken">,
+    now = Date.now(),
+  ): number {
+    if (!this.spaceAuthoritative) return Math.min(identity.authenticatedAt ?? now, now) + this.ttlHours * 3_600_000;
+    return spaceSessionDeadline({
+      now,
+      authenticatedAt: identity.authenticatedAt,
+      sessionExpiresAt: identity.sessionExpiresAt,
+      accessExpiresAt: identity.accessTokenExpiresAt,
+      canRefresh: Boolean(identity.refreshToken),
+    });
+  }
+
   async create(input: {
     userId: string;
     authenticatedAt?: number | undefined;
+    sessionExpiresAt?: number | undefined;
     method: LoginMethod;
     mfa: boolean;
     userAgent?: string | undefined;
@@ -154,7 +171,11 @@ export class SessionStore {
   }) {
     const token = randomBytes(32).toString("base64url");
     const now = Date.now();
-    const expiresAt = Math.min(input.authenticatedAt ?? now, now) + this.ttlHours * 3_600_000;
+    const expiresAt = this.deadlineFor(
+      { ...input, accessTokenExpiresAt: input.yourspaceTokenExpiresAt, refreshToken: input.yourspaceRefreshToken },
+      now,
+    );
+    if (expiresAt <= now) throw new AppError(401, "login_expired", "Sign in again with YourSpace");
     const record: SessionRow = {
       revokedAt: null,
       id: randomBytes(16).toString("hex"),
@@ -195,13 +216,16 @@ export class SessionStore {
     if (!row || row.session.revokedAt !== null || row.session.expiresAt <= now) return null;
     // Old Redis records carrying a different viewing identity must sign in again.
     if ("lensKind" in row.session && row.session.lensKind) return null;
-    if (now - row.session.lastSeenAt >= this.idleMinutes * 60_000) {
+    if (!this.spaceAuthoritative && now - row.session.lastSeenAt >= this.idleMinutes * 60_000) {
       await this.revoke(row.user.id, row.session.id);
       return null;
     }
     // Деактивированный в каталоге человек не входит, даже если сессию не успели отозвать (R-2.2).
     if (row.user.deactivatedAt !== null) return null;
-    if (touch && now - row.session.lastSeenAt >= Math.min(TOUCH_INTERVAL_MS, (this.idleMinutes * 60_000) / 2)) {
+    const touchInterval = this.spaceAuthoritative
+      ? TOUCH_INTERVAL_MS
+      : Math.min(TOUCH_INTERVAL_MS, (this.idleMinutes * 60_000) / 2);
+    if (touch && now - row.session.lastSeenAt >= touchInterval) {
       await this.repository.patch(row.session.id, { lastSeenAt: now });
       row.session.lastSeenAt = now;
     }
@@ -213,7 +237,9 @@ export class SessionStore {
     return (await this.repository.list(userId))
       .filter(
         (session) =>
-          session.revokedAt === null && session.expiresAt > now && now - session.lastSeenAt < this.idleMinutes * 60_000,
+          session.revokedAt === null &&
+          session.expiresAt > now &&
+          (this.spaceAuthoritative || now - session.lastSeenAt < this.idleMinutes * 60_000),
       )
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .flatMap((session) => {
@@ -225,7 +251,9 @@ export class SessionStore {
   async list(userId: string, currentId: string): Promise<SessionInfo[]> {
     return (await this.repository.list(userId))
       .filter(
-        (session) => session.expiresAt > Date.now() && Date.now() - session.lastSeenAt < this.idleMinutes * 60_000,
+        (session) =>
+          session.expiresAt > Date.now() &&
+          (this.spaceAuthoritative || Date.now() - session.lastSeenAt < this.idleMinutes * 60_000),
       )
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .map((session) => ({

@@ -1,3 +1,5 @@
+import { readSpaceSessionDeadline, spaceSessionClaim } from "@yourworkspace/service/session-deadline";
+import { sessionActivityHeaders } from "@yourworkspace/client/session-heartbeat";
 import { createPublicKey, verify, type JsonWebKeyInput } from "node:crypto";
 import { isLocale } from "@yourtask/contracts";
 import type { YourSpaceConfig } from "../config.js";
@@ -230,7 +232,7 @@ export class OidcYourSpace implements IdentityProvider {
     return url.toString();
   }
 
-  async checkAvailability(accessToken: string | null, subject?: string): Promise<boolean> {
+  async checkAvailability(accessToken: string | null, subject?: string, active = false): Promise<boolean> {
     const userinfo = (await this.metadata()).userinfo_endpoint;
     const issuer = this.config.issuer.replace(/\/+$/, "");
     const hasUserinfo = userinfo && safeEndpoint(userinfo, this.config.issuer);
@@ -241,6 +243,7 @@ export class OidcYourSpace implements IdentityProvider {
       headers: {
         "cache-control": "no-cache",
         ...(hasUserinfo && accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+        ...(active && !this.external && hasUserinfo && accessToken ? sessionActivityHeaders : {}),
       },
     });
     if (hasUserinfo && (response.status === 401 || response.status === 403)) return accessToken === null;
@@ -397,6 +400,14 @@ export class OidcYourSpace implements IdentityProvider {
       throw new IdentityProviderError("id_token lacks sub or email", true);
     }
 
+    let sessionExpiresAt: number | undefined;
+    if (!this.external) {
+      try {
+        sessionExpiresAt = readSpaceSessionDeadline(claims[spaceSessionClaim]);
+      } catch {
+        throw new IdentityProviderError("id_token session deadline is invalid or expired", true);
+      }
+    }
     const amr = Array.isArray(claims.amr) ? claims.amr.filter((item): item is string => typeof item === "string") : [];
     const locale = typeof claims.locale === "string" ? claims.locale.slice(0, 2) : undefined;
     const role = claims.yourspace_role;
@@ -406,6 +417,7 @@ export class OidcYourSpace implements IdentityProvider {
           ? tokens.refresh_token
           : undefined,
       tokenNonce: nonce,
+      sessionExpiresAt,
       authenticatedAt:
         typeof claims.auth_time === "number" && Number.isSafeInteger(claims.auth_time * 1000)
           ? claims.auth_time * 1000

@@ -73,3 +73,26 @@ test("session lifetimes must be positive finite values", () => {
     loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_IDLE_MINUTES: "30", YOURTASK_SESSION_TTL_HOURS: "8" }),
   ).toMatchObject({ sessionIdleMinutes: 30, sessionTtlHours: 8 });
 });
+
+test("Space OIDC ignores malformed local lifetime overrides; dev and external validate them", () => {
+  const env = {
+    NODE_ENV: "test",
+    YOURTASK_YOURSPACE_MODE: "oidc",
+    YOURTASK_YOURSPACE_ISSUER: "https://id.example.com",
+    YOURTASK_YOURSPACE_CLIENT_ID: "yourtask",
+    YOURTASK_YOURSPACE_CLIENT_SECRET: "secret",
+    YOURTASK_SESSION_TTL_HOURS: "stale",
+    YOURTASK_SESSION_IDLE_MINUTES: "-1",
+  };
+  expect(() => loadConfig(env)).not.toThrow();
+  expect(() => loadConfig({ NODE_ENV: "test", YOURTASK_SESSION_TTL_HOURS: "stale" })).toThrow(/TTL/);
+  expect(() =>
+    loadConfig({
+      ...env,
+      YOURTASK_AUTH_PROVIDER: "external",
+      YOURTASK_OIDC_ISSUER: "https://id.example.com",
+      YOURTASK_OIDC_CLIENT_ID: "task",
+      YOURTASK_OIDC_CLIENT_SECRET: "secret",
+    }),
+  ).toThrow(/TTL/);
+});

@@ -287,7 +287,10 @@ export async function installMaintenanceGate(
     // Load only the code needed for the recovery screen; these assets contain no workspace data.
     if (
       (request.method === "GET" || request.method === "HEAD") &&
-      (path.startsWith("/assets/") || path === "/login" || path === "/settings/backup")
+      (path.startsWith("/assets/") ||
+        path === "/login" ||
+        path === "/settings/backup" ||
+        path === "/settings/maintenance")
     )
       return;
     request.auth = await resolveAuth(request);

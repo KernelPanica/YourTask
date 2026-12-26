@@ -63,6 +63,46 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("board column titles, counts and create buttons align across mixed levels and waiting labels", async ({
+  page,
+}) => {
+  await signIn(page, "admin", "123456");
+  await api(page, "POST", "/api/v1/tickets", {
+    spaceId: "space-production",
+    typeId: "type-story",
+    title: "Проверка колонок",
+  });
+  const board = await api<{ id: string }>(page, "POST", "/api/v1/boards", {
+    name: "Доска с тремя уровнями",
+    spaceId: "space-production",
+    query: 'space = "production"',
+  });
+  await page.goto(`/boards/${board.id}?detail=3`);
+  const columns = headers(page).filter({ has: page.locator(".board-column-create") });
+  await expect(columns.getByText("To Do", { exact: true })).toBeVisible();
+  await expect(columns.getByText("ожидание", { exact: true }).first()).toBeVisible();
+  const checkAlignment = async () => {
+    await page.evaluate(() => document.fonts.ready);
+    for (const selector of [".board-zone__title > strong", ".board-zone__count", ".board-column-create"]) {
+      const tops = await columns
+        .locator(selector)
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+      expect(tops.length).toBeGreaterThan(2);
+      expect(Math.max(...tops) - Math.min(...tops), selector).toBeLessThanOrEqual(1);
+    }
+  };
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkAlignment();
+  }
+  await columns.getByText("Implementation Done", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(headers(page).getByText("Производство", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(headers(page).getByText("Delivery", { exact: true })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Свернуть зону «Delivery»" }).click();
+  await expect(columns.getByText("Delivery", { exact: true })).toBeVisible();
+  await checkAlignment();
+});
+
 test("board filter presets fill the draft and select the intended tickets after save", async ({ page }) => {
   await signIn(page, "admin", "123456");
   const { items: people } = await api<{ items: { id: string; catalog?: { username?: string } }[] }>(

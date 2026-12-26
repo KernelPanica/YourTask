@@ -160,13 +160,14 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
     (input) => ["POST", `/api/v1/comments/${comment.id}/make-ticket`, input],
   );
   const error = update.error ?? remove.error ?? make.error;
+  const canMakeTicket = !comment.deleted && ticket.permissions.create && !comment.createdTicket;
 
   return (
     <li className="comment" id={`comment-${comment.id}`}>
       <p className="comment__meta">
         <strong>{comment.authorName}</strong>
-        <span className="ui-field__hint">
-          {new Date(comment.createdAt).toLocaleString(locale)}
+        <span>
+          <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString(locale)}</time>
           {comment.editedAt ? ` · ${t("comment.edited")}` : ""}
         </span>
       </p>
@@ -225,11 +226,12 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
           ) : null}
         </p>
       ) : null}
-      {!comment.deleted && !editing ? (
+      {!comment.deleted && !editing && (comment.canEdit || canMakeTicket || comment.canDelete) ? (
         <div className="comment__actions">
           {comment.canEdit ? (
             <Button
               onClick={() => {
+                setMaking(false);
                 setText(comment.body);
                 setEditing(true);
               }}
@@ -238,8 +240,14 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
               {t("comment.edit")}
             </Button>
           ) : null}
+          {canMakeTicket ? (
+            <Button aria-expanded={making} onClick={() => setMaking(!making)} variant="ghost">
+              {t("comment.makeTicket")}
+            </Button>
+          ) : null}
           {comment.canDelete ? (
             <Button
+              className="comment__delete"
               loading={remove.isPending}
               onClick={() => {
                 if (window.confirm(t("comment.deleteConfirm"))) remove.mutate();
@@ -249,14 +257,9 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
               {t("comment.delete")}
             </Button>
           ) : null}
-          {ticket.permissions.create && !comment.createdTicket ? (
-            <Button onClick={() => setMaking(!making)} variant="ghost">
-              {t("comment.makeTicket")}
-            </Button>
-          ) : null}
         </div>
       ) : null}
-      {making && ticket.permissions.create && !comment.createdTicket ? (
+      {making && canMakeTicket ? (
         <form
           className="inline-form"
           onSubmit={(event) => {

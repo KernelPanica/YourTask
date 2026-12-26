@@ -586,15 +586,17 @@ test("OIDC heartbeat has a fixed grace deadline, and a short outage can recover"
 });
 
 describe("persistent YourSpace credentials", () => {
-  test.each(["ok", "subject", "mfa", "revoked", "during-revoke", "expired", "idle", "invalid-grant"])(
+  test.each(["ok", "signed", "subject", "mfa", "revoked", "during-revoke", "expired", "idle", "invalid-grant"])(
     "refresh after short access expiry: %s",
     async (scenario) => {
       let subject = "persistent-login";
       let mfa = true;
       const signedInAt = Math.floor(Date.now() / 1000) - 86400;
+      let signedDeadline = signedInAt + 30 * 86400;
       const fake = fakeYourSpace((nonce) => ({
         iss: issuer,
         auth_time: signedInAt,
+        ...(scenario === "signed" ? { yourspace_session_expires_at: signedDeadline } : {}),
         aud: "yourtask",
         exp: Math.floor(Date.now() / 1000) + 60,
         nonce,
@@ -617,7 +619,8 @@ describe("persistent YourSpace credentials", () => {
       expect(done.statusCode).toBe(302);
       const before = (await app.db.prepare("SELECT * FROM sessions").get()) as Record<string, unknown>;
       expect(String(before.yourspace_token)).not.toContain("refresh-one");
-      expect(before.expires_at).toBe(signedInAt * 1000 + 14 * 86400000);
+      expect(before.expires_at).toBe(scenario === "signed" ? signedDeadline * 1000 : signedInAt * 1000 + 14 * 86400000);
+      signedDeadline += 30 * 86400;
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2000);
       try {
         fake.signingState.tokens = { access_token: "renewed-access", refresh_token: "refresh-two", expires_in: 1 };
@@ -636,10 +639,12 @@ describe("persistent YourSpace credentials", () => {
           user.request("GET", "/api/session/heartbeat"),
           user.request("GET", "/api/v1/me"),
         ]);
-        expect(responses.map((r) => r.statusCode)).toEqual(scenario === "ok" ? [200, 200] : [401, 401]);
+        expect(responses.map((r) => r.statusCode)).toEqual(
+          ["ok", "signed", "idle"].includes(scenario) ? [200, 200] : [401, 401],
+        );
         const grants = () => fake.requests.filter((r) => r.body?.includes("grant_type=refresh_token"));
-        expect(grants()).toHaveLength(["revoked", "expired", "idle"].includes(scenario) ? 0 : 1);
-        if (scenario === "ok") {
+        expect(grants()).toHaveLength(["revoked", "expired"].includes(scenario) ? 0 : 1);
+        if (["ok", "signed"].includes(scenario)) {
           expect(grants()[0]?.body).toContain("refresh_token=refresh-one");
           const after = (await app.db.prepare("SELECT * FROM sessions").get()) as Record<string, unknown>;
           expect(after.expires_at).toBe(before.expires_at);
@@ -694,4 +699,143 @@ test.each(["recover", "deadline"])("refresh outage preserves the fixed 30-second
   } finally {
     clock.mockRestore();
   }
+});
+
+describe("Space owns the login deadline", () => {
+  test("standalone OIDC keeps its own duration and idle timeout even with a Space-shaped claim", async () => {
+    let now = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const fake = fakeYourSpace((nonce) => ({
+        iss: issuer,
+        aud: "yourtask",
+        exp: now / 1000 + 600,
+        nonce,
+        sub: "local-policy",
+        auth_time: now / 1000,
+        yourspace_session_expires_at: "irrelevant",
+      }));
+      app = await createTestApp(
+        {
+          authProvider: "external",
+          yourspace: config,
+          seedTestData: false,
+          yourwiki: { mode: "off" },
+          sessionTtlHours: 48,
+          sessionIdleMinutes: 2,
+        },
+        { provider: new OidcYourSpace(config, fake.fetchImpl, true), catalog: rotationCatalog("local-policy") },
+      );
+      const { user, done } = await oidcCallback(fake);
+      expect(done.headers["set-cookie"]?.toString()).toContain("Max-Age=172800");
+      expect((await me(user)).statusCode).toBe(200);
+      now += 120_000;
+      expect((await me(user)).statusCode).toBe(401);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each([
+    { hours: 2, refresh: true, expectedHours: 2 },
+    { hours: 24 * 30, refresh: true, expectedHours: 24 * 30 },
+    { hours: 24 * 30, refresh: false, expectedHours: 1 },
+  ])("signed deadline $hours hours, refresh=$refresh", async ({ hours, refresh, expectedHours }) => {
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const fake = fakeYourSpace((nonce) => ({
+        iss: issuer,
+        aud: "yourtask",
+        exp: now / 1000 + 60,
+        nonce,
+        sub: "deadline-person",
+        email: "rotation@example.com",
+        auth_time: now / 1000,
+        yourspace_session_expires_at: now / 1000 + hours * 3600,
+      }));
+      fake.signingState.tokens = {
+        access_token: "access",
+        expires_in: 3600,
+        ...(refresh ? { refresh_token: "refresh" } : {}),
+      };
+      app = await createTestApp(
+        {
+          yourspace: config,
+          seedTestData: false,
+          yourwiki: { mode: "off" },
+          sessionTtlHours: 0.01,
+          sessionIdleMinutes: 0.01,
+        },
+        { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("deadline-person") },
+      );
+      const { user, done } = await oidcCallback(fake);
+      expect(done.headers["set-cookie"]?.toString()).toContain(`Max-Age=${expectedHours * 3600}`);
+      const first = (await me(user)).json();
+      expect(first.session.expiresAt).toBe(new Date(now + expectedHours * 3600_000).toISOString());
+      clock.mockReturnValue(now + 60_000);
+      expect((await me(user)).statusCode).toBe(200);
+      clock.mockReturnValue(now + expectedHours * 3600_000);
+      expect((await me(user)).statusCode).toBe(401);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each([
+    { ttl: 12, signed: false, ageMinutes: 13 * 60 + 8 },
+    { ttl: 12, signed: true, ageMinutes: 24 * 60 },
+    { ttl: 1, signed: false, ageMinutes: 24 * 60 },
+    { ttl: 1, signed: true, ageMinutes: 24 * 60 },
+  ])("old Space sign-in ignores Task's $ttl-hour TTL (signed=$signed)", async ({ ttl, signed, ageMinutes }) => {
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const signedInAt = now - ageMinutes * 60_000;
+      const deadline = signed ? now + 13 * 86400_000 : signedInAt + 14 * 86400_000;
+      const fake = fakeYourSpace((nonce) => ({
+        iss: issuer,
+        aud: "yourtask",
+        exp: now / 1000 + 60,
+        nonce,
+        sub: `old-login-${ttl}-${signed}`,
+        email: "rotation@example.com",
+        auth_time: signedInAt / 1000,
+        ...(signed ? { yourspace_session_expires_at: deadline / 1000 } : {}),
+      }));
+      fake.signingState.tokens = { access_token: "access", refresh_token: "refresh", expires_in: 3600 };
+      app = await createTestApp(
+        { yourspace: config, sessionTtlHours: ttl, seedTestData: false, yourwiki: { mode: "off" } },
+        { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog(`old-login-${ttl}-${signed}`) },
+      );
+      const { user, done } = await oidcCallback(fake);
+      expect(location(done)).toBe("/boards?detail=2#lane-1");
+      expect((await me(user)).json().session.expiresAt).toBe(new Date(deadline).toISOString());
+      const session = (await app.db.prepare("SELECT expires_at FROM sessions").get()) as { expires_at: number };
+      expect(session.expires_at).toBe(deadline);
+      clock.mockReturnValue(deadline);
+      expect((await me(user)).statusCode).toBe(401);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each([null, "123", -1, 0, 1.5, 1e100])("rejects malformed or expired signed deadline %s", async (deadline) => {
+    const fake = fakeYourSpace((nonce) => ({
+      iss: issuer,
+      aud: "yourtask",
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce,
+      sub: "bad-deadline",
+      email: "rotation@example.com",
+      yourspace_session_expires_at: deadline,
+    }));
+    app = await createTestApp(
+      { yourspace: config, seedTestData: false, yourwiki: { mode: "off" } },
+      { provider: new OidcYourSpace(config, fake.fetchImpl), catalog: rotationCatalog("bad-deadline") },
+    );
+    const { user, done } = await oidcCallback(fake);
+    expect(location(done)).toContain("login_failed");
+    expect((await me(user)).statusCode).toBe(401);
+  });
 });

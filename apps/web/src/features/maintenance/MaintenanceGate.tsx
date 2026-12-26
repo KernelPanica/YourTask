@@ -49,7 +49,7 @@ export function MaintenanceGate({ children }: { children: ReactNode }) {
       <main className="maintenance-recovery">
         <p role="status">{maintenanceMessage}</p>
         <Suspense fallback={<Loading />}>
-          <BackupSettingsPage />
+          <BackupSettingsPage recovery />
         </Suspense>
       </main>
     ) : location.pathname === "/login" ? (

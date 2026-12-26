@@ -977,6 +977,31 @@ describe("attachments (YT-13)", () => {
     canDelete: true,
   });
 
+  test("shows the configured file limit and discloses only allowed extensions, including aliases and custom types", async () => {
+    api({
+      "GET /api/v1/tickets/AOS-7/comments": () => ({ status: 200, body: { items: [] } }),
+      "GET /api/v1/attachment-settings": () => ({
+        status: 200,
+        body: { ...settings, allowed: ["jpg"], customTypes: [{ extension: "blend", name: "Blender" }] },
+      }),
+      "GET /api/v1/tickets/AOS-7/attachments": () => ({
+        status: 200,
+        body: { items: [attachment("d1", "архив_версии.zip", "zip", "document")] },
+      }),
+    });
+    renderApp("/tickets/AOS-7");
+    const region = within(await screen.findByRole("region", { name: "Вложения" }));
+    expect(await region.findByText("До 1 КБ на файл.")).toBeVisible();
+    const formats = region.getByText("jpg, jpeg, blend");
+    expect(formats).not.toBeVisible();
+    await userEvent.click(region.getByText("Форматы"));
+    expect(formats).toBeVisible();
+    expect(region.getByRole("link", { name: "Скачать «архив_версии.zip»" })).toHaveAttribute(
+      "href",
+      "/api/v1/attachments/d1?download=1",
+    );
+  });
+
   test("previews images and videos, plays a video inserted into the description, refuses a big file before uploading", async () => {
     const calls = api({
       "GET /api/v1/tickets/AOS-7": () => ({

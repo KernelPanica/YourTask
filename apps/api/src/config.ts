@@ -209,6 +209,10 @@ function yourspaceUrlFrom(env: NodeJS.ProcessEnv, profile: Profile, publicUrl: s
   return `${publicUrl}/dev/yourspace/`;
 }
 
+export function spaceManagesSessions(config: Pick<AppConfig, "authProvider" | "yourspace">): boolean {
+  return config.authProvider === "yourspace" && config.yourspace.mode === "oidc";
+}
+
 export function validateConfig(config: AppConfig): AppConfig {
   if (!["yourspace", "external"].includes(config.authProvider))
     throw new ConfigError("YOURTASK_AUTH_PROVIDER must be yourspace or external");
@@ -279,10 +283,11 @@ export function validateConfig(config: AppConfig): AppConfig {
   if (!/^[A-Z][A-Z0-9]{0,9}$/.test(config.ticketKeyPrefix)) {
     throw new ConfigError("YOURTASK_KEY_PREFIX must be 1–10 Latin capitals or digits, starting with a letter");
   }
-  if (!Number.isFinite(config.sessionTtlHours) || config.sessionTtlHours <= 0) {
+  const spaceAuthoritative = spaceManagesSessions(config);
+  if (!spaceAuthoritative && (!Number.isFinite(config.sessionTtlHours) || config.sessionTtlHours <= 0)) {
     throw new ConfigError("YOURTASK_SESSION_TTL_HOURS must be a positive finite number");
   }
-  if (!Number.isFinite(config.sessionIdleMinutes) || config.sessionIdleMinutes <= 0) {
+  if (!spaceAuthoritative && (!Number.isFinite(config.sessionIdleMinutes) || config.sessionIdleMinutes <= 0)) {
     throw new ConfigError("YOURTASK_SESSION_IDLE_MINUTES must be a positive finite number");
   }
   if (config.yourwiki.mode === "api") {
@@ -378,10 +383,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (!secretKey) throw new ConfigError("YOURTASK_SECRET_KEY is required in production");
 
   const publicUrl = (env.YOURTASK_PUBLIC_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+  const authProvider = (env.YOURTASK_AUTH_PROVIDER ?? "yourspace") as AppConfig["authProvider"];
+  const yourspace = yourspaceFrom(env, profile);
+  const managed = spaceManagesSessions({ authProvider, yourspace });
 
   return validateConfig({
     profile,
-    authProvider: (env.YOURTASK_AUTH_PROVIDER ?? "yourspace") as AppConfig["authProvider"],
+    authProvider,
     bootstrapAdminSubject: env.YOURTASK_BOOTSTRAP_ADMIN_SUBJECT?.trim() ?? "",
     databasePath,
     ...(databaseUrl ? { databaseUrl } : {}),
@@ -402,11 +410,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     publicUrl,
     secureCookies: bool(env.YOURTASK_SECURE_COOKIES, publicUrl.startsWith("https://")),
     logLevel: env.YOURTASK_LOG_LEVEL ?? (profile === "test" ? "silent" : "info"),
-    yourspace: yourspaceFrom(env, profile),
+    yourspace,
     superadminEmails: list(env.YOURTASK_SUPERADMIN_EMAILS),
     seedTestData: bool(env.YOURTASK_SEED_TEST_DATA, profile !== "production"),
-    sessionTtlHours: Number(env.YOURTASK_SESSION_TTL_HOURS ?? DEFAULT_SESSION_HOURS),
-    sessionIdleMinutes: Number(env.YOURTASK_SESSION_IDLE_MINUTES ?? DEFAULT_IDLE_MINUTES),
+    sessionTtlHours: managed ? DEFAULT_SESSION_HOURS : Number(env.YOURTASK_SESSION_TTL_HOURS ?? DEFAULT_SESSION_HOURS),
+    sessionIdleMinutes: managed
+      ? DEFAULT_IDLE_MINUTES
+      : Number(env.YOURTASK_SESSION_IDLE_MINUTES ?? DEFAULT_IDLE_MINUTES),
     trustProxy: bool(env.YOURTASK_TRUST_PROXY, false),
     catalogPollSeconds: Number(env.YOURTASK_CATALOG_POLL_SECONDS ?? (profile === "test" ? "0" : "10")),
     catalogExportToken: env.YOURTASK_CATALOG_EXPORT_TOKEN ?? "",
