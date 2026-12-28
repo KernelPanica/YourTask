@@ -1,7 +1,8 @@
 import { CreateRecordForm } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "./TicketTypeSelect";
 import { useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { RelationList } from "./RelationList";
 import type { SharedWorkView, Ticket, TicketType } from "@yourtask/contracts";
 import { useGroups, usePeople, useTicketTypes } from "../../api/hooks";
 import { useConfigureSharedWork, useCreateSharedParts, useSharedWork } from "../../api/shared-work";
@@ -45,14 +46,18 @@ function LoadedSharedWork({ ticket }: { ticket: Ticket }) {
 }
 
 function SharedWorkViewPanel({ view }: { view: SharedWorkView }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const location = useLocation();
+  const ru = locale === "ru";
+  const explicit = view.explicitlyShared ?? view.manualTeamIds.length > 0;
+  const title = explicit ? t("sharedWork.title") : ru ? "Участие команд" : "Team participation";
   const [configuring, setConfiguring] = useState(false);
   const [creating, setCreating] = useState(false);
   const done = view.parts.filter(({ ticket }) => Boolean(ticket.outcome)).length;
   return (
-    <Card className="shared-work" aria-label={t("sharedWork.title")}>
+    <Card className="shared-work" aria-label={title}>
       <div className="shared-work__header">
-        <h2>{t("sharedWork.title")}</h2>
+        <h2>{title}</h2>
         <div className="button-row">
           {view.canConfigure ? (
             <Button variant="ghost" onClick={() => setConfiguring(!configuring)} aria-expanded={configuring}>
@@ -66,6 +71,13 @@ function SharedWorkViewPanel({ view }: { view: SharedWorkView }) {
           ) : null}
         </div>
       </div>
+      {!explicit && (
+        <p className="ui-field__hint">
+          {ru
+            ? "Владелец задаётся отдельно. Команды дочерних карточек не назначают владельца и не делают задачу общей автоматически."
+            : "Ownership is set separately. Child teams do not assign an owner or make this a shared task automatically."}
+        </p>
+      )}
       <dl className="shared-work__facts">
         <div>
           <dt>{t("sharedWork.coordinator")}</dt>
@@ -79,6 +91,19 @@ function SharedWorkViewPanel({ view }: { view: SharedWorkView }) {
               : "—"}
           </dd>
         </div>
+        <div>
+          <dt>{ru ? "Заданные команды" : "Explicit teams"}</dt>
+          <dd>
+            {view.manualTeamIds
+              .map((id) => view.involvedTeams.find((team) => team.id === id)?.name)
+              .filter(Boolean)
+              .join(", ") || "—"}
+          </dd>
+        </div>
+        <div>
+          <dt>{ru ? "Команды дочерних карточек" : "Teams inferred from children"}</dt>
+          <dd>{view.computedTeams?.map((team) => team.name).join(", ") || "—"}</dd>
+        </div>
       </dl>
       {configuring ? <ConfigureShared view={view} close={() => setConfiguring(false)} /> : null}
       {creating ? <CreateParts view={view} close={() => setCreating(false)} /> : null}
@@ -88,17 +113,20 @@ function SharedWorkViewPanel({ view }: { view: SharedWorkView }) {
             <h3>{t("sharedWork.parts")}</h3>
             <strong>{t("sharedWork.progress", { done, total: view.parts.length })}</strong>
           </div>
-          <ul>
-            {view.parts.map(({ ticket, team, statusName }) => (
+          <RelationList
+            items={view.parts}
+            label={t("sharedWork.parts")}
+            searchText={({ ticket, team }) => [ticket.key, ticket.title, team?.name].join(" ")}
+            render={({ ticket, team, statusName }) => (
               <li key={ticket.id}>
                 <span className="shared-work__team">{team?.name ?? t("sharedWork.noTeam")}</span>
-                <Link className="link-action" to={`/tickets/${ticket.key}`}>
+                <Link className="link-action" to={`/tickets/${ticket.key}`} state={location.state}>
                   {ticket.key} · {ticket.title}
                 </Link>
                 <Badge variant={ticket.outcome ? "success" : "neutral"}>{statusName}</Badge>
               </li>
-            ))}
-          </ul>
+            )}
+          />
         </section>
       ) : (
         <p className="ui-field__hint">{t("sharedWork.noParts")}</p>

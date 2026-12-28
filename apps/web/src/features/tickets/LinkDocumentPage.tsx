@@ -31,8 +31,8 @@ function message(error: unknown, ru: boolean, saving: boolean) {
       : "Sign in to YourTask through YourSpace again to open this document.";
   if (status === 502 || status === 503)
     return ru
-      ? "Не удалось подключиться к YourWiki. Проверьте подключение в настройках установки."
-      : "YourWiki is unavailable. Check the connection in the installation settings.";
+      ? "YourWiki временно недоступна или подключение не подтверждено. Повторите попытку. Если ошибка сохраняется, обратитесь к администратору."
+      : "YourWiki is temporarily unavailable or its connection could not be verified. Try again. If the error persists, contact an administrator.";
   if (saving && (status === 403 || status === 404))
     return ru
       ? "Доступ к документу или одной из карточек изменился. Обновите список."

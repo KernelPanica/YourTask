@@ -56,7 +56,7 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
   }
   const service = {
     async view(viewer: UserRow, key: string): Promise<SharedWorkView> {
-      const { row, acc } = await shared(viewer, key);
+      const { row, acc } = await tickets.load(viewer, key);
       const values = json<Record<string, unknown>>(row.field_values, {});
       const children = (await db
         .prepare(
@@ -86,7 +86,7 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
         },
       );
       const ticket = await tickets.get(viewer, row.id);
-      const canEdit = row.archived_at === null && acc.rights.has("assign") && acc.rights.has("edit");
+      const canEdit = !values.team && row.archived_at === null && acc.rights.has("assign") && acc.rights.has("edit");
       const teamMasked = ticket.masked.includes("involvedTeams");
       const coordinatorMasked = ticket.masked.includes("coordinator");
       return {
@@ -100,6 +100,12 @@ export function sharedWorkService(db: Database, keyPrefix: string) {
             ? values.involvedTeams.filter((id): id is string => typeof id === "string")
             : [],
         involvedTeams: teamMasked ? [] : await sharedTeams(db, viewer, row.id),
+        explicitlyShared:
+          !values.team &&
+          !teamMasked &&
+          ((Array.isArray(values.involvedTeams) && values.involvedTeams.length > 0) ||
+            (!coordinatorMasked && Boolean(values.coordinator))),
+        computedTeams: teamMasked ? [] : await sharedTeams(db, viewer, row.id, "children"),
         parts,
         canConfigure: canEdit && !teamMasked && !coordinatorMasked,
         canCreateParts: canEdit && (await access.spaceRights(viewer, row.space_id)).has("create"),

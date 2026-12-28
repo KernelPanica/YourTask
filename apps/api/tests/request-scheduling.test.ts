@@ -133,3 +133,23 @@ test.each(["sqlite", "postgres"] as const)(
     expect(peak).toBe(slots);
   },
 );
+
+test("one ready-turn cohort shares an equivalent scan without caching it for later arrivals", async () => {
+  const schedule = searchQueue({ dialect: "postgres", inTransaction: false });
+  let scans = 0;
+  const read = (user: string) =>
+    schedule("same page", async (batch) => {
+      const load = async () => {
+        scans++;
+        await new Promise((resolve) => setImmediate(resolve));
+        return { ids: ["visible"], total: 1, hiddenDone: 0 };
+      };
+      const page = batch ? await batch.page("same current SQL scope", load) : await load();
+      return { user, ids: page.ids };
+    });
+  const users = ["a", "b", "c", "d", "e"];
+  expect(await Promise.all(users.map(read))).toEqual(users.map((user) => ({ user, ids: ["visible"] })));
+  expect(scans).toBe(1);
+  await read("later");
+  expect(scans).toBe(2);
+});

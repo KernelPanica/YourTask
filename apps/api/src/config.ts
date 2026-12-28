@@ -1,3 +1,5 @@
+import type { WorkloadCapacityConfig } from "./integrations/workload-capacity.js";
+import { readWorkloadCapacityConfig } from "./integrations/workload-capacity.js";
 import { oidcStatusUrl } from "@yourworkspace/service/identity-freshness";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -61,6 +63,9 @@ export interface AppConfig {
   catalogExportToken: string;
   /** Ed25519 verification key for the server-side YourDash people integration. */
   yourDashDelegationPublicKey: string;
+  /** Optional stable space ID for the explicit Core membership slice in Dash. */
+  coreSpaceId?: string;
+  workloadCapacity?: WorkloadCapacityConfig | undefined;
   /** Separate Ed25519 verification key for delegated YourSpace profile organization reads. */
   yourSpaceDelegationPublicKey: string;
   /** Префикс ключей тикетов AOS-N; задаётся при установке (R-2.6). */
@@ -421,6 +426,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     catalogPollSeconds: Number(env.YOURTASK_CATALOG_POLL_SECONDS ?? (profile === "test" ? "0" : "10")),
     catalogExportToken: env.YOURTASK_CATALOG_EXPORT_TOKEN ?? "",
     yourDashDelegationPublicKey: env.YOURTASK_YOURDASH_DELEGATION_PUBLIC_KEY?.trim() ?? "",
+    workloadCapacity: readWorkloadCapacityConfig(env.YOURTASK_WORKLOAD_CAPACITY),
+    ...(env.YOURTASK_CORE_SPACE_ID?.trim() ? { coreSpaceId: env.YOURTASK_CORE_SPACE_ID.trim() } : {}),
     yourSpaceDelegationPublicKey: env.YOURTASK_YOURSPACE_DELEGATION_PUBLIC_KEY?.trim() ?? "",
     ticketKeyPrefix: env.YOURTASK_KEY_PREFIX ?? "AOS",
     yourwiki: yourwikiFrom(env, profile),

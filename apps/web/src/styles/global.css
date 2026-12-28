@@ -2596,6 +2596,33 @@ textarea.ui-input {
   padding-left: var(--space-4);
 }
 
+.template-sections {
+  min-width: 0;
+  padding-block: var(--space-2);
+  border-block: 1px solid var(--color-border);
+}
+.template-sections > summary {
+  padding-block: var(--space-1);
+  font-weight: 600;
+  cursor: pointer;
+}
+.template-sections > p {
+  margin-block: var(--space-2);
+}
+.template-sections__options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-1) var(--space-3);
+}
+.template-sections__options label {
+  min-height: 2.5rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.template-sections__options input {
+  flex: none;
+}
+
 .ticket-preview {
   display: grid;
   gap: var(--space-3);

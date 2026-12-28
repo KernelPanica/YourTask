@@ -35,7 +35,7 @@ import {
 } from "@phosphor-icons/react";
 import { createContext, forwardRef, useContext, useId, type TextareaHTMLAttributes } from "react";
 import { Link } from "react-router-dom";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { remarkFormatting } from "./markdown-formatting";
 import "./markdown.css";
@@ -255,7 +255,8 @@ const markdownComponents: Components = {
  * CommonMark + GFM with inert underline and spoiler blocks rendered as React elements.
  * Mentions are expanded only in prose and only from the viewer's resolved records.
  */
-export function MarkdownPreview({ source, mentions }: { source: string; mentions?: MarkdownMentions }) {
+export type PreviewProps = { source: string; mentions?: MarkdownMentions | undefined };
+export function MarkdownPreview({ source, mentions, rehypePlugins = [] }: PreviewProps & Pick<Options, "rehypePlugins">) {
   const { t } = useI18n();
   function remarkMentions() {
     return (tree: unknown) => {
@@ -309,6 +310,7 @@ export function MarkdownPreview({ source, mentions }: { source: string; mentions
       <div className="md-preview markdown-preview">
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkFormatting, remarkMentions]}
+          rehypePlugins={rehypePlugins}
           urlTransform={safeMarkdownUrl}
           components={markdownComponents}
         >

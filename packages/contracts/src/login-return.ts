@@ -6,6 +6,7 @@ export function isTaskLoginScreen(pathname: string): boolean {
     [
       "/",
       "/boards",
+      "/products",
       "/trash",
       "/search",
       "/help",
@@ -31,6 +32,7 @@ export function isTaskLoginScreen(pathname: string): boolean {
   )
     return true;
   return (
+    /^\/products\/[a-zA-Z0-9_-]{1,128}$/.test(path) ||
     /^\/(?:boards|types|tickets|templates|fields|people|guilds|teams|dimensions)\/[^/]+$/.test(path) ||
     /^\/spaces\/[^/]+(?:\/tree)?$/.test(path) ||
     /^\/types\/[^/]+\/scheme$/.test(path) ||

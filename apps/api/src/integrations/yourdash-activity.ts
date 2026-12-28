@@ -1,3 +1,5 @@
+import { reportComplexity } from "./report-complexity.js";
+import { visibleTestBugs } from "./quality-report.js";
 import { AppError } from "../errors.js";
 import type { HistoryValue } from "@yourtask/contracts";
 import {
@@ -34,6 +36,7 @@ type Detail = {
   cancel_reason: string | null;
   updated_at: number;
   history_incomplete: number;
+  archived_at: number | null;
 };
 type Entry = {
   ticket_id: string;
@@ -41,6 +44,7 @@ type Entry = {
   at: number;
   field: string;
   actor_name: string | null;
+  actor_id: string | null;
   to: HistoryValue | null;
 };
 type Assignment = { ticket_id: string; id: string; managed: number };
@@ -119,7 +123,7 @@ async function journals(
   const rows = (await db
     .prepare(
       `
-    SELECT h.ticket_id, h.id, h.at, h.field, h.actor_name,
+    SELECT h.ticket_id, h.id, h.at, h.field, h.actor_name,h.actor_id,
       CASE WHEN h.field IN ('status','outcome','people.assignees') THEN h.to_value END AS to_value
     FROM ticket_history h JOIN ${jsonEach(db)}(?) j ON j.value = h.ticket_id ORDER BY h.id`,
     )
@@ -133,6 +137,21 @@ async function journals(
     }
     entries.push({ ...row, to: to_value ? json<HistoryValue | null>(to_value, null) : null });
   }
+  const comments = (await db
+    .prepare(
+      `SELECT c.ticket_id,c.created_at AS at,c.author_id FROM ticket_comments c JOIN ${jsonEach(db)}(?) j ON j.value=c.ticket_id WHERE c.deleted_at IS NULL AND c.is_test=0`,
+    )
+    .all(JSON.stringify([...full.keys()]))) as { ticket_id: string; at: number; author_id: string | null }[];
+  for (const comment of comments)
+    entries.push({
+      ticket_id: comment.ticket_id,
+      id: 0,
+      at: comment.at,
+      actor_id: comment.author_id,
+      actor_name: null,
+      field: "comment",
+      to: null,
+    });
   return group(entries, (row) => owners.get(row.ticket_id) ?? row.ticket_id);
 }
 
@@ -149,7 +168,7 @@ function category(row: Detail): ActivityCategory {
   }
 }
 
-function project(row: Detail, assignees: Assignment[], history: Entry[], compact: boolean) {
+function project(row: Detail, assignees: Assignment[], history: Entry[], compact: boolean, cutoff = Infinity) {
   const historyIncomplete = row.history_incomplete === 1;
   const absence = isAbsenceType(row.type_id);
   const periods =
@@ -157,15 +176,37 @@ function project(row: Detail, assignees: Assignment[], history: Entry[], compact
       ? []
       : buildStatusPeriods(
           history.filter(
-            (entry) => entry.ticket_id === row.id && (entry.field === "status" || entry.field === "outcome"),
+            (entry) =>
+              entry.at <= cutoff &&
+              entry.ticket_id === row.id &&
+              (entry.field === "status" || entry.field === "outcome"),
           ),
         );
   const updatedAt = new Date(row.updated_at).toISOString();
   const base = { key: row.key, titleOnly: false as const };
   if (compact) {
     const last = history.reduce((max, entry) => Math.max(max, entry.at), -Infinity);
-    const activity: WorkActivity = {
+    const actions = absence
+      ? []
+      : [
+          ...new Map(
+            history
+              .filter((entry) => entry.actor_id && entry.field !== "created")
+              .map((entry) => {
+                const action = {
+                  at: new Date(entry.at).toISOString(),
+                  actorId: entry.actor_id!,
+                  type: entry.field === "status" ? "status" : entry.field === "comment" ? "comment" : "edit",
+                };
+                return [JSON.stringify(action), action] as const;
+              }),
+          ).values(),
+        ];
+    const activity: WorkActivity & { epic?: true; actions?: { at: string; actorId: string; type: string }[] } = {
+      ...(actions.length ? { actions } : {}),
       category: category(row),
+      // Older readers still see an excluded category and never count an epic as a task.
+      ...(row.is_system && row.type_key === "epic" ? { epic: true as const } : {}),
       title: absence ? "" : row.title,
       statusId: row.status_id,
       startDate: row.start_date,
@@ -219,7 +260,19 @@ function project(row: Detail, assignees: Assignment[], history: Entry[], compact
         }))
         .reverse(),
     },
-    status: { items: periods, ...(historyIncomplete ? { historyIncomplete } : {}) },
+    status: {
+      items: periods,
+      ...(historyIncomplete ? { historyIncomplete } : {}),
+      ...(Number.isFinite(cutoff)
+        ? {
+            wipIncluded:
+              row.archived_at === null &&
+              !absence &&
+              row.activity_category !== "excluded" &&
+              row.outcome !== "cancelled",
+          }
+        : {}),
+    },
   };
 }
 
@@ -244,18 +297,68 @@ export async function readActivityPage(
           page: { offset: query.offset, limit: query.limit },
         });
         if (query.view === "status") {
-          // The analytics list has at most 500 entries, including title-only cards.
-          // Keep the existing 100 readable-history limit even after a concurrent edit.
-          const visible = ids.filter((id) => accs.get(id)?.level === "full");
-          if (total > query.limit || visible.length > 100)
-            throw new AppError(400, "validation_failed", "Refine the selection to at most 100 histories");
-          const rows = ids.length ? await projectActivityItems(db, tickets, viewer, ctx, ids, accs, false) : [];
+          // One bounded status snapshot, including title-only cards.
+          if (total > query.limit)
+            throw new AppError(
+              400,
+              "validation_failed",
+              "Refine the selection to the requested report limit (at most 10000 tickets)",
+            );
+          const asOf = Date.now();
+          const complexity = await reportComplexity(db, tickets, ids, accs);
+          const rows = [];
+          for (let i = 0; i < ids.length; i += 100)
+            rows.push(
+              ...(await projectActivityItems(
+                db,
+                tickets,
+                viewer,
+                ctx,
+                ids.slice(i, i + 100),
+                accs,
+                false,
+                undefined,
+                asOf,
+              )),
+            );
+          const bugs = await visibleTestBugs(db, tickets, viewer, ctx, accs, ids, asOf);
+          // History records status names/categories, but not whether the step was
+          // waiting. Resolve that flag using the current workflow in this same
+          // transaction. A removed status has an unknown flag, never "active".
+          const statusIds = new Set(
+            rows.flatMap((row) => ("status" in row && row.status ? row.status.items.map((p) => p.statusId) : [])),
+          );
+          const flags = statusIds.size
+            ? ((await db
+                .prepare(`SELECT s.id,s.waiting FROM scheme_statuses s JOIN ${jsonEach(db)}(?) j ON j.value=s.id`)
+                .all(JSON.stringify([...statusIds]))) as { id: string; waiting: number }[])
+            : [];
+          const waiting = new Map(flags.map((s) => [s.id, !!s.waiting]));
           const items = rows.map((row) => {
             if (row.titleOnly) return { key: row.key, titleOnly: true };
-            if ("status" in row && row.status) return { key: row.key, titleOnly: false, status: row.status };
+            if ("status" in row && row.status)
+              return {
+                key: row.key,
+                titleOnly: false,
+                status: {
+                  ...row.status,
+                  items: row.status.items.map((p) => ({ ...p, waiting: waiting.get(p.statusId) ?? null })),
+                  asOf: new Date(asOf).toISOString(),
+                  sizeValues: complexity.values.get(row.key) ?? {},
+                  ...(bugs.has(row.key)
+                    ? { testBugs: bugs.get(row.key)!.bugs, testBugsComplete: bugs.get(row.key)!.complete }
+                    : {}),
+                },
+              };
             throw new Error("Missing status history");
           });
-          return { view: query.view, total, items };
+          return {
+            view: query.view,
+            total,
+            items,
+            asOf: new Date(asOf).toISOString(),
+            complexityFields: complexity.fields,
+          };
         }
         const envelope = {
           total,
@@ -279,6 +382,7 @@ export async function projectActivityItems(
   accs: Map<string, TicketAccess>,
   compact: boolean,
   signal?: AbortSignal,
+  cutoff = Infinity,
 ) {
   signal?.throwIfAborted();
   const keys = new Map(
@@ -297,7 +401,7 @@ export async function projectActivityItems(
     ? ((await db
         .prepare(
           `SELECT t.id,t.key,t.type_id,tt.key AS type_key,tt.is_system,tt.activity_category,
-      t.title,t.status_id,t.start_date,t.end_date,t.outcome,t.cancel_reason,t.updated_at,t.history_incomplete
+      t.title,t.status_id,t.start_date,t.end_date,t.outcome,t.cancel_reason,t.updated_at,t.history_incomplete,t.archived_at
       FROM tickets t JOIN ticket_types tt ON tt.id = t.type_id JOIN ${jsonEach(db)}(?) j ON j.value = t.id`,
         )
         .all(JSON.stringify(allowed))) as Detail[])
@@ -311,8 +415,8 @@ export async function projectActivityItems(
     : new Map<string, Entry[]>();
   const items = ids.map((id) => {
     const row = byId.get(id);
-    if (row) return project(row, people.get(id) ?? [], logs.get(id) ?? [], compact);
-    if (accs.get(id)?.level === "title" && keys.has(id)) return { key: keys.get(id)!, titleOnly: true };
+    if (row) return project(row, people.get(id) ?? [], logs.get(id) ?? [], compact, cutoff);
+    if (accs.get(id)?.level === "title" && keys.has(id)) return { key: keys.get(id)!, titleOnly: true as const };
     throw new Error("Inconsistent activity page");
   });
   return items;

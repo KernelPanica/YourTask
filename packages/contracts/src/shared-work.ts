@@ -9,6 +9,9 @@ export interface SharedWorkView {
   coordinator: PersonRef | null;
   manualTeamIds: string[];
   involvedTeams: SharedTeam[];
+  /** Explicit participation is separate from involvement inferred from visible children. */
+  explicitlyShared?: boolean;
+  computedTeams?: SharedTeam[];
   parts: { ticket: Ticket; team: SharedTeam | null; statusName: string }[];
   canConfigure: boolean;
   canCreateParts: boolean;

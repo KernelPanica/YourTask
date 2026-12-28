@@ -1,3 +1,4 @@
+import { CardLayoutSettings, useCardLayout } from "./CardLayoutSettings";
 import { UserPlus, Warning } from "@phosphor-icons/react";
 import {
   PRIORITIES,
@@ -31,8 +32,9 @@ import type { OnError } from "./ticket-editor-types";
 
 interface PropertiesForm {
   assigneeIds: string[];
-  customerId: string;
-  testerId: string;
+  customerIds: string[];
+  reviewPolicy: "any" | "all";
+  reviewerIds: string[];
   watcherIds: string[];
   priority: Priority;
   tags: string;
@@ -45,8 +47,13 @@ interface PropertiesForm {
 
 const toForm = (ticket: Ticket): PropertiesForm => ({
   assigneeIds: ticket.people.assignees.map((person) => person.id),
-  customerId: ticket.people.customer?.id ?? "",
-  testerId: ticket.people.tester?.id ?? "",
+  customerIds: (ticket.people.customers ?? (ticket.people.customer ? [ticket.people.customer] : [])).map(
+    (person) => person.id,
+  ),
+  reviewPolicy: ticket.reviewPolicy ?? "any",
+  reviewerIds: (ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : [])).map(
+    (person) => person.id,
+  ),
   watcherIds: ticket.people.watchers.map((person) => person.id),
   priority: ticket.priority,
   tags: ticket.tags.join(", "),
@@ -80,6 +87,11 @@ export function PropertiesCard({
   const [base, setBase] = useState(ticket);
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!saved) return;
+    const timeout = window.setTimeout(() => setSaved(false), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [saved]);
   const [editorKey, setEditorKey] = useState(0);
   const [assignmentOverride, setAssignmentOverride] = useState(false);
   // Чужие изменения подтягиваются в форму, только пока человек сам ничего не правит.
@@ -100,11 +112,37 @@ export function PropertiesCard({
       type.fieldIds
         .map((id) => fields.data?.items.find((field) => field.id === id))
         .filter((field): field is TicketField => Boolean(field))
-        .filter((field) => !["coordinator", "involvedTeams"].includes(field.key))
+        .map((field) =>
+          field.key === "test_required"
+            ? { ...field, name: locale === "ru" ? "Требуется проверка" : "Review required" }
+            : field,
+        )
+        .filter((field) => !["coordinator", "involvedTeams", "feature_goal", "work_scope"].includes(field.key))
+        .filter((field) => !Object.prototype.hasOwnProperty.call(ticket.descriptionSections ?? {}, field.key))
         // Поля под маской зритель не видит и не отправляет (R-2.20).
-        .filter((field) => !ticket.masked.includes(field.key)),
-    [fields.data, type.fieldIds, ticket.masked],
+        .filter((field) => !ticket.masked.includes(field.key))
+        .filter((field) => !Object.prototype.hasOwnProperty.call(ticket.documentBindings ?? {}, field.key)),
+    [fields.data, type.fieldIds, ticket.masked, ticket.documentBindings, ticket.descriptionSections, locale],
   );
+  const layout = useCardLayout(ticket.typeId, ticket.spaceId);
+  const rareFields = typeFields.filter((field) => field.key !== "team" && field.key !== "due_date");
+  const configuredGroups = (layout.data?.groups ?? []).map((group) => ({
+    ...group,
+    fields: group.fieldKeys.flatMap((key) => rareFields.find((field) => field.key === key) ?? []),
+  }));
+  const remaining = rareFields.filter(
+    (field) => !configuredGroups.some((group) => group.fieldKeys.includes(field.key)),
+  );
+  const fieldGroups = [
+    ...configuredGroups,
+    ...(remaining.length
+      ? [{ id: "other", name: locale === "ru" ? "Другие поля" : "Other fields", collapsed: false, fields: remaining }]
+      : []),
+  ];
+  const emptyRareFields = rareFields.filter(({ key }) => {
+    const value = form.values[key];
+    return value == null || value === "" || (Array.isArray(value) && !value.length);
+  }).length;
   const teamField = typeFields.find((field) => field.key === "team");
   const can = ticket.permissions;
   const scales = useScales();
@@ -142,13 +180,18 @@ export function PropertiesCard({
   };
   const dateText = (value: string | null) => (value ? new Date(`${value}T00:00:00`).toLocaleDateString(locale) : "—");
   const hidden = Object.keys(ticket.values).filter(
-    (key) => !["coordinator", "involvedTeams"].includes(key) && !typeFields.some((field) => field.key === key),
+    (key) =>
+      !["coordinator", "involvedTeams", "feature_goal", "work_scope"].includes(key) &&
+      !Object.prototype.hasOwnProperty.call(ticket.descriptionSections ?? {}, key) &&
+      !Object.prototype.hasOwnProperty.call(ticket.documentBindings ?? {}, key) &&
+      !typeFields.some((field) => field.key === key),
   );
   const knownPeople = [
     ...(people.data?.items ?? []),
     ...ticket.people.assignees,
     ...ticket.people.watchers,
-    ...[ticket.people.customer, ticket.people.tester].filter((person) => person !== null),
+    ...(ticket.people.customers ?? (ticket.people.customer ? [ticket.people.customer] : [])),
+    ...(ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : [])),
   ];
   const options = [...new Map(knownPeople.map((person) => [person.id, person])).values()].map((person) => ({
     id: person.id,
@@ -170,12 +213,13 @@ export function PropertiesCard({
     const people = {
       ...(changed(form.assigneeIds, previous.assigneeIds) ? { assigneeIds: form.assigneeIds } : {}),
       ...(changed(form.watcherIds, previous.watcherIds) ? { watcherIds: form.watcherIds } : {}),
-      ...(form.customerId !== previous.customerId ? { customerId: form.customerId || null } : {}),
-      ...(form.testerId !== previous.testerId ? { testerId: form.testerId || null } : {}),
+      ...(changed(form.customerIds, previous.customerIds) ? { customerIds: form.customerIds } : {}),
+      ...(changed(form.reviewerIds, previous.reviewerIds) ? { reviewerIds: form.reviewerIds } : {}),
     };
     update.mutate(
       {
         version: base.version,
+        ...(form.reviewPolicy !== previous.reviewPolicy ? { reviewPolicy: form.reviewPolicy } : {}),
         ...(reason ? { wipOverride: { reason } } : {}),
         ...(form.priority !== previous.priority ? { priority: form.priority } : {}),
         ...(form.tags !== previous.tags
@@ -213,6 +257,7 @@ export function PropertiesCard({
 
   return (
     <Card className="ticket-section ticket-properties">
+      <CardLayoutSettings typeId={ticket.typeId} spaceId={ticket.spaceId} fields={rareFields} />
       <div className="ticket-section__head">
         <h2>{t("ticket.properties")}</h2>
         {can.assign && !ticket.people.assignees.some((person) => person.id === me.data?.user.id) ? (
@@ -256,6 +301,7 @@ export function PropertiesCard({
               label={teamField.name}
               value={fieldText(teamField)}
               editable={Boolean(can.editTeam || can.firstTeam)}
+              inline={Boolean(ticket.values.team && can.editTeam)}
             >
               <Select
                 label={teamField.name}
@@ -273,7 +319,7 @@ export function PropertiesCard({
               </Select>
             </TicketProperty>
           ) : null}
-          <fieldset className="plain-fieldset" disabled={!can.assign}>
+          <fieldset className="plain-fieldset" data-transition-editor="assignees" tabIndex={-1} disabled={!can.assign}>
             <TicketPeoplePicker
               disabled={!can.assign}
               label={t("ticket.assignees")}
@@ -293,47 +339,79 @@ export function PropertiesCard({
                 />
               </TicketProperty>
             ))}
+          <div data-transition-editor="tester" tabIndex={-1}>
+            <TicketPeoplePicker
+              label={t("ticket.tester")}
+              options={options}
+              value={form.reviewerIds}
+              onChange={(reviewerIds) => edit({ reviewerIds })}
+              disabled={!can.edit}
+            />
+            {form.reviewerIds.length > 1 ? (
+              <div className="ticket-review-rule">
+                <Select
+                  label={locale === "ru" ? "Подтверждение проверки" : "Review confirmation"}
+                  value={form.reviewPolicy}
+                  disabled={!can.edit}
+                  onChange={(event) => edit({ reviewPolicy: event.target.value as "any" | "all" })}
+                >
+                  <option value="any">{locale === "ru" ? "Достаточно одного проверяющего" : "Any reviewer"}</option>
+                  <option value="all">{locale === "ru" ? "Нужны все проверяющие" : "All reviewers"}</option>
+                </Select>
+                <p className="ui-field__hint">
+                  {form.reviewPolicy === "all"
+                    ? locale === "ru"
+                      ? "Нужен комментарий каждого проверяющего в текущем статусе."
+                      : "Every reviewer must comment in the current status."
+                    : locale === "ru"
+                      ? "Достаточно комментария одного проверяющего в текущем статусе."
+                      : "One reviewer’s comment in the current status is enough."}
+                </p>
+              </div>
+            ) : null}
+          </div>
+          <TicketProperty
+            label={t("ticket.priority")}
+            value={t(`ticket.priority.${form.priority}` as MessageKey)}
+            editable={can.edit}
+          >
+            <Select
+              label={t("ticket.priority")}
+              onChange={(e) => edit({ priority: e.target.value as Priority })}
+              value={form.priority}
+            >
+              {PRIORITIES.map((priority) => (
+                <option key={priority} value={priority}>
+                  {t(`ticket.priority.${priority}` as MessageKey)}
+                </option>
+              ))}
+            </Select>
+          </TicketProperty>
           <details className="ticket-more-properties">
-            <summary>{locale === "ru" ? "Дополнительно" : "More properties"}</summary>
+            <summary>
+              {locale === "ru" ? "Дополнительно" : "More properties"}
+              {rareFields.length > 0 && (
+                <>
+                  {" · "}
+                  {t("ticket.fields")}: {rareFields.length}
+                  {" · "}
+                  {locale === "ru" ? "не заполнено: " : "empty: "}
+                  {emptyRareFields}
+                </>
+              )}
+            </summary>
             <div>
               <fieldset className="plain-fieldset form-stack" disabled={!can.edit}>
                 <div className="form-row">
-                  <TicketProperty
-                    label={t("ticket.customer")}
-                    value={options.find((person) => person.id === form.customerId)?.label ?? t("ticket.nobody")}
-                    editable={can.edit}
-                  >
-                    <Select
+                  <div data-transition-editor="customer" tabIndex={-1}>
+                    <TicketPeoplePicker
                       label={t("ticket.customer")}
-                      onChange={(e) => edit({ customerId: e.target.value })}
-                      value={form.customerId}
-                    >
-                      <option value="">{t("ticket.nobody")}</option>
-                      {options.map((person) => (
-                        <option key={person.id} value={person.id}>
-                          {person.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </TicketProperty>
-                  <TicketProperty
-                    label={t("ticket.tester")}
-                    value={options.find((person) => person.id === form.testerId)?.label ?? t("ticket.nobody")}
-                    editable={can.edit}
-                  >
-                    <Select
-                      label={t("ticket.tester")}
-                      onChange={(e) => edit({ testerId: e.target.value })}
-                      value={form.testerId}
-                    >
-                      <option value="">{t("ticket.nobody")}</option>
-                      {options.map((person) => (
-                        <option key={person.id} value={person.id}>
-                          {person.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </TicketProperty>
+                      options={options}
+                      value={form.customerIds}
+                      onChange={(customerIds) => edit({ customerIds })}
+                      disabled={!can.edit}
+                    />
+                  </div>
                 </div>
                 <TicketPeoplePicker
                   disabled={!can.edit}
@@ -343,23 +421,6 @@ export function PropertiesCard({
                   value={form.watcherIds}
                 />
                 <div className="form-row">
-                  <TicketProperty
-                    label={t("ticket.priority")}
-                    value={t(`ticket.priority.${form.priority}` as MessageKey)}
-                    editable={can.edit}
-                  >
-                    <Select
-                      label={t("ticket.priority")}
-                      onChange={(e) => edit({ priority: e.target.value as Priority })}
-                      value={form.priority}
-                    >
-                      {PRIORITIES.map((priority) => (
-                        <option key={priority} value={priority}>
-                          {t(`ticket.priority.${priority}` as MessageKey)}
-                        </option>
-                      ))}
-                    </Select>
-                  </TicketProperty>
                   <TicketProperty label={t("ticket.tags")} value={form.tags || "—"} editable={can.edit}>
                     <TagsInput onChange={(tags) => edit({ tags })} value={form.tags} />
                   </TicketProperty>
@@ -430,24 +491,35 @@ export function PropertiesCard({
                 </TicketProperty>
                 <fieldset className="plain-fieldset form-stack ticket-type-fields">
                   <legend className="ui-field__label">{t("ticket.fields")}</legend>
-                  {typeFields
-                    .filter((field) => field.key !== "team" && field.key !== "due_date")
-                    .map((field) => (
-                      <div key={field.id}>
-                        <TicketProperty label={field.name} value={fieldText(field)} editable={can.edit}>
-                          <ValueEditor
-                            field={field}
-                            onChange={(value) => edit({ values: { ...form.values, [field.key]: value } })}
-                            value={form.values[field.key] ?? null}
-                          />
-                        </TicketProperty>
-                        {rollupText(field.key) ? (
-                          <p className="ui-field__hint">
-                            {t("ticket.rollupEstimate", { value: rollupText(field.key) ?? "" })}
-                          </p>
-                        ) : null}
-                      </div>
-                    ))}
+                  {fieldGroups.map((group) => (
+                    <details key={group.id} open={!group.collapsed}>
+                      <summary>
+                        {group.name} · {group.fields.length} · {locale === "ru" ? "не заполнено: " : "empty: "}
+                        {
+                          group.fields.filter((field) => {
+                            const value = form.values[field.key];
+                            return value == null || value === "" || (Array.isArray(value) && !value.length);
+                          }).length
+                        }
+                      </summary>
+                      {group.fields.map((field) => (
+                        <div key={field.id}>
+                          <TicketProperty label={field.name} value={fieldText(field)} editable={can.edit}>
+                            <ValueEditor
+                              field={field}
+                              onChange={(value) => edit({ values: { ...form.values, [field.key]: value } })}
+                              value={form.values[field.key] ?? null}
+                            />
+                          </TicketProperty>
+                          {rollupText(field.key) ? (
+                            <p className="ui-field__hint">
+                              {t("ticket.rollupEstimate", { value: rollupText(field.key) ?? "" })}
+                            </p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </details>
+                  ))}
                   {hidden.length ? (
                     <p className="ui-field__hint">{t("ticket.hiddenFields", { fields: hidden.join(", ") })}</p>
                   ) : null}

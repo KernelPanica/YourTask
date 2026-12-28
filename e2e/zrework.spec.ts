@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
 import type { ReworkView, Ticket } from "@yourtask/contracts";
 
 async function api<T>(page: Page, method: string, path: string, body?: unknown): Promise<T> {
@@ -17,7 +18,7 @@ async function api<T>(page: Page, method: string, path: string, body?: unknown):
   );
 }
 
-async function signIn(page: Page, login: "admin" | "anna" | "ben") {
+async function signIn(page: Page, login: "admin" | "anna" | "ben" | "olga") {
   await page.goto("/login");
   await page.getByRole("link", { name: /Войти через YourSpace|Sign in with YourSpace/ }).click();
   await page.getByLabel("Логин / Login").fill(login);
@@ -28,17 +29,18 @@ async function signIn(page: Page, login: "admin" | "anna" | "ben") {
     await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
   }
   await expect(page.locator(".app-shell")).toBeVisible();
-  if (login === "ben") {
+  if (login !== "admin") {
     await api(page, "PATCH", "/api/v1/me", { locale: "ru" });
     await page.reload();
   }
 }
 
-test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story reaches Done", async ({
+test("YT-23: QA reports, owner decides in the bell, two reviewers reject two rounds and story reaches Done", async ({
   page,
   browser,
   baseURL,
 }) => {
+  test.setTimeout(180000);
   await signIn(page, "admin");
   const people = (await api<{ items: { id: string; catalog?: { username: string } }[] }>(page, "GET", "/api/v1/people"))
     .items;
@@ -46,7 +48,7 @@ test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story 
   const team = await api<{ id: string }>(page, "POST", "/api/v1/feature-teams", {
     name: "Жабы YT-23",
     key: "FrogsRework",
-    memberIds: [person("anna"), person("ben")],
+    memberIds: [person("anna"), person("ben"), person("olga")],
   });
   const story = await api<Ticket>(page, "POST", "/api/v1/tickets", {
     title: "Смена героя в прыжке",
@@ -56,18 +58,26 @@ test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story 
   const storyPath = `/tickets/${story.key}`;
   const active = await api<Ticket>(page, "PATCH", `/api/v1${storyPath}`, {
     version: story.version,
+    reviewPolicy: "all",
     values: { team: team.id, due_date: "2030-12-18" },
-    people: { assigneeIds: [person("ben")], testerId: person("anna"), customerId: person("admin") },
+    people: {
+      assigneeIds: [person("ben")],
+      reviewerIds: [person("anna"), person("olga")],
+      customerId: person("admin"),
+    },
   });
   await api(page, "POST", `/api/v1${storyPath}/transition`, { version: active.version, statusId: "status-story-test" });
 
   const qaContext = await browser.newContext({ baseURL, locale: "ru-RU" });
   const coderContext = await browser.newContext({ baseURL, locale: "ru-RU" });
+  const secondContext = await browser.newContext({ baseURL, locale: "ru-RU" });
   try {
     const qa = await qaContext.newPage();
     const coder = await coderContext.newPage();
+    const second = await secondContext.newPage();
     await signIn(qa, "anna");
     await signIn(coder, "ben");
+    await signIn(second, "olga");
     await qa.goto(storyPath);
     await qa.getByRole("button", { name: "Нашёл проблему" }).click();
     await qa.getByLabel("Кратко о проблеме").fill("Камера дёргается");
@@ -102,12 +112,42 @@ test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story 
 
     await coder.goto(bugPath);
     await coder.getByRole("button", { name: "Исправлено", exact: true }).click();
+    await second.goto(bugPath);
+    await second.getByRole("button", { name: "Не прошло", exact: true }).click();
+    await second.getByLabel("Что не прошло проверку").fill("Вторая проверяющая: повторяется на другом герое.");
+    await second
+      .locator("form")
+      .filter({ has: second.getByLabel("Что не прошло проверку") })
+      .getByRole("button", { name: "Не прошло", exact: true })
+      .click();
+    await expect(second.getByText(/Ждёт исправления.*Круг 2/)).toBeVisible();
+    await expect(second.getByText("Ожидает действия: Исполнители", { exact: true })).toBeVisible();
+    mkdirSync("output/playwright", { recursive: true });
+    await second.screenshot({ path: "output/playwright/rework-two-reviewers-round2.png", fullPage: true });
+    await coder.reload();
+    await coder.getByRole("button", { name: "Исправлено", exact: true }).click();
+    for (const reviewer of [qa, second]) {
+      const notices = await api<{ items: { kind: string; tickets: { key: string }[] }[] }>(
+        reviewer,
+        "GET",
+        "/api/v1/notifications",
+      );
+      expect(
+        notices.items.some(
+          (note) => note.kind === "rework_ready" && note.tickets.some((t) => t.key === view.bugs[0]!.ticket.key),
+        ),
+      ).toBe(true);
+    }
+    await api(second, "POST", `/api/v1${bugPath}/comments`, {
+      body: "Вторая проверяющая принимает последнюю попытку.",
+    });
     await qa.reload();
     await qa.getByRole("button", { name: "Подтвердить исправление", exact: true }).click();
     await qa.getByLabel("Что проверено").fill("Проверила смену героя в нескольких прыжках.");
     await qa.getByRole("button", { name: "Закрыть баг", exact: true }).click();
     await expect(qa.getByRole("button", { name: "Подтвердить исправление", exact: true })).toHaveCount(0);
     await api(qa, "POST", `/api/v1${storyPath}/comments`, { body: "Стори принята после повторной проверки." });
+    await api(second, "POST", `/api/v1${storyPath}/comments`, { body: "Вторая проверяющая подтверждает фичу." });
     await page.goto(storyPath);
     if (!(await page.locator(".ticket-status-control[open]").count())) {
       await page.locator(".ticket-status-control > summary").click();
@@ -117,8 +157,11 @@ test("YT-23: QA reports, owner decides in the bell, coder fixes twice and story 
     await expect
       .poll(async () => (await api<Ticket>(page, "GET", `/api/v1${storyPath}`)).statusId)
       .toBe("status-story-done");
+    await page.reload();
+    await page.screenshot({ path: "output/playwright/rework-two-reviewers-done.png", fullPage: true });
   } finally {
     await qaContext.close();
+    await secondContext.close();
     const coder = coderContext.pages()[0];
     if (coder) await api(coder, "PATCH", "/api/v1/me", { locale: "en" });
     await coderContext.close();

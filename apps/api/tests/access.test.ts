@@ -86,13 +86,13 @@ async function world() {
 }
 
 describe("rights «who × where × what» (R-2.20, R-5.2)", () => {
-  test("members create, edit and archive, without assigning people or managing visibility", async () => {
+  test("members create and edit without archiving, assigning people or managing visibility", async () => {
     const { toads, create, space, type } = await world();
     const ticket = await create(admin, "Member permissions", { team: toads.id });
     const seen = await get<Ticket>(anna, `/api/v1/tickets/${ticket.key}`);
     expect(seen.body.permissions).toMatchObject({
       edit: true,
-      archive: true,
+      archive: false,
       create: true,
       editTeam: false,
       status: true,

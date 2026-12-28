@@ -72,6 +72,7 @@ const scheme = {
     status("s-backlog", "Backlog", "queue"),
     status("s-todo", "To Do", "queue", {
       requirements: [
+        { kind: "description" },
         { kind: "field", fieldKey: "due_date" },
         { kind: "people", role: "assignees" },
       ],
@@ -225,7 +226,9 @@ describe("ticket card", () => {
     ) as HTMLElement;
     expect(within(properties).queryByRole("searchbox")).toBeNull();
     expect(within(properties).queryByRole("button", { name: "Сохранить" })).toBeNull();
-    await userEvent.click(within(properties).getByText("Исполнители").closest("summary")!);
+    await userEvent.click(
+      within(properties).getByText("Исполнители").closest(".ticket-property")!.querySelector("summary")!,
+    );
     const search = await within(properties).findByRole("searchbox");
     await userEvent.type(search, "Анна");
     expect(within(properties).queryByLabelText("Борис")).toBeNull();
@@ -270,7 +273,7 @@ describe("ticket card", () => {
       },
     });
     renderApp("/tickets/AOS-7");
-    expect(await screen.findByText("Ожидает действия: Тестировщик")).toBeInTheDocument();
+    expect(await screen.findByText("Ожидает действия: Проверяющие")).toBeInTheDocument();
     const description = screen.getByRole("heading", { name: "Описание" }).closest(".ticket-section") as HTMLElement;
     expect(within(description).queryByRole("button", { name: "Изменить" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Новый пункт")).not.toBeInTheDocument();
@@ -303,6 +306,42 @@ describe("ticket card", () => {
     expect(screen.queryByRole("link", { name: "ссылка" })).not.toBeInTheDocument();
     expect(screen.getByText("ссылка")).toBeInTheDocument();
     expect(screen.getByText("AOS-7")).toBeInTheDocument();
+  });
+
+  test("a transition shows permitted missing editors once with local progress and retains server denials", async () => {
+    const calls = api({
+      "POST /api/v1/tickets/AOS-7/transition": () => ({
+        status: 422,
+        body: {
+          status: 422,
+          code: "transition_blocked",
+          title: "t",
+          type: "x",
+          requestId: "r",
+          errors: [
+            { field: "values.due_date", message: "fill in the field: Срок" },
+            { field: "rework_test", message: "QA approval is required" },
+          ],
+        },
+      }),
+    });
+    renderApp("/tickets/AOS-7");
+    await userEvent.selectOptions(await screen.findByLabelText("Перевести в"), "s-todo");
+    const workflow = document.querySelector(".ticket-workflow") as HTMLElement;
+    expect(within(workflow).getByLabelText("Срок")).toBeInTheDocument();
+    expect(within(workflow).queryByText("поле «Срок»")).toBeNull();
+    expect(within(workflow).queryByRole("list")).toBeNull();
+    // The existing description needs no editor and must not inflate progress.
+    expect(within(workflow).queryByLabelText("Описание")).toBeNull();
+    expect(within(workflow).getByText("Заполнено в форме: 0 из 2")).toBeInTheDocument();
+    fireEvent.change(within(workflow).getByLabelText("Срок"), { target: { value: "2027-01-04" } });
+    expect(within(workflow).getByText("Заполнено в форме: 1 из 2")).toBeInTheDocument();
+    expect(calls.some((call) => call.path.endsWith("/transition"))).toBe(false);
+    await userEvent.click(within(workflow).getByRole("button", { name: "Перевести" }));
+    const alert = await within(workflow).findByRole("alert");
+    expect(alert).toHaveTextContent("поле «Срок»");
+    expect(alert).toHaveTextContent("Статус Test сохраняется на время доработки");
+    expect(within(workflow).getByLabelText("Срок")).toHaveValue("2027-01-04");
   });
 
   test("a blocked move explains what to fill in", async () => {
@@ -519,6 +558,33 @@ describe("comments and actions (YT-07)", () => {
     expect(screen.queryByRole("link", { name: "AOS-99" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Задача AOS-9" })).toHaveAttribute("href", "/tickets/AOS-9");
     expect(screen.getByRole("link", { name: "Задача AOS-9" }).closest("p")).toHaveTextContent("Звук прыжка Done");
+  });
+
+  test("Actions lists each new assignment once and retains older single-person history", async () => {
+    const assignment = {
+      ...history.items[0]!,
+      field: "people.tester",
+      fieldLabel: null,
+      from: null,
+      to: { raw: "u2", text: "Сергей" },
+    };
+    const items = [
+      { ...assignment, id: 5 },
+      { ...assignment, id: 4, field: "people.reviewers", to: { raw: ["u2"], text: "Сергей" } },
+      { ...assignment, id: 3, at: "2026-11-16T08:00:00.000Z" },
+      { ...assignment, id: 2, field: "people.customer" },
+      { ...assignment, id: 1, field: "people.customers", to: { raw: ["u2"], text: "Сергей" } },
+    ];
+    api({
+      "GET /api/v1/tickets/AOS-7/comments": () => ({ status: 200, body: { items: [] } }),
+      "GET /api/v1/tickets/AOS-7/history": () => ({ status: 200, body: { items } }),
+    });
+    renderApp("/tickets/AOS-7");
+    await userEvent.click(await screen.findByRole("tab", { name: "Действия" }));
+    expect(await screen.findByText("Проверяющие: пусто → Сергей")).toBeInTheDocument();
+    expect(screen.getAllByText("Тестировщик: пусто → Сергей")).toHaveLength(1);
+    expect(screen.getByText("Заказчики: пусто → Сергей")).toBeInTheDocument();
+    expect(screen.queryByText("Заказчик: пусто → Сергей")).toBeNull();
   });
 
   test("the Actions tab shows who, when, and from → to in plain words", async () => {
@@ -931,7 +997,7 @@ describe("links and the links block (YT-12)", () => {
     });
   });
 
-  test("YourWiki documents: live title and access, «no access» with «Request», «in trash», «Open original»", async () => {
+  test("YourWiki documents: live title and access, «no access» even with a legacy request flag, «in trash», «Open original»", async () => {
     const doc = (patch: object) => ({
       state: "available",
       access: "read",
@@ -993,13 +1059,11 @@ describe("links and the links block (YT-12)", () => {
           ],
         },
       }),
-      "POST /api/v1/web-links/w2/request-access": () => ({ status: 200, body: { items: [] } }),
     });
     renderApp("/tickets/AOS-7");
-    expect(await screen.findByRole("link", { name: "ГДД: боевая система" })).toHaveAttribute(
-      "href",
-      "http://wiki/documents/gdd",
-    );
+    const wikiJump = new URL((await screen.findByRole("link", { name: "ГДД: боевая система" })).getAttribute("href")!);
+    expect(wikiJump.origin + wikiJump.pathname).toBe("http://wiki/documents/gdd");
+    expect(wikiJump.searchParams.get("task-return")).toBe(location.origin + "/tickets/AOS-7");
     expect(screen.getByText("доступ есть")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Открыть оригинал" })).toHaveAttribute(
       "href",
@@ -1009,8 +1073,8 @@ describe("links and the links block (YT-12)", () => {
     expect(screen.getByText("в корзине")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Референс: переключение героя" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Открыть оригинал" })).toHaveLength(1);
-    await userEvent.click(screen.getByRole("button", { name: "Запросить" }));
-    await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/web-links/w2/request-access")).toBe(true));
+    expect(screen.queryByRole("button", { name: "Запросить" })).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path.endsWith("/request-access"))).toBe(false);
   });
 });
 
@@ -1344,4 +1408,21 @@ test("ticket drawer retains close and expand actions after a missing-ticket resp
   await userEvent.click(screen.getByRole("button", { name: "Открыть на всю страницу" }));
   expect(onDismiss).toHaveBeenCalledOnce();
   expect(onExpand).toHaveBeenCalledOnce();
+});
+
+test("transition exposes missing fields without opening More and cancellation leaves status unchanged", async () => {
+  const calls = api();
+  renderApp("/tickets/AOS-7");
+  await userEvent.selectOptions(await screen.findByLabelText("Перевести в"), "s-todo");
+  const panel = await screen.findByRole("region", { name: "Что нужно для перехода в «To Do»" });
+  expect(within(panel).getByLabelText("Срок")).toHaveAttribute("type", "date");
+  expect(document.querySelector<HTMLDetailsElement>(".ticket-more-properties")?.open).toBe(false);
+  await userEvent.type(within(panel).getByLabelText("Срок"), "2026-12-28");
+  await userEvent.click(within(panel).getByRole("button", { name: "Отмена" }));
+  expect(screen.queryByRole("region", { name: "Что нужно для перехода в «To Do»" })).not.toBeInTheDocument();
+  expect(
+    calls.some(
+      (call) => call.path.startsWith("/api/v1/tickets/AOS-7") && (call.method === "PATCH" || call.method === "POST"),
+    ),
+  ).toBe(false);
 });

@@ -1,5 +1,10 @@
+import { assertTypeCreationEnabled } from "./type-retirement.js";
+import { activateConditionalRules, conditionalTarget } from "./workflow-conditions.js";
 import {
+  readDescriptionSection,
+  writeDescriptionSection,
   CANCELLED_OUTCOME,
+  canTransition,
   PRIORITIES,
   mapStatusOnTypeChange,
   type ArchiveReason,
@@ -9,7 +14,9 @@ import {
   type StatusScheme,
   type Ticket,
   type TicketCreateInput,
+  type FieldValue,
   type TicketPatch,
+  type TicketTransition,
   type TicketSummary,
   type TitleOnlyTicket,
   type Visibility,
@@ -41,7 +48,7 @@ import { rollupService } from "./rollups.js";
 import { notifyShared } from "./shared-meta.js";
 import { ticketEditing } from "./ticket-editing.js";
 import { ticketHierarchyMutations } from "./ticket-hierarchy-mutations.js";
-import { ticketInsertion } from "./ticket-insertion.js";
+import { ticketInsertion, type CreationOrigin } from "./ticket-insertion.js";
 import type { TicketMutation } from "./ticket-mutation.js";
 import { ticketNotifications } from "./ticket-notifications.js";
 import { ticketReadService } from "./ticket-read.js";
@@ -163,6 +170,7 @@ export function ticketService(
 
   // Archiving removes a card from the active board without changing its status.
   function archiveDenied(acc: TicketAccess) {
+    if (!acc.archiveAdmin) return "grant" as const;
     return (["status", "edit"] as const).find((right) => !acc.rights.has(right));
   }
 
@@ -200,23 +208,39 @@ export function ticketService(
 
   // Bulk edits and merges read several tickets again after validation. Lock the selected
   // versions in a stable order before altering any of them (including via roll-ups).
-  async function lockVersions(viewer: UserRow, inputs: Pick<TicketRow, "id" | "version">[]) {
+  async function lockVersions(
+    viewer: UserRow,
+    inputs: (Pick<TicketRow, "id" | "version"> & Partial<Pick<TicketRow, "deleted_at">>)[],
+    mode: "live" | "reviewed-with-trash" = "live",
+  ) {
     if (!isPostgresDatabase(db) || !inputs.length) return;
     if (!db.inTransaction) throw new Error("Ticket locks require an active transaction");
+    // A space transfer can retain soft-deleted cards. A restore must lock them before changing them.
+    const filter = mode === "live" ? "deleted_at IS NULL" : "purged_at IS NULL";
     const locked = (await db
       .prepare(
-        `SELECT id,version FROM tickets WHERE id IN (${inputs.map(() => "?").join(",")}) AND deleted_at IS NULL ORDER BY id FOR UPDATE`,
+        `SELECT id,version,deleted_at FROM tickets WHERE id IN (${inputs.map(() => "?").join(",")}) AND ${filter} ORDER BY id FOR UPDATE`,
       )
-      .all(...inputs.map(({ id }) => id))) as Pick<TicketRow, "id" | "version">[];
-    const versions = new Map(locked.map(({ id, version }) => [id, version]));
-    for (const { id, version } of inputs) {
-      if (versions.get(id) !== version) throw await versionConflict(viewer, (await load(viewer, id)).row);
+      .all(...inputs.map(({ id }) => id))) as Pick<TicketRow, "id" | "version" | "deleted_at">[];
+    const byId = new Map(locked.map((row) => [row.id, row]));
+    for (const { id, version, deleted_at } of inputs) {
+      const current = byId.get(id);
+      if (mode === "reviewed-with-trash" && (current?.version !== version || current.deleted_at !== deleted_at))
+        throw new AppError(409, "conflict", "A reviewed ticket changed; create a new preview");
+      if (current?.version !== version) throw await versionConflict(viewer, (await load(viewer, id)).row);
     }
   }
 
   // Validation can interleave with another request. Claim the exact version before changing
   // related rows so a stale submission cannot alter history, watchers or visibility.
   async function writeVersion(viewer: UserRow, current: TicketRow, sets: [string, unknown][], now = Date.now()) {
+    await activateConditionalRules(db, {
+      id: current.id,
+      typeId: current.type_id,
+      spaceId: current.space_id,
+      tags: json<string[]>(current.tags, []),
+      values: json<Record<string, FieldValue>>(current.field_values, {}),
+    });
     const all: [string, unknown][] = [...sets, ["updated_at", now], ["updated_by", viewer.id]];
     const result = await db
       .prepare(
@@ -250,6 +274,7 @@ export function ticketService(
       await writeVersion(viewer, current, sets, now);
       await writeRelated?.();
       const changed = await snapshot(await byId(id));
+      await activateConditionalRules(db, changed);
       await enforceWip(db, viewer, original, changed, wipReason, matchWipBoard);
       await history.record(id, actorOf(viewer), await history.diff(original, changed), now);
       await rollups.recompute([id]);
@@ -377,6 +402,7 @@ export function ticketService(
     numbering,
     linksFor,
     history,
+    schemeFor,
     baseRow,
     load,
     writeVersion,
@@ -461,7 +487,7 @@ export function ticketService(
       query: {
         spaceId: string;
         archived?: "exclude" | "include" | "only";
-        sort?: "number" | "coverage" | "flow";
+        sort?: "number" | "coverage" | "flow" | "tql";
         minCoverage?: number;
         /** Только эти тикеты (результат TQL из строки поиска, YT-15). */
         only?: ReadonlySet<string>;
@@ -482,7 +508,7 @@ export function ticketService(
             ? await db
                 .prepare(
                   `SELECT t.* FROM tickets t JOIN ${jsonEach(db)}(?) j ON j.value = t.id
-                   WHERE t.space_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived} ORDER BY t.number DESC LIMIT 2000`,
+                   WHERE t.space_id = ? AND t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived} ORDER BY ${query.sort === "tql" ? "j.key" : "t.number DESC"} LIMIT 2000`,
                 )
                 .all(JSON.stringify(only), space.id)
             : []
@@ -528,7 +554,7 @@ export function ticketService(
      * Создание по шаблону или одной строкой (название + тип). Начальный статус — первый в схеме.
      * С parentKey / childKey тикет сразу связывается: «+ ребёнок» и «+ родитель» (R-2.17).
      */
-    async create(viewer: UserRow, input: TicketCreateInput, detail?: string, initialTeamId?: string) {
+    async create(viewer: UserRow, input: TicketCreateInput, origin?: CreationOrigin, initialTeamId?: string) {
       // Reserve a turn before the first database read. Check access when that turn
       // starts so a queued insert does not reuse an earlier permission snapshot.
       const id = await ticketWrite(db, async () => {
@@ -543,7 +569,7 @@ export function ticketService(
             input,
             space.id,
             access.creationTeams(ctx, space.id),
-            detail,
+            origin,
             initialTeamId,
           );
           const id = created.id;
@@ -681,7 +707,29 @@ export function ticketService(
       const before = await snapshot(current);
       const checklist =
         input.checklist === undefined ? before.checklist : await cleanChecklist(current.id, input.checklist);
-      const description = input.description ?? current.description;
+      let description = input.description ?? current.description;
+      const sections = json<Record<string, string>>(current.description_sections, {});
+      const values = json<Record<string, FieldValue>>(current.field_values, {});
+      const masked = await access.maskedFields(acc.profiles);
+      const editedValues: Record<string, FieldValue> = {};
+      for (const [key, heading] of Object.entries(sections)) {
+        if (masked.has(key))
+          description = writeDescriptionSection(
+            description,
+            heading,
+            readDescriptionSection(current.description, heading) ?? "",
+          );
+        else editedValues[key] = readDescriptionSection(description, heading) || null;
+      }
+      const checked = await types.checkValues(
+        viewer,
+        current.type_id,
+        Object.fromEntries(Object.entries(editedValues).filter(([, value]) => value !== null)),
+      );
+      for (const [key, value] of Object.entries(editedValues)) {
+        if (value === null) delete values[key];
+        else values[key] = checked[key]!;
+      }
       if (description === current.description && JSON.stringify(checklist) === JSON.stringify(before.checklist)) {
         throw new AppError(400, "validation_failed", "Change the description or acceptance criteria before saving");
       }
@@ -692,6 +740,7 @@ export function ticketService(
           current,
           [
             ["description", description],
+            ...(Object.keys(sections).length ? [["field_values", JSON.stringify(values)] as [string, unknown]] : []),
             ["checklist", JSON.stringify(checklist)],
           ],
           now,
@@ -714,11 +763,21 @@ export function ticketService(
     },
 
     /** Смена статуса по правилам схемы: порядок (если строгий), обязательное на входе, исход у завершённого. */
-    transition: (
-      viewer: UserRow,
-      key: string,
-      input: { version: number; statusId: string; outcome?: string; wipOverride?: { reason: string } },
-    ) => workflow().transition(viewer, key, input),
+    transitionReadiness: (viewer: UserRow, key: string) => workflow().readiness(viewer, key),
+    transition: (viewer: UserRow, key: string, input: TicketTransition) =>
+      db.transaction(async () => {
+        const { row, acc } = await load(viewer, key);
+        requireRight(acc, "status");
+        await checkVersion(viewer, row, input.version);
+        await lockVersions(viewer, [row]);
+        // Reuse ordinary editing validation, masks and granular rights. Any workflow,
+        // QA or WIP rejection rolls back these edits and their journal entries.
+        const edited =
+          input.changes && Object.keys(input.changes).length
+            ? await editing()(viewer, key, { ...input.changes, version: input.version })
+            : null;
+        return workflow().transition(viewer, key, { ...input, version: edited?.version ?? input.version });
+      })(),
     assertRequirements: (target: WorkflowStatus, ticket: Ticket, viewer?: UserRow) =>
       assertTicketRequirements(db, access, target, ticket, viewer),
     cancel: (viewer: UserRow, key: string, input: { version: number; reason: string }) =>
@@ -759,6 +818,7 @@ export function ticketService(
       requireRight(acc, "edit");
       await checkVersion(viewer, current, input.version);
       const type = await types.get(viewer, input.typeId);
+      await assertTypeCreationEnabled(db, type.id);
       if (isAbsenceType(current.type_id) || isAbsenceType(type.id)) {
         throw new AppError(
           422,
@@ -767,7 +827,8 @@ export function ticketService(
         );
       }
       const from = (await schemeFor(viewer, current)).statuses.find((status) => status.id === current.status_id);
-      const target = (await schemes.forType(type, current.space_id)).statuses;
+      const targetScheme = await schemes.forType(type, current.space_id);
+      const target = targetScheme.statuses;
       let statusId = input.statusId;
       if (statusId && !target.some((status) => status.id === statusId)) {
         throw new AppError(400, "validation_failed", "The status is not in the new type's scheme", [
@@ -786,12 +847,45 @@ export function ticketService(
         statusId = mapping.statusId;
       }
       const status = target.find((item) => item.id === statusId) as WorkflowStatus;
+      const mappedSource = from ? mapStatusOnTypeChange(from, target) : null;
+      if (
+        targetScheme.strictOrder &&
+        mappedSource &&
+        mappedSource.kind !== "ask" &&
+        mappedSource.statusId !== status.id &&
+        !canTransition(targetScheme, mappedSource.statusId, status.id)
+      )
+        throw new AppError(422, "transition_blocked", "The destination scheme requires the next workflow step", [
+          { field: "statusId", message: "strict order" },
+        ]);
       const outcome =
         status.category === "done"
           ? current.outcome && status.outcomes.includes(current.outcome)
             ? current.outcome
             : (status.outcomes.find((item) => item !== CANCELLED_OUTCOME) ?? status.outcomes[0] ?? null)
           : null;
+      const before = await snapshot(current);
+      const preservesMappedStatus =
+        mappedSource &&
+        (mappedSource.kind === "ask"
+          ? mappedSource.candidates.includes(status.id)
+          : mappedSource.statusId === status.id);
+      if (!preservesMappedStatus) {
+        requireRight(acc, "status");
+        // Validate both inherited sticky source rules and the destination workflow.
+        const sourceConditions = await conditionalTarget(db, { ...status, requirements: [] }, before);
+        await assertTicketRequirements(
+          db,
+          access,
+          { ...status, requirements: [...status.requirements, ...sourceConditions.requirements] },
+          { ...before, typeId: type.id, statusId: status.id, outcome },
+          viewer,
+        );
+      } else {
+        const sourceConditions = await conditionalTarget(db, { ...status, requirements: [] }, before);
+        if (sourceConditions.requirements.length)
+          await assertTicketRequirements(db, access, sourceConditions, { ...before, typeId: type.id, outcome }, viewer);
+      }
       await bump(current, viewer, [
         ["type_id", type.id],
         ["status_id", status.id],

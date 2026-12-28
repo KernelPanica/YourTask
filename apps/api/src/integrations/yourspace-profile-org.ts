@@ -46,7 +46,7 @@ export async function yourSpaceProfileOrg(db: Database, viewerSubject: string, s
     const target =
       viewer.role === "superadmin"
         ? await superadminProfileOrg(db, subject)
-        : (await listYourDashPeople(db, viewerSubject))?.items.find((person) => person.subject === subject);
+        : (await listYourDashPeople(db, viewerSubject, "current"))?.items.find((person) => person.subject === subject);
     if (!target) return null;
     const managesFeatureTeam = Boolean(
       await db

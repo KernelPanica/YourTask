@@ -13,7 +13,7 @@ async function signInAsSuperadmin(page: Page) {
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
   await page.getByLabel("Код / Code").fill("123456");
   await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.locator(".app-shell")).toBeVisible();
 }
 
 async function nav(page: Page, name: string, heading = name) {
@@ -73,7 +73,11 @@ test("admin builds a type, a template and a scale without a developer", async ({
   const fieldsPicker = page.getByRole("group", { name: /Поля типа/ });
   await fieldsPicker.getByLabel("Платформа релиза").check();
   await fieldsPicker.getByLabel("Срок").check();
-  await page.getByRole("button", { name: "Сохранить" }).click();
+  await page
+    .locator("form")
+    .filter({ has: fieldsPicker })
+    .getByRole("button", { name: "Сохранить", exact: true })
+    .click();
   await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("radio", { name: "Флаг", exact: true })).toBeChecked();
@@ -136,6 +140,7 @@ test("story: two templates with previews, M with a day guide, rollup in the chos
 
 test("parent rules are off by default and switch on per space", async ({ page }) => {
   await signInAsSuperadmin(page);
+  await page.goto("/spaces");
   await page.getByRole("link", { name: /^Core/ }).click();
   await page.getByRole("navigation", { name: "Разделы пространства" }).getByRole("link", { name: "Настройки" }).click();
   const toggle = page.getByLabel("Ограничители подчинения");

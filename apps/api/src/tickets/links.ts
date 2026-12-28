@@ -1,3 +1,6 @@
+import { requireActiveSpace } from "../spaces/lifecycle-state.js";
+import { isPostgresDatabase } from "../db/capabilities.js";
+import { assertPurpose } from "../attachments/purposes.js";
 import { registerWikiLinkTargets } from "./wiki-link-targets.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { rowIdentity } from "../db/product-sql.js";
@@ -18,7 +21,7 @@ import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, type Auth, type SessionStore, type UserRow } from "../auth/sessions.js";
 import { forbidden, type ViewerContext } from "../access/service.js";
-import { idParams, isUniqueViolation, nameSchema } from "../directory/common.js";
+import { idParams, isUniqueViolation, nameSchema, visibleSql } from "../directory/common.js";
 import { systemKey } from "../ticket-types/common.js";
 import { fetchTitle } from "../integrations/link-preview.js";
 import { documentIdFrom, SignInAgainError, type WikiCredential, type YourWiki } from "../integrations/yourwiki.js";
@@ -28,6 +31,12 @@ import { ticketService, type TicketRow, type TicketService } from "./service.js"
  * Связи между тикетами и блок ссылок (R-2.13, R-2.17, R-2.24, R-2.40; YT-12, docs/adr/0018).
  * Связь хранится один раз и видна с обеих сторон; смена типа — одно действие; удаление связи тикеты не трогает.
  */
+interface BulkEpicLinks {
+  keys: string[];
+  epicKey: string;
+  typeId: string;
+  action: "add" | "remove";
+}
 interface LinkRow {
   id: string;
   type_id: string;
@@ -130,6 +139,30 @@ export function linkService(db: Database, tickets: TicketService) {
     return { row, from: from.row, to: to.row };
   }
 
+  async function lockDependencyGraph() {
+    if ("dialect" in db && db.dialect === "postgres")
+      await db.prepare("SELECT id FROM link_types WHERE key='blocks' ORDER BY id FOR UPDATE").all();
+  }
+
+  async function requireAcyclic(linkType: LinkType, fromId: string, toId: string, excludedId = "") {
+    if (linkType.key !== "blocks") return;
+    // Serialize graph updates across PostgreSQL processes before reading reachability.
+    // SQLite's write transaction already serializes the same read/check/write sequence.
+    await lockDependencyGraph();
+    const cycle = await db
+      .prepare(
+        `WITH RECURSIVE reachable(id) AS (
+      SELECT ? UNION SELECT l.to_id FROM ticket_links l JOIN reachable r ON l.from_id=r.id
+      WHERE l.type_id=? AND l.id<>?
+    ) SELECT 1 FROM reachable WHERE id=? LIMIT 1`,
+      )
+      .get(toId, linkType.id, excludedId, fromId);
+    if (cycle)
+      throw new AppError(422, "validation_failed", "This dependency would create a cycle", [
+        { field: "targetKey", message: "dependency_cycle" },
+      ]);
+  }
+
   return {
     types,
     forTicket,
@@ -182,6 +215,88 @@ export function linkService(db: Database, tickets: TicketService) {
     },
 
     /** Добавить связь со стороны тикета key; direction in — цель «откуда», этот тикет «куда». */
+    /** Explicit membership links only. The hierarchy, owners and workflow do not move. */
+    async setEpicLinks(viewer: UserRow, input: BulkEpicLinks) {
+      return db
+        .transaction(async () => {
+          const ctx = await access.context(viewer);
+          const keys = [...new Set(input.keys.map((k) => k.trim().toUpperCase()))];
+          const epic = (await tickets.load(viewer, input.epicKey.trim(), ctx)).row;
+          if (
+            epic.key !== input.epicKey.trim().toUpperCase() ||
+            !(await db.prepare("SELECT 1 FROM ticket_types WHERE id=? AND key='epic'").get(epic.type_id))
+          )
+            throw new AppError(400, "validation_failed", "Choose the current key of an Epic", [
+              { field: "epicKey", message: "expected_epic" },
+            ]);
+          if (keys.includes(epic.key) || keys.length !== input.keys.length)
+            throw new AppError(400, "validation_failed", "Choose distinct tickets other than the Epic");
+          const linkType = await type(viewer, input.typeId);
+          const rows = (await db
+            .prepare(
+              `SELECT t.* FROM tickets t WHERE t.key IN (${keys.map(() => "?").join(",")}) AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")} ORDER BY t.id`,
+            )
+            .all(...keys)) as TicketRow[];
+          const allowed = await tickets.access.evaluateMany(
+            viewer,
+            rows.map((r) => r.id),
+            ctx,
+          );
+          if (rows.length !== keys.length || rows.some((r) => allowed.get(r.id)?.level !== "full"))
+            throw new AppError(404, "not_found", "Some tickets are no longer available");
+          for (const row of rows) {
+            const acc = allowed.get(row.id)!;
+            tickets.requireRight(acc, "bulk");
+            tickets.requireRight(acc, "edit");
+          }
+          await tickets.lockVersions(viewer, [epic, ...rows]);
+          const found = (await db
+            .prepare("SELECT id,from_id,to_id,type_id FROM ticket_links WHERE type_id=? AND (to_id=? OR from_id=?)")
+            .all(linkType.id, epic.id, epic.id)) as LinkRow[];
+          const matches = new Map<string, LinkRow>();
+          for (const link of found) {
+            if (link.to_id === epic.id) matches.set(link.from_id, link);
+            else if (linkType.symmetric) matches.set(link.to_id, link);
+          }
+          const changed: string[] = [];
+          const refresh = new Set<string>();
+          for (const row of rows) {
+            const existing = matches.get(row.id);
+            // A retry after a lost response must not record a duplicate change.
+            if (input.action === "add") {
+              if (existing) continue;
+              await requireAcyclic(linkType, row.id, epic.id);
+              await db
+                .prepare(
+                  "INSERT INTO ticket_links (id,type_id,from_id,to_id,created_by,created_at) VALUES (?,?,?,?,?,?)",
+                )
+                .run(randomUUID(), linkType.id, row.id, epic.id, viewer.id, Date.now());
+              await record(viewer, linkType, row, epic, "add");
+              refresh.add(row.id);
+            } else {
+              if (!existing) continue;
+              if (linkType.key === "blocks") await lockDependencyGraph();
+              const [from, to] = existing.from_id === row.id ? [row, epic] : [epic, row];
+              await db.prepare("DELETE FROM ticket_links WHERE id=?").run(existing.id);
+              await record(viewer, linkType, from!, to!, "remove");
+              refresh.add(from!.id);
+            }
+            changed.push(row.key);
+          }
+          if (changed.length) {
+            await tickets.rollups.recompute([...refresh]);
+            await access.log(viewer, "links.bulk", {
+              typeId: linkType.id,
+              targetId: epic.id,
+              action: input.action,
+              count: changed.length,
+            });
+          }
+          return { changed, unchanged: keys.length - changed.length };
+        })
+        .immediate();
+    },
+
     async add(viewer: UserRow, key: string, input: TicketLinkInput): Promise<Ticket> {
       const ctx = await access.context(viewer);
       const self = await tickets.load(viewer, key, ctx);
@@ -201,6 +316,8 @@ export function linkService(db: Database, tickets: TicketService) {
         .get(linkType.id, from.id, to.id, ...(linkType.symmetric ? [to.id, from.id] : []));
       if (exists) throw new AppError(409, "link_exists", "These tickets are already linked this way");
       await db.transaction(async () => {
+        await tickets.lockVersions(viewer, [from, to]);
+        await requireAcyclic(linkType, from.id, to.id);
         await db
           .prepare(
             "INSERT INTO ticket_links (id, type_id, from_id, to_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -226,6 +343,9 @@ export function linkService(db: Database, tickets: TicketService) {
       const direction = input.direction ?? (self.id === from.id ? "out" : "in");
       const [newFrom, newTo] = direction === "out" ? [self, other] : [other, self];
       await db.transaction(async () => {
+        await tickets.lockVersions(viewer, [from, to]);
+        if (previous.key === "blocks") await lockDependencyGraph();
+        await requireAcyclic(next, newFrom.id, newTo.id, id);
         try {
           await db
             .prepare("UPDATE ticket_links SET type_id = ?, from_id = ?, to_id = ? WHERE id = ?")
@@ -247,6 +367,8 @@ export function linkService(db: Database, tickets: TicketService) {
       const { row, from, to } = await editable(viewer, id, ctx);
       const linkType = await type(viewer, row.type_id);
       await db.transaction(async () => {
+        await tickets.lockVersions(viewer, [from, to]);
+        if (linkType.key === "blocks") await lockDependencyGraph();
         await db.prepare("DELETE FROM ticket_links WHERE id = ?").run(id);
         await record(viewer, linkType, from, to, "remove");
         await tickets.rollups.recompute([from.id]);
@@ -266,13 +388,12 @@ interface WebRow {
   kind: "web" | "yourwiki";
   url: string;
   document_id: string | null;
+  purpose: string | null;
   title: string | null;
   created_at: number;
 }
 
 export function webLinkService(db: Database, tickets: TicketService, wiki: YourWiki | null, allowPrivate: boolean) {
-  const requested = db.prepare("SELECT 1 FROM yourwiki_access_requests WHERE user_id = ? AND url = ?");
-
   /** Документ глазами зрителя — WK-02 от его имени. Ошибки не роняют карточку: ссылка помечается. */
   async function documentFor(row: WebRow, who: WikiCredential) {
     if (!wiki) return { error: "wiki_down" as const };
@@ -291,6 +412,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
     isWiki: boolean,
     documentId: string | null,
     title: string | null,
+    purpose?: string,
   ) {
     const position =
       ((
@@ -299,10 +421,13 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
         }
       ).p ?? 0) + 1;
     await db.transaction(async () => {
+      const current = await tickets.load(viewer, ticket.id);
+      tickets.requireRight(current.acc, "edit");
+      await assertPurpose(db, tickets, current.row.type_id, current.acc, purpose);
       await db
         .prepare(
-          `INSERT INTO ticket_web_links (id, ticket_id, kind, url, document_id, title, title_fetched_at, position, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO ticket_web_links (id, ticket_id, kind, url, document_id, title, title_fetched_at, position, created_by, created_at, purpose)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           randomUUID(),
@@ -315,6 +440,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
           position,
           viewer.id,
           Date.now(),
+          purpose ?? null,
         );
       await tickets.history.record(ticket.id, tickets.actorOf(viewer), [
         { field: "webLinks", from: null, to: { raw: url.href, text: isWiki ? url.href : (title ?? url.href) } },
@@ -329,41 +455,49 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
       .all(ticket.id)) as WebRow[];
     const hidden = ticket.visibility.effective !== "open";
     return await Promise.all(
-      rows.map(async (row): Promise<WebLink> => {
-        const base = { id: row.id, kind: row.kind, url: row.url, createdAt: new Date(row.created_at).toISOString() };
-        if (row.kind === "web") return { ...base, title: row.title, document: null, warning: null };
-        const result = await documentFor(row, who);
-        if ("error" in result)
-          return { ...base, title: null, document: null, warning: null, unavailable: result.error };
-        const doc = result.doc;
-        // Расхождение доступов (R-2.24): считаем, только если YourWiki сообщает, кому открыт документ.
-        const warning: LinkWarning | null =
-          doc.state !== "available" || !doc.audience
-            ? null
-            : hidden && doc.audience === "everyone"
-              ? "ticket_hidden_document_open"
-              : !hidden && doc.audience === "restricted"
-                ? "ticket_open_document_restricted"
-                : null;
-        return {
-          ...base,
-          // Название — только живое и только если YourWiki его показал этому человеку.
-          title: doc.title,
-          document: {
-            state: doc.state,
-            access: doc.access,
-            source: doc.source,
-            wikiUrl:
-              doc.access !== "none" && doc.id && /^[A-Za-z0-9_-]{1,128}$/.test(doc.id) && wiki
-                ? `${wiki.baseUrl.replace(/\/+$/, "")}/documents/${encodeURIComponent(doc.id)}`
-                : null,
-            originalUrl: doc.original.available && doc.original.url ? doc.original.url : null,
-            canRequestAccess: doc.canRequestAccess,
-            requested: Boolean(await requested.get(viewer.id, row.url)),
-          },
-          warning,
-        };
-      }),
+      rows
+        .filter((row) => !row.purpose || !ticket.masked.includes(row.purpose))
+        .map(async (row): Promise<WebLink> => {
+          const base = {
+            id: row.id,
+            purpose: row.purpose,
+            kind: row.kind,
+            url: row.url,
+            createdAt: new Date(row.created_at).toISOString(),
+          };
+          if (row.kind === "web") return { ...base, title: row.title, document: null, warning: null };
+          const result = await documentFor(row, who);
+          if ("error" in result)
+            return { ...base, title: null, document: null, warning: null, unavailable: result.error };
+          const doc = result.doc;
+          // Расхождение доступов (R-2.24): считаем, только если YourWiki сообщает, кому открыт документ.
+          const warning: LinkWarning | null =
+            doc.state !== "available" || !doc.audience
+              ? null
+              : hidden && doc.audience === "everyone"
+                ? "ticket_hidden_document_open"
+                : !hidden && doc.audience === "restricted"
+                  ? "ticket_open_document_restricted"
+                  : null;
+          return {
+            ...base,
+            // Название — только живое и только если YourWiki его показал этому человеку.
+            title: doc.title,
+            document: {
+              state: doc.state,
+              access: doc.access,
+              source: doc.source,
+              wikiUrl:
+                doc.access !== "none" && doc.id && /^[A-Za-z0-9_-]{1,128}$/.test(doc.id) && wiki
+                  ? `${wiki.baseUrl.replace(/\/+$/, "")}/documents/${encodeURIComponent(doc.id)}`
+                  : null,
+              originalUrl: doc.original.available && doc.original.url ? doc.original.url : null,
+              canRequestAccess: false,
+              requested: false,
+            },
+            warning,
+          };
+        }),
     );
   }
 
@@ -385,7 +519,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
           { field: "url", message: "not a URL" },
         ]);
       }
-      if (url.protocol !== "http:" && url.protocol !== "https:") {
+      if (url.username || url.password || (url.protocol !== "http:" && url.protocol !== "https:")) {
         throw new AppError(400, "validation_failed", "Only http and https links", [
           { field: "url", message: "unsupported scheme" },
         ]);
@@ -394,16 +528,49 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
       const documentId = isWiki && wiki ? documentIdFrom(wiki.baseUrl, url.href) : null;
       // У документа YourWiki название не храним: его показывают живым и только тем, кому YourWiki его открыл.
       const title = isWiki ? null : input.title?.trim() || (await fetchTitle(url.href, allowPrivate));
-      await insert(viewer, ticket, url, isWiki, documentId, title);
+      if (input.purpose && wiki && isWiki && documentId) {
+        const access = await documentFor(
+          {
+            id: "",
+            ticket_id: ticket.id,
+            kind: "yourwiki",
+            url: url.href,
+            document_id: documentId,
+            title: null,
+            created_at: 0,
+            purpose: input.purpose,
+          },
+          who,
+        );
+        if ("error" in access)
+          throw new AppError(
+            access.error === "sign_in_again" ? 409 : 502,
+            access.error === "sign_in_again" ? "conflict" : "integration_unavailable",
+            "Cannot confirm Wiki access",
+          );
+        if (access.doc.id !== documentId || access.doc.state !== "available" || access.doc.access === "none")
+          throw new AppError(404, "not_found", "Document unavailable");
+      }
+      await insert(viewer, ticket, url, isWiki, documentId, title, input.purpose);
       return list(viewer, who, ticket.key);
     },
 
     async remove(viewer: UserRow, who: WikiCredential, id: string) {
-      const row = (await db.prepare("SELECT * FROM ticket_web_links WHERE id = ?").get(id)) as WebRow | undefined;
-      if (!row) throw new AppError(404, "not_found", "Link not found");
-      const { row: ticket, acc } = await tickets.load(viewer, row.ticket_id);
-      tickets.requireRight(acc, "edit");
-      await db.transaction(async () => {
+      const ticketKey = await db.transaction(async () => {
+        const row = (await db.prepare("SELECT * FROM ticket_web_links WHERE id = ?").get(id)) as WebRow | undefined;
+        if (!row) throw new AppError(404, "not_found", "Link not found");
+        // Guard the actual owning space before following a retained ticket redirect.
+        // The row lock serializes this mutation with lifecycle deletion on PostgreSQL.
+        const owner = (await db
+          .prepare(
+            `SELECT t.space_id FROM tickets t JOIN spaces s ON s.id=t.space_id WHERE t.id=?${isPostgresDatabase(db) ? " FOR SHARE OF s" : ""}`,
+          )
+          .get(row.ticket_id)) as { space_id: string } | undefined;
+        if (!owner) throw new AppError(404, "not_found", "Link not found");
+        await requireActiveSpace(db, owner.space_id);
+        const { row: ticket, acc } = await tickets.load(viewer, row.ticket_id);
+        tickets.requireRight(acc, "edit");
+        if (row.purpose && (await tickets.access.maskedFields(acc.profiles)).has(row.purpose)) throw forbidden("edit");
         await db.prepare("DELETE FROM ticket_web_links WHERE id = ?").run(id);
         await tickets.history.record(ticket.id, tickets.actorOf(viewer), [
           {
@@ -412,31 +579,9 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
             to: null,
           },
         ]);
+        return ticket.key;
       })();
-      return list(viewer, who, ticket.key);
-    },
-
-    /** «Запросить»: запрос уходит в YourWiki от имени человека; права там не трогаем. */
-    async requestAccess(viewer: UserRow, who: WikiCredential, id: string) {
-      const row = (await db.prepare("SELECT * FROM ticket_web_links WHERE id = ?").get(id)) as WebRow | undefined;
-      if (!row || row.kind !== "yourwiki") throw new AppError(404, "not_found", "Document link not found");
-      const { row: ticket } = await tickets.load(viewer, row.ticket_id);
-      if (!wiki) throw new AppError(502, "integration_unavailable", "YourWiki is not connected");
-      if (!who.token) throw new AppError(409, "conflict", "Sign in again with YourSpace to request Wiki access");
-      try {
-        await wiki.requestAccess(row.url, `Из YourTask, тикет ${ticket.key}`, who);
-      } catch (error) {
-        if (error instanceof SignInAgainError) {
-          throw new AppError(409, "conflict", "Sign in again to YourTask so that YourWiki knows who you are");
-        }
-        throw error;
-      }
-      await db
-        .prepare(
-          `INSERT INTO yourwiki_access_requests (user_id, url, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-        )
-        .run(viewer.id, row.url, Date.now());
-      return list(viewer, who, ticket.key);
+      return list(viewer, who, ticketKey);
     },
   };
 }
@@ -499,6 +644,33 @@ export const linkRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => ({ items: await links.types(requireAuth(request).user) }),
+  );
+
+  app.post<{ Body: BulkEpicLinks }>(
+    "/api/v1/tickets/bulk-epic-links",
+    {
+      schema: {
+        tags,
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["keys", "epicKey", "typeId", "action"],
+          properties: {
+            keys: {
+              type: "array",
+              minItems: 1,
+              maxItems: 500,
+              uniqueItems: true,
+              items: { type: "string", minLength: 1, maxLength: 128 },
+            },
+            epicKey: { type: "string", minLength: 1, maxLength: 128 },
+            typeId: { type: "string", minLength: 1, maxLength: 128 },
+            action: { enum: ["add", "remove"] },
+          },
+        },
+      },
+    },
+    async (request) => links.setEpicLinks(requireAuth(request).user, request.body),
   );
 
   const typeBody = {
@@ -674,6 +846,7 @@ export const linkRoutes: FastifyPluginAsync<{
           properties: {
             url: { type: "string", minLength: 1, maxLength: 2000 },
             title: { type: "string", maxLength: 300 },
+            purpose: { type: "string", minLength: 1, maxLength: 128 },
           },
         },
         response: webList,
@@ -698,24 +871,6 @@ export const linkRoutes: FastifyPluginAsync<{
     async (request) => {
       const auth = requireAuth(request);
       return { items: await web.remove(auth.user, who(auth), (request.params as { id: string }).id) };
-    },
-  );
-
-  app.post(
-    "/api/v1/web-links/:id/request-access",
-    {
-      schema: {
-        tags,
-        summary: "Ask YourWiki for access to the document (YourWiki rights are not synchronised)",
-        params: idParams,
-        response: webList,
-      },
-    },
-    async (request) => {
-      const auth = requireAuth(request);
-      return {
-        items: await web.requestAccess(auth.user, who(auth), (request.params as { id: string }).id),
-      };
     },
   );
 };

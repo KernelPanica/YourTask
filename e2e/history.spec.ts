@@ -13,6 +13,8 @@ async function signIn(page: Page, login: string) {
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
   await expect(page.locator(".app-shell")).toBeVisible();
   await useRussianLocale(page);
+  await expect(page.getByRole("heading", { name: "Начать работу" })).toBeVisible();
+  await page.goto("/spaces");
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
 }
 
@@ -63,7 +65,9 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
       .locator(".ticket-property")
       .filter({ has: page.locator(".ticket-property__label").getByText(label, { exact: true }) });
   await property("Исполнители").locator("summary").click();
-  await property("Исполнители").getByLabel("Ben Tester").check();
+  await property("Исполнители")
+    .getByRole("checkbox", { name: /Ben Tester/ })
+    .check();
   await page.locator(".ticket-more-properties > summary").click();
   await property("Приоритет").locator("summary").click();
   await page.getByLabel("Приоритет", { exact: true }).selectOption("high");
@@ -72,8 +76,12 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
   await property("Исполнители").locator("summary").click();
-  await property("Исполнители").getByLabel("Ben Tester").uncheck();
-  await property("Исполнители").getByLabel("Анна Тестова").check();
+  await property("Исполнители")
+    .getByRole("checkbox", { name: /Ben Tester/ })
+    .uncheck();
+  await property("Исполнители")
+    .getByRole("checkbox", { name: /Анна Тестова/ })
+    .check();
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
 

@@ -1,9 +1,11 @@
 import { Prohibit } from "@phosphor-icons/react";
 import { CANCELLED_OUTCOME, type Space, type Ticket, type TicketType, type TitleOnlyTicket } from "@yourtask/contracts";
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { useScheme, useSpaces, useTicket, useTicketTypes } from "../../api/hooks";
+import { useRework } from "../../api/rework";
+import { ticketReturnBoard } from "../../app/TicketDrawer";
 import { ErrorState, Loading } from "../../app/states";
 import { StudioIcon } from "../../components/StudioIcon";
 import { Badge, Button } from "../../components/ui";
@@ -21,10 +23,12 @@ import { MilestoneButton } from "./MilestoneButton";
 import { ReworkPanel } from "./ReworkPanel";
 import { SharedWorkPanel } from "./SharedWorkPanel";
 import { TicketActivity } from "./TicketActivity";
+import { focusTransitionEditor, workflowStep } from "./transitionRequirements";
 import { ChecklistEditor, DescriptionEditor, TitleEditor } from "./TicketContentEditors";
 import { EmptyTicketSection } from "./TicketDetailControls";
 import { PropertiesCard } from "./TicketProperties";
-import { ProgressBar, RelationsCard, TitleOnlyView, VisibilityCard, WebLinksCard } from "./TicketRelations";
+import { ProgressBar, RelationsCard, TitleOnlyView, VisibilityCard } from "./TicketRelations";
+import { TicketWorkflowView } from "./TicketWorkflowView";
 import { ChangeTypeDialog, StatusCard } from "./TicketWorkflow";
 import { creationSpaces } from "./creation-spaces";
 import "./ticket-detail.css";
@@ -32,6 +36,8 @@ import "./ticket-detail.css";
 /** Карточка тикета (YT-06): шапка, описание, чеклист, люди, поля, статус, отмена, архив, смена типа. */
 export function TicketPage({ onExpand, onDismiss }: { onExpand?: () => void; onDismiss?: () => void } = {}) {
   const { key = "" } = useParams();
+  const location = useLocation();
+  const returnBoard = ticketReturnBoard(location);
   const ticket = useTicket(key);
   const types = useTicketTypes();
   const spaces = useSpaces();
@@ -42,9 +48,23 @@ export function TicketPage({ onExpand, onDismiss }: { onExpand?: () => void; onD
     <section className="page ticket-page" data-drawer={Boolean(onExpand && onDismiss)}>
       {!(onExpand && onDismiss) && (
         <div className="ticket-page__nav">
-          <Link className="back-link" to={space ? `/spaces/${space.slug}` : "/"}>
+          <Link
+            className="back-link"
+            to={
+              returnBoard
+                ? `${returnBoard.pathname}${returnBoard.search ?? ""}${returnBoard.hash ?? ""}`
+                : space
+                  ? `/spaces/${space.slug}`
+                  : "/"
+            }
+            state={
+              returnBoard
+                ? { boardScroll: location.state?.boardScroll, boardFocus: location.state?.boardFocus }
+                : undefined
+            }
+          >
             <StudioIcon name="ArrowLeft" size={16} />
-            {space?.name ?? t("common.back")}
+            {returnBoard ? t("common.back") : (space?.name ?? t("common.back"))}
           </Link>
           {ticket.data ? (
             <Link className="nav-link" to={`/spaces/${space?.slug ?? ""}/tree?root=${ticket.data.key}`}>
@@ -139,6 +159,13 @@ function TicketView({
 }) {
   const { t, locale } = useI18n();
   const scheme = useScheme(type.id, ticket.spaceId);
+  const openComment = useRef<() => void>(null);
+  const layout = useRef<HTMLDivElement>(null);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === "#new-comment" && ticket.permissions.comment) openComment.current?.();
+    if (hash === "#relations" && layout.current) focusTransitionEditor(layout.current, "relations");
+  }, [hash, ticket.key, ticket.permissions.comment]);
   const [changingType, setChangingType] = useState(false);
   useEffect(() => {
     const close = (event: Event) => {
@@ -161,7 +188,24 @@ function TicketView({
   const canChangeType = ticket.permissions.edit && !ticket.archived && type.key.toLowerCase() !== "absence";
   const [conflict, setConflict] = useState<string | null>(null);
   const status = scheme.data?.statuses.find((item) => item.id === ticket.statusId);
+  const rework = useRework(ticket.key, type.key.toLowerCase() === "bug");
+  const ownBug = rework.data?.bugs.find((bug) => bug.ticket.id === ticket.id);
+  const responsibleRoles =
+    ownBug?.decision === "before_acceptance" && !ticket.outcome && !ticket.archived
+      ? [ownBug.fixState === "waiting_fix" ? "assignees" : "tester"]
+      : (status?.responsibleRoles ?? []);
   const outcome = type.outcomes.find((item) => item.key === ticket.outcome);
+  const canManageStatus = ticket.archived ? ticket.permissions.archive : ticket.permissions.status;
+  const statusSummary = scheme.data && (
+    <>
+      <span className="ticket-property__label">{t("ticket.status")}</span>
+      <span className="ticket-property__value">
+        {status?.name ?? "—"}
+        {canManageStatus && <StudioIcon name="CaretDown" size={12} />}
+      </span>
+      <span className="ticket-workflow-step">{workflowStep(scheme.data, ticket, t)}</span>
+    </>
+  );
 
   /** Конфликт версий: показываем, кто и что поменял; черновики форм остаются. */
   const onError = (base: Ticket) => (error: unknown) => {
@@ -226,6 +270,8 @@ function TicketView({
             <Badge variant={ticket.outcome === CANCELLED_OUTCOME ? "warning" : "success"}>
               {t("ticket.outcomeShown", { outcome: outcome.label })}
             </Badge>
+          ) : type.key.toLowerCase() !== "absence" ? (
+            <span className="ticket-outcome-pending">{t("ticket.outcomePending")}</span>
           ) : null}
           {ticket.blocked ? (
             <Badge variant="danger">
@@ -291,15 +337,18 @@ function TicketView({
           {t("ticket.cancelledBecause", { reason: ticket.cancelReason })}
         </p>
       ) : null}
-      {status?.responsibleRoles.length ? (
+      {responsibleRoles.length ? (
         <p className="ticket-banner" role="status">
           {t("ticket.awaitingRoles", {
-            roles: status.responsibleRoles.map((role) => t(`scheme.role.${role}` as MessageKey)).join(", "),
+            roles: responsibleRoles.map((role) => t(`scheme.role.${role}` as MessageKey)).join(", "),
           })}
         </p>
       ) : null}
-      <div className="ticket-layout">
+      <div className="ticket-layout" ref={layout}>
         <div className="ticket-side">
+          {scheme.data && type.key.toLowerCase() === "absence" ? (
+            <TicketWorkflowView ticket={ticket} type={type} scheme={scheme.data} />
+          ) : null}
           {scheme.data && type.key.toLowerCase() === "absence" ? (
             <AbsenceStatus onError={onError} scheme={scheme.data} ticket={ticket} />
           ) : null}
@@ -310,16 +359,23 @@ function TicketView({
               type={type}
               statusControl={
                 scheme.data ? (
-                  <details className="ticket-status-control">
-                    <summary>
-                      <span className="ticket-property__label">{t("ticket.status")}</span>
-                      <span className="ticket-property__value">
-                        {status?.name ?? "—"}
-                        <StudioIcon name="CaretDown" size={12} />
-                      </span>
-                    </summary>
-                    <StatusCard onError={onError} scheme={scheme.data} ticket={ticket} type={type} />
-                  </details>
+                  <div className="ticket-status-group">
+                    {!canManageStatus ? (
+                      <div className="ticket-status-control ticket-property--readonly">{statusSummary}</div>
+                    ) : (
+                      <details className="ticket-status-control">
+                        <summary>{statusSummary}</summary>
+                        <StatusCard
+                          onError={onError}
+                          onComment={() => openComment.current?.()}
+                          scheme={scheme.data}
+                          ticket={ticket}
+                          type={type}
+                        />
+                      </details>
+                    )}
+                    <TicketWorkflowView ticket={ticket} type={type} scheme={scheme.data} />
+                  </div>
                 ) : null
               }
             />
@@ -331,8 +387,12 @@ function TicketView({
           ) : (
             <>
               {type.key === "story" || type.key === "bug" ? <ReworkPanel ticket={ticket} /> : null}
-              <DescriptionEditor onError={onError} status={status} ticket={ticket} />
-              {!ticket.values.team ? <SharedWorkPanel ticket={ticket} type={type} /> : null}
+              <div data-transition-editor="description" tabIndex={-1}>
+                <DescriptionEditor onError={onError} status={status} ticket={ticket} />
+              </div>
+              {!ticket.values.team || ticket.relations.children.length ? (
+                <SharedWorkPanel ticket={ticket} type={type} />
+              ) : null}
               <EmptyTicketSection empty={!ticket.checklist.length} label={t("ticket.checklist")}>
                 <ChecklistEditor frozen={Boolean(status?.freezeRequirements)} onError={onError} ticket={ticket} />
               </EmptyTicketSection>
@@ -345,9 +405,10 @@ function TicketView({
                 }
                 label={t("relations.title")}
               >
-                <RelationsCard allowed={allowed} spaceSlug={space?.slug} ticket={ticket} />
+                <div data-transition-editor="relations" tabIndex={-1}>
+                  <RelationsCard allowed={allowed} spaceSlug={space?.slug} ticket={ticket} />
+                </div>
               </EmptyTicketSection>
-              <WebLinksCard ticket={ticket} />
               <AttachmentsCard ticket={ticket} />
             </>
           )}
@@ -380,7 +441,7 @@ function TicketView({
               </p>
             </details>
           </div>
-          <TicketActivity ticket={ticket} />
+          <TicketActivity ticket={ticket} openComment={openComment} />
         </div>
       </div>
     </>

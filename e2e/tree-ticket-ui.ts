@@ -11,12 +11,16 @@ export async function openTicketRelations(page: Page) {
 const originalLocales = new WeakMap<Page, string>();
 
 export async function useRussianLocale(page: Page) {
+  await useLocale(page, "ru");
+}
+
+export async function useLocale(page: Page, locale: "ru" | "en") {
   const me = await (await page.request.get("/api/v1/me")).json();
-  if (me.user.locale === "ru") return;
+  if (me.user.locale === locale) return;
   originalLocales.set(page, me.user.locale);
   const response = await page.request.patch("/api/v1/me", {
     headers: { "x-yourtask-csrf": me.csrfToken },
-    data: { locale: "ru" },
+    data: { locale },
   });
   expect(response.ok()).toBe(true);
   await page.reload();

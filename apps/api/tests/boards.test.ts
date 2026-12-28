@@ -163,6 +163,8 @@ describe("boards are TQL filters", () => {
       .run(now, now);
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const ticket = await create("Masked board fields", "story", {
+      startDate: "2026-03-05",
+      endDate: "2026-03-08",
       values: { team: frogs.id, stream: [gd.id], due_date: yesterday },
     });
     await seedFieldValues(app, ticket.id, { location: "opt-swamp" });
@@ -170,6 +172,8 @@ describe("boards are TQL filters", () => {
 
     const adminView = await view(admin, shared.id);
     expect(adminView.cards.find((card) => card.id === ticket.id)).toMatchObject({
+      startDate: "2026-03-05",
+      endDate: "2026-03-08",
       due: yesterday,
       overdue: true,
       team: { id: frogs.id },
@@ -190,6 +194,8 @@ describe("boards are TQL filters", () => {
     const anna = (await signIn(app, { login: "anna" })).user;
     const memberView = await view(anna, shared.id);
     expect(memberView.cards.find((card) => card.id === ticket.id)).toMatchObject({
+      startDate: null,
+      endDate: null,
       due: null,
       overdue: false,
       team: null,
@@ -986,4 +992,27 @@ describe("lanes, chips and links", () => {
       location: [{ id: "opt-swamp", name: "Болото" }],
     });
   });
+});
+
+test("board drop submits contextual fields atomically and preserves failed drafts", async () => {
+  const { board, create } = await world();
+  const item = await create("Synthetic contextual board drop");
+  const shared = await board(admin, "Synthetic contextual board", "");
+  const flow = (await get<StatusScheme>(admin, `/api/v1/ticket-types/${item.typeId}/scheme?spaceId=${item.spaceId}`))
+    .body;
+  const target = flow.statuses.find((status) => status.name === "Discovery")!;
+  const zone = shared.zones.find((entry) => entry.statuses.includes(target.name))!;
+  await app.db
+    .prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?")
+    .run(JSON.stringify([{ kind: "description" }]), target.id);
+  const input = { key: item.key, version: item.version, zoneId: zone.id, statusId: target.id };
+  expect((await send(admin, "POST", `/api/v1/boards/${shared.id}/move`, input)).status).toBe(422);
+  expect((await get<Ticket>(admin, `/api/v1/tickets/${item.key}`)).body.version).toBe(item.version);
+  const result = await send<{ ticket: Ticket }>(admin, "POST", `/api/v1/boards/${shared.id}/move`, {
+    ...input,
+    changes: { description: "Filled during drag/drop" },
+  });
+  expect(result.status).toBe(200);
+  expect(result.body.ticket.description).toBe("Filled during drag/drop");
+  expect(result.body.ticket.statusId).toBe(target.id);
 });

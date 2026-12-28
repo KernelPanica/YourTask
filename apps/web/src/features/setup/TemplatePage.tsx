@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  eligibleDescriptionFields,
+  renderTemplateDescription,
   rollupEstimates,
   type Converter,
   type Estimate,
@@ -53,15 +55,19 @@ export function TemplatePage() {
 }
 
 interface Form {
+  tags: string;
   name: string;
   description: string;
+  descriptionFieldIds: string[];
   checklist: string;
   values: Record<string, FieldValue>;
 }
 
 const toForm = (template: TicketTemplate): Form => ({
+  tags: (template.tags ?? []).join(", "),
   name: template.name,
   description: template.description,
+  descriptionFieldIds: template.descriptionFieldIds ?? [],
   checklist: template.checklist.join("\n"),
   values: template.values,
 });
@@ -82,16 +88,32 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
     const byId = new Map((allFields.data?.items ?? []).map((field) => [field.id, field]));
     return type.fieldIds.map((fieldId) => byId.get(fieldId)).filter((field): field is TicketField => Boolean(field));
   }, [allFields.data, type.fieldIds]);
+  const sectionFields = eligibleDescriptionFields(fields, type.documentFieldIds);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    const savedIds = template.descriptionFieldIds;
+    const sectionsChanged =
+      savedIds !== undefined &&
+      (form.descriptionFieldIds.length !== savedIds.length ||
+        form.descriptionFieldIds.some((id, index) => savedIds[index] !== id));
     const values = Object.fromEntries(
       Object.entries(form.values).filter(([, value]) => value !== null && value !== ""),
     );
     update.mutate(
       {
         id: template.id,
-        body: { name: form.name, description: form.description, checklist: lines(form.checklist), values },
+        body: {
+          name: form.name,
+          description: form.description,
+          ...(sectionsChanged ? { descriptionFieldIds: form.descriptionFieldIds } : {}),
+          checklist: lines(form.checklist),
+          values,
+          tags: form.tags
+            .split(",")
+            .map((tag) => tag.trim())
+            .filter(Boolean),
+        },
       },
       { onSuccess: () => setSaved(true) },
     );
@@ -119,6 +141,39 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
               required
               value={form.name}
             />
+            <Input
+              label={t("ticket.tags")}
+              value={form.tags}
+              onChange={(event) => setForm({ ...form, tags: event.target.value })}
+              maxLength={3000}
+            />
+            {sectionFields.length > 0 && template.descriptionFieldIds !== undefined ? (
+              <details className="template-sections">
+                <summary>{t("template.sections", { count: form.descriptionFieldIds.length })}</summary>
+                <p className="ui-field__hint">{t("template.sectionsHint")}</p>
+                <div className="template-sections__options">
+                  {sectionFields.map((field) => (
+                    <label className="checkbox-inline" key={field.id}>
+                      <input
+                        type="checkbox"
+                        checked={form.descriptionFieldIds.includes(field.id)}
+                        onChange={(event) => {
+                          const selected = new Set(form.descriptionFieldIds);
+                          if (event.target.checked) selected.add(field.id);
+                          else selected.delete(field.id);
+                          setSaved(false);
+                          setForm({
+                            ...form,
+                            descriptionFieldIds: sectionFields.filter((f) => selected.has(f.id)).map((f) => f.id),
+                          });
+                        }}
+                      />
+                      <span>{field.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </details>
+            ) : null}
             <TicketMarkdownEditor
               scopeKey={"template-" + template.id}
               readOnly={!isSuperadmin}
@@ -176,6 +231,8 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
 /** Как будет выглядеть новый тикет по шаблону: поля с ориентиром, описание, чеклист, пример свёртки. */
 function TemplatePreview({ type, fields, form }: { type: TicketType; fields: TicketField[]; form: Form }) {
   const { t, locale } = useI18n();
+  const selectedFields = fields.filter((f) => form.descriptionFieldIds.includes(f.id));
+  const { description } = renderTemplateDescription(form.description, form.values, selectedFields);
   const spaces = useSpaces();
   const scales = useScales();
   const dimensions = useDimensions();
@@ -246,24 +303,28 @@ function TemplatePreview({ type, fields, form }: { type: TicketType; fields: Tic
         </p>
         <h3 className="ticket-preview__title">{t("template.previewTitle", { type: type.name })}</h3>
         <dl className="fields">
-          {fields.map((field) => {
-            const value = form.values[field.key];
-            const set =
-              value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length);
-            const guide =
-              set && field.kind === "estimate" ? hint(scaleOf(field), value as string | number, converter.data) : null;
-            return (
-              <div className="fields__row" key={field.id}>
-                <dt>{field.name}</dt>
-                <dd>
-                  {set ? display(field, value) : "—"}
-                  {guide ? <span className="estimate-hint"> {guide}</span> : null}
-                </dd>
-              </div>
-            );
-          })}
+          {fields
+            .filter((field) => !form.descriptionFieldIds.includes(field.id))
+            .map((field) => {
+              const value = form.values[field.key];
+              const set =
+                value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length);
+              const guide =
+                set && field.kind === "estimate"
+                  ? hint(scaleOf(field), value as string | number, converter.data)
+                  : null;
+              return (
+                <div className="fields__row" key={field.id}>
+                  <dt>{field.name}</dt>
+                  <dd>
+                    {set ? display(field, value) : "—"}
+                    {guide ? <span className="estimate-hint"> {guide}</span> : null}
+                  </dd>
+                </div>
+              );
+            })}
         </dl>
-        <MarkdownPreview source={form.description} />
+        <MarkdownPreview source={description} />
         {lines(form.checklist).length ? (
           <ul className="checklist-preview">
             {lines(form.checklist).map((item, index) => (

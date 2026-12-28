@@ -29,6 +29,9 @@ const decisionValue = {
   wont_fix: "field-bug-decision-wont-fix",
 };
 
+const reviewersOf = (ticket: Ticket) => ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : []);
+const isReviewer = (ticket: Ticket, viewer: UserRow) => reviewersOf(ticket).some((person) => person.id === viewer.id);
+
 export function reworkService(db: Database, keyPrefix: string) {
   const tickets = ticketService(db, keyPrefix);
   const history = historyService(db);
@@ -92,7 +95,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         (status) => status.id === ticket.statusId,
       )?.category !== "done";
     const assignee = ticket.people.assignees.some((person) => person.id === viewer.id);
-    const tester = ticket.people.tester?.id === viewer.id || feature.people.tester?.id === viewer.id;
+    const tester = isReviewer(ticket, viewer) || isReviewer(feature, viewer);
     return {
       ticket,
       featureAssignees: feature.people.assignees,
@@ -178,7 +181,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         },
         canReport:
           feature.permissions.comment &&
-          (feature.people.tester?.id === viewer.id || viewer.role === "superadmin") &&
+          (isReviewer(feature, viewer) || viewer.role === "superadmin") &&
           Boolean(await ownerId(feature)) &&
           ((await statusName(feature.statusId)) === "Test" || Boolean(feature.outcome)),
         canSetOwner: await canSetOwner(viewer, feature),
@@ -226,7 +229,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         const { row, acc } = await tickets.load(viewer, feature.id);
         tickets.requireRight(acc, "comment");
         await checkVersion(viewer, row, input.version);
-        if (feature.people.tester?.id !== viewer.id && viewer.role !== "superadmin")
+        if (!isReviewer(feature, viewer) && viewer.role !== "superadmin")
           throw new AppError(403, "forbidden", "Only the feature's tester can report its test bugs");
         const owner = await ownerId(feature);
         if (!owner)
@@ -277,9 +280,17 @@ export function reworkService(db: Database, keyPrefix: string) {
         const description = `${created.description}\n\n## Найденная проблема\n${input.title.trim()}\n\n## Наблюдение и воспроизведение\n${input.evidence.trim()}\n`;
         await db
           .prepare(
-            "UPDATE tickets SET description=?,field_values=?,status_changed_at=CASE WHEN status_id<>? THEN ? ELSE status_changed_at END,status_id=?,version=version+1 WHERE id=?",
+            "UPDATE tickets SET description=?,field_values=?,review_policy=?,status_changed_at=CASE WHEN status_id<>? THEN ? ELSE status_changed_at END,status_id=?,version=version+1 WHERE id=?",
           )
-          .run(description, JSON.stringify(values), backlog.id, Date.now(), backlog.id, created.id);
+          .run(
+            description,
+            JSON.stringify(values),
+            feature.reviewPolicy ?? "any",
+            backlog.id,
+            Date.now(),
+            backlog.id,
+            created.id,
+          );
         await db
           .prepare("INSERT INTO ticket_rework(ticket_id,feature_id,found_in) VALUES (?,?,?)")
           .run(created.id, feature.id, foundIn);
@@ -288,10 +299,11 @@ export function reworkService(db: Database, keyPrefix: string) {
             "INSERT INTO ticket_rework(ticket_id,owner_id) VALUES (?,?) ON CONFLICT(ticket_id) DO UPDATE SET owner_id=excluded.owner_id",
           )
           .run(feature.id, owner);
-        if (feature.people.tester)
+        await forEachSeries(reviewersOf(feature), async (reviewer, position) => {
           await db
-            .prepare("INSERT INTO ticket_people(ticket_id,user_id,role,position) VALUES (?,?,'tester',0)")
-            .run(created.id, feature.people.tester.id);
+            .prepare("INSERT INTO ticket_people(ticket_id,user_id,role,position) VALUES (?,?,'tester',?)")
+            .run(created.id, reviewer.id, position);
+        });
         const causes = (await db.prepare("SELECT id FROM link_types WHERE key='causes'").get()) as
           | { id: string }
           | undefined;
@@ -337,7 +349,8 @@ export function reworkService(db: Database, keyPrefix: string) {
         if (record.decision === input.decision) return await tickets.get(viewer, ticket.id);
         const scheme = await schemes.get(viewer, ticket.typeId, ticket.spaceId);
         const fields: [string, unknown][] = [];
-        const values = { ...ticket.values, bug_decision: decisionValue[input.decision] };
+        // A projected ticket may hide fields from its owner; preserve their stored values.
+        const values = { ...JSON.parse(loaded.row.field_values), bug_decision: decisionValue[input.decision] };
         if (input.decision === "before_acceptance") {
           const assignees = input.assigneeIds ?? feature.people.assignees.map(({ id }) => id);
           const available = new Set(feature.people.assignees.map(({ id }) => id));
@@ -388,6 +401,27 @@ export function reworkService(db: Database, keyPrefix: string) {
         if (!target) throw new AppError(422, "validation_failed", "Configure a Test status for bugs");
         await comments.create(viewer, ticket.key, "Исправлено. Передано на повторную проверку.");
         if ((await statusName(ticket.statusId)) !== "Test") await tickets.assertRequirements(target, ticket);
+        // Preserve Test and its age; a new review attempt has its own boundary.
+        const startedAt = Date.now();
+        const existing = (await db
+          .prepare("SELECT id FROM ticket_comments WHERE ticket_id=? AND created_at>=?")
+          .all(ticket.id, startedAt)) as { id: string }[];
+        await history.record(
+          ticket.id,
+          tickets.actorOf(viewer),
+          [
+            {
+              field: "reviewSubmission",
+              fieldLabel: "Проверка исправления / Fix verification",
+              from: null,
+              to: {
+                raw: { startedAt, excludedCommentIds: existing.map((comment) => comment.id) },
+                text: "Новая проверка исправления / New fix verification",
+              },
+            },
+          ],
+          startedAt,
+        );
         await db.prepare("UPDATE ticket_rework SET fix_state='waiting_review' WHERE ticket_id=?").run(ticket.id);
         const fields: [string, unknown][] = [];
         if (ticket.statusId !== target.id) fields.push(["status_id", target.id], ["status_changed_at", Date.now()]);
@@ -399,11 +433,11 @@ export function reworkService(db: Database, keyPrefix: string) {
             to: { raw: "waiting_review", text: "waiting_review" },
           },
         ]);
-        const tester = ticket.people.tester ?? feature.people.tester;
+        const testers = reviewersOf(ticket).length ? reviewersOf(ticket) : reviewersOf(feature);
         await notifier(db).publish({
           kind: "rework_ready",
           actorId: viewer.id,
-          recipients: tester ? [tester.id] : [],
+          recipients: testers.map((person) => person.id),
           entries: [{ ticketId: ticket.id, featureId: feature.id }],
         });
         return await tickets.get(viewer, ticket.id);

@@ -1,13 +1,22 @@
-import { missingRequirements, type EntryRequirement, type Ticket, type WorkflowStatus } from "@yourtask/contracts";
+import { conditionalTarget } from "./workflow-conditions.js";
+import {
+  missingRequirements,
+  requirementMasked,
+  type EntryRequirement,
+  type Ticket,
+  type WorkflowStatus,
+} from "@yourtask/contracts";
 import type { accessService } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
 import { jsonExtract } from "../db/product-sql.js";
 import { AppError } from "../errors.js";
 import { type TicketRow } from "./ticket-row.js";
+import { documentBindings } from "../attachments/purposes.js";
 
 const REQUIREMENT_TEXT: Record<EntryRequirement["kind"], string> = {
   field: "fill in the field",
+  linked_complete: "complete the configured linked work, including its required evidence",
   people: "assign",
   description: "fill in the description",
   checklist_done: "tick every checklist item",
@@ -41,7 +50,10 @@ export async function assertTicketRequirements(
   target: WorkflowStatus,
   ticket: Ticket,
   viewer?: UserRow,
+  prepared?: { resolvedTarget: WorkflowStatus; masked?: readonly string[] | undefined },
 ) {
+  const ordinaryRequirements = target.requirements;
+  target = prepared?.resolvedTarget ?? (await conditionalTarget(db, target, ticket));
   async function hasCompleteBugReport(ticket: Ticket) {
     if (await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(ticket.id)) {
       return true;
@@ -100,21 +112,55 @@ export async function assertTicketRequirements(
      `,
       )
       .all(ticket.id)) as { id: string; key: string }[] | false);
-  const hasComment = async (role: "assignees" | "tester") =>
-    target.requirements.some(
-      (requirement) =>
-        requirement.kind === "comment" &&
-        requirement.role === role &&
-        (!requirement.outcome || requirement.outcome === ticket.outcome),
-    ) &&
-    Boolean(
-      await db
+  const hasComment = async (role: "assignees" | "tester") => {
+    if (
+      !target.requirements.some(
+        (requirement) =>
+          requirement.kind === "comment" &&
+          requirement.role === role &&
+          (!requirement.outcome || requirement.outcome === ticket.outcome),
+      )
+    )
+      return false;
+    let since = (await byId(ticket.id)).status_changed_at;
+    const excluded = new Set<string>();
+    if (role === "tester") {
+      const attempt = (await db
         .prepare(
-          `SELECT 1 FROM ticket_comments c JOIN ticket_people p ON p.user_id = c.author_id AND p.ticket_id = c.ticket_id
-     WHERE c.ticket_id = ? AND p.role = ? AND c.deleted_at IS NULL AND trim(c.body) <> '' AND c.created_at >= ? LIMIT 1`,
+          "SELECT to_value FROM ticket_history WHERE ticket_id=? AND field='reviewSubmission' ORDER BY id DESC LIMIT 1",
         )
-        .get(ticket.id, role === "assignees" ? "assignee" : role, (await byId(ticket.id)).status_changed_at),
+        .get(ticket.id)) as { to_value: string } | undefined;
+      if (attempt) {
+        const boundary = JSON.parse(attempt.to_value).raw as { startedAt: number; excludedCommentIds: string[] };
+        since = Math.max(since, boundary.startedAt);
+        boundary.excludedCommentIds.forEach((id) => excluded.add(id));
+      } else {
+        // Historical rework cards predate explicit review-attempt boundaries.
+        const previous = (await db
+          .prepare("SELECT MAX(at) AS at FROM ticket_history WHERE ticket_id=? AND field='fixState'")
+          .get(ticket.id)) as { at: number | null };
+        since = Math.max(since, previous.at ?? 0);
+      }
+    }
+    const rows = (await db
+      .prepare(
+        `SELECT p.user_id, c.id AS comment_id FROM ticket_people p
+       LEFT JOIN ticket_comments c ON c.ticket_id=p.ticket_id AND c.author_id=p.user_id
+         AND c.deleted_at IS NULL AND trim(c.body)<>'' AND c.created_at>=?
+       WHERE p.ticket_id=? AND p.role=?`,
+      )
+      .all(since, ticket.id, role === "assignees" ? "assignee" : role)) as {
+      user_id: string;
+      comment_id: string | null;
+    }[];
+    const assigned = new Set(rows.map((row) => row.user_id));
+    const confirmed = new Set(
+      rows.filter((row) => row.comment_id && !excluded.has(row.comment_id)).map((row) => row.user_id),
     );
+    return role === "tester" && ticket.reviewPolicy === "all"
+      ? assigned.size > 0 && confirmed.size === assigned.size
+      : confirmed.size > 0;
+  };
   const currentStatusName = (
     (await db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(ticket.statusId)) as { name: string }
   ).name;
@@ -125,25 +171,66 @@ export async function assertTicketRequirements(
     target.category === "done" &&
     typeKey === "story" &&
     currentStatusName === "Creation Done" &&
-    ticket.values.test_required !== "field-test-required-yes";
+    ticket.values.test_required === "field-test-required-no";
   const validationTarget = skipTest
     ? {
         ...target,
         requirements: target.requirements.filter(
-          (requirement) => requirement.kind !== "comment" || requirement.role !== "tester",
+          (requirement) =>
+            requirement.kind !== "comment" ||
+            requirement.role !== "tester" ||
+            !ordinaryRequirements.includes(requirement),
         ),
       }
     : target;
+  const linkedComplete: Record<string, boolean> = {};
+  for (const requirement of validationTarget.requirements)
+    if (requirement.kind === "linked_complete") {
+      const from = requirement.direction === "out" ? "from_id" : "to_id";
+      const to = requirement.direction === "out" ? "to_id" : "from_id";
+      const linked = (await db
+        .prepare(
+          `SELECT t.field_values,t.outcome,s.category FROM ticket_links l JOIN tickets t ON t.id=l.${to} JOIN scheme_statuses s ON s.id=t.status_id WHERE l.${from}=? AND l.type_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL`,
+        )
+        .all(ticket.id, requirement.linkTypeId)) as {
+        field_values: string;
+        outcome: string | null;
+        category: string;
+      }[];
+      linkedComplete[JSON.stringify(requirement)] =
+        linked.length >= (requirement.minCount ?? 1) &&
+        linked.every((item) => {
+          const values = JSON.parse(item.field_values || "{}") as Record<string, unknown>;
+          return (
+            item.category === "done" &&
+            item.outcome !== "cancelled" &&
+            (requirement.requiredFields ?? []).every((key) => {
+              const value = values[key];
+              return (
+                value !== undefined && value !== null && value !== "" && (!Array.isArray(value) || value.length > 0)
+              );
+            }) &&
+            Object.entries(requirement.fieldsEqual ?? {}).every(
+              ([key, value]) => JSON.stringify(values[key] ?? null) === JSON.stringify(value),
+            )
+          );
+        });
+    }
   const missing = missingRequirements(validationTarget, {
     ...ticket,
+    ...(kinds.has("field") ? { documentBindings: await documentBindings(db, ticket.id, ticket.typeId) } : {}),
     workflowChecks: {
       goalOrMilestone: Boolean(goal),
       noBlockingBugs: !blockingBugs || blockingBugs.length === 0,
       bugReportComplete: kinds.has("bug_report") && (await hasCompleteBugReport(ticket)),
       comments: { assignees: await hasComment("assignees"), tester: await hasComment("tester") },
+      linkedComplete,
     },
   });
   if (!missing.length) return;
+  const masked =
+    prepared?.masked ??
+    (viewer ? [...(await access.maskedFields((await access.evaluate(viewer, ticket.id)).profiles))] : ticket.masked);
   const blockerAccess =
     viewer && blockingBugs
       ? await access.evaluateMany(
@@ -172,23 +259,33 @@ export async function assertTicketRequirements(
     422,
     "transition_blocked",
     blockingBugs && blockingBugs.length ? blockerText : `To move to "${target.name}", fill in what the status requires`,
-    missing.map((requirement) => ({
-      field:
-        requirement.kind === "field"
-          ? `values.${requirement.fieldKey}`
-          : requirement.kind === "people"
-            ? `people.${requirement.role}`
-            : requirement.kind === "comment"
-              ? `comment.${requirement.role}`
-              : requirement.kind,
-      message:
-        requirement.kind === "field"
-          ? `${REQUIREMENT_TEXT.field}: ${fields.get(requirement.fieldKey) ?? requirement.fieldKey}`
-          : requirement.kind === "no_blocking_bugs"
-            ? blockerText
+    missing
+      .map((requirement) => ({
+        field:
+          requirement.kind === "field"
+            ? `values.${requirement.fieldKey}`
             : requirement.kind === "people"
-              ? `${REQUIREMENT_TEXT.people}: ${requirement.role}`
-              : REQUIREMENT_TEXT[requirement.kind],
-    })),
+              ? `people.${requirement.role}`
+              : requirement.kind === "comment"
+                ? `comment.${requirement.role}`
+                : requirement.kind,
+        message:
+          requirement.kind === "field"
+            ? `${REQUIREMENT_TEXT.field}: ${fields.get(requirement.fieldKey) ?? requirement.fieldKey}`
+            : requirement.kind === "no_blocking_bugs"
+              ? blockerText
+              : requirement.kind === "people"
+                ? `${REQUIREMENT_TEXT.people}: ${requirement.role}`
+                : REQUIREMENT_TEXT[requirement.kind],
+      }))
+      .map((problem) =>
+        requirementMasked(problem.field, masked)
+          ? { field: "hidden", message: "A required field is hidden by your access profile" }
+          : problem,
+      )
+      .filter(
+        (problem, index, list) =>
+          problem.field !== "hidden" || index === list.findIndex((item) => item.field === "hidden"),
+      ),
   );
 }

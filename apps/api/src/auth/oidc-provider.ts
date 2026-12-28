@@ -163,9 +163,9 @@ export class OidcYourSpace implements IdentityProvider {
 
   /** Short-lived Wiki delegation; never store or share the exchanged token. */
   async wikiAccessToken(subjectToken: string): Promise<string> {
-    if (!subjectToken || this.config.clientId !== "yourtask") {
-      throw new IdentityProviderError("Wiki delegation requires the yourtask client and a session token", true);
-    }
+    if (!subjectToken) throw new IdentityProviderError("Wiki delegation requires a session token", true);
+    if (this.config.clientId !== "yourtask")
+      throw new IdentityProviderError("Wiki delegation requires the yourtask client", false);
     const { token_endpoint } = await this.metadata();
     if (new URL(token_endpoint).origin !== new URL(this.config.issuer).origin) {
       throw new IdentityProviderError("Wiki token endpoint must belong to the trusted issuer", false);
@@ -190,7 +190,12 @@ export class OidcYourSpace implements IdentityProvider {
           scope: "wiki:documents",
         }),
       });
-      if (!response.ok) throw new IdentityProviderError("Wiki token exchange was rejected", response.status < 500);
+      if (!response.ok) {
+        const details = (await response.json().catch(() => null)) as { error?: unknown } | null;
+        const rejected =
+          response.status < 500 && (details?.error === "invalid_grant" || details?.error === "invalid_token");
+        throw new IdentityProviderError("Wiki token exchange was rejected", rejected);
+      }
       const token = (await response.json()) as Record<string, unknown>;
       if (
         typeof token.access_token !== "string" ||
@@ -203,7 +208,7 @@ export class OidcYourSpace implements IdentityProvider {
         (token.expires_in as number) <= 0 ||
         (token.expires_in as number) > 60
       )
-        throw new IdentityProviderError("Wiki token exchange response is invalid", true);
+        throw new IdentityProviderError("Wiki token exchange response is invalid", false);
       return token.access_token;
     } catch (error) {
       if (error instanceof IdentityProviderError) throw error;

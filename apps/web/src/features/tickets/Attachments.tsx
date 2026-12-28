@@ -3,17 +3,21 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useRef, useState, type DragEvent } from "react";
 import {
   checkUpload,
+  isDocumentUrl,
   FILE_KINDS,
   type Attachment,
   type AttachmentSettings,
   type Ticket,
   type UploadRefusal,
 } from "@yourtask/contracts";
+import { WebLinksCard } from "./TicketRelations";
+import { DocumentPreview, VersionActions, revisionUrl } from "./AttachmentHistory";
 import { ApiError } from "../../api/client";
 import {
   attachmentKeys,
   ticketKeys,
   useAttachmentSettings,
+  useFields,
   useAttachments,
   useDeleteAttachment,
   useUpdateTicket,
@@ -92,7 +96,10 @@ export function useTicketUploads(ticketKey: string) {
     }
   };
 
-  async function add(files: File[]): Promise<Attachment[]> {
+  async function add(
+    files: File[],
+    binding: { purpose?: string; replacesId?: string; previousRevision?: number } = {},
+  ): Promise<Attachment[]> {
     const done: Attachment[] = [];
     let used = (attachments.data?.items ?? []).reduce((sum, item) => sum + item.size, 0);
     for (const file of files) {
@@ -105,7 +112,7 @@ export function useTicketUploads(ticketKey: string) {
         continue;
       }
       try {
-        const attachment = await uploadFile(ticketKey, file, (progress) => patch(id, progress));
+        const attachment = await uploadFile(ticketKey, file, (progress) => patch(id, progress), undefined, binding);
         used += attachment.size;
         done.push(attachment);
         setUploads((list) => list.filter((item) => item.id !== id));
@@ -122,6 +129,7 @@ export function useTicketUploads(ticketKey: string) {
     }
     await Promise.all([
       client.invalidateQueries({ queryKey: attachmentKeys.list(ticketKey) }),
+      client.invalidateQueries({ queryKey: ticketKeys.one(ticketKey) }),
       client.invalidateQueries({ queryKey: ticketKeys.history(ticketKey) }),
     ]);
     return done;
@@ -165,6 +173,16 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const canUpload = ticket.permissions.attach === true;
+  const fields = useFields();
+  const [selectedPurpose, setPurpose] = useState("");
+  const names = Object.fromEntries((fields.data?.items ?? []).map((field) => [field.key, field.name]));
+  const purposes = Object.keys(ticket.documentBindings ?? {});
+  const purpose = purposes.includes(selectedPurpose) ? selectedPurpose : "";
+  const addFiles = (files: File[]) => add(files, purpose ? { purpose } : {});
+  const oldDocuments = purposes.flatMap((key) => {
+    const value = ticket.values[key];
+    return typeof value === "string" && value.trim() ? [{ key, value }] : [];
+  });
 
   // Вставка из буфера на странице тикета, когда курсор не в поле ввода (там вставку обрабатывает само поле).
   useEffect(() => {
@@ -175,7 +193,7 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
       const files = filesFrom(event.clipboardData);
       if (files.length) {
         event.preventDefault();
-        void add(files);
+        void addFiles(files);
       }
     };
     document.addEventListener("paste", onPaste);
@@ -185,15 +203,40 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
   const onDrop = (event: DragEvent) => {
     event.preventDefault();
     setOver(false);
-    if (canUpload) void add(filesFrom(event.dataTransfer));
+    if (canUpload) void addFiles(filesFrom(event.dataTransfer));
   };
   const items = attachments.data?.items ?? [];
   const empty = !items.length && !uploads.length && !attachments.isPending && !attachments.isError;
   const formats = canUpload && settings.data && allowedExtensions(settings.data);
 
   return (
-    <EmptyTicketSection empty={empty} label={t("attachments.title")}>
-      <Card className="ticket-section">
+    <Card className="ticket-section ticket-documents">
+      {purposes.length > 0 && ticket.permissions.edit && (
+        <label className="ui-field">
+          <span className="ui-field__label">{locale === "ru" ? "Назначение документа" : "Document purpose"}</span>
+          <select className="ui-select" value={purpose} onChange={(event) => setPurpose(event.target.value)}>
+            <option value="">{locale === "ru" ? "Без назначения" : "No purpose"}</option>
+            {purposes.map((key) => (
+              <option key={key} value={key}>
+                {names[key] ?? key}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {oldDocuments.map(({ key, value }) => (
+        <div key={key} className="legacy-document">
+          <span>{names[key] ?? key}</span>
+          {isDocumentUrl(value) ? (
+            <a href={value} target="_blank" rel="noopener noreferrer">
+              {value}
+            </a>
+          ) : (
+            <span>{value}</span>
+          )}
+        </div>
+      ))}
+      <EmptyTicketSection empty={empty} label={t("attachments.title")}>
         <section
           aria-label={t("attachments.title")}
           className={`attachments ${over ? "attachments--over" : ""}`}
@@ -217,7 +260,7 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                   hidden
                   multiple
                   onChange={(event) => {
-                    void add([...(event.target.files ?? [])]);
+                    void addFiles([...(event.target.files ?? [])]);
                     event.target.value = "";
                   }}
                   ref={input}
@@ -257,7 +300,7 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                 <li className={`attachment attachment--${item.group}`} key={item.id}>
                   {item.group === "image" ? (
                     <a className="attachment__image" href={item.url} rel="noopener" target="_blank">
-                      <img alt={item.name} className="attachment__preview" loading="lazy" src={item.url} />
+                      <img alt={item.name} className="attachment__preview" loading="lazy" src={revisionUrl(item)} />
                     </a>
                   ) : item.group === "video" ? (
                     <video
@@ -265,7 +308,7 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                       className="attachment__preview"
                       controls
                       preload="metadata"
-                      src={item.url}
+                      src={revisionUrl(item)}
                     />
                   ) : (
                     <span className="attachment__doc" aria-hidden="true">
@@ -273,6 +316,7 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                     </span>
                   )}
                   <span className="attachment__name">
+                    {item.purpose && <span className="document-purpose">{names[item.purpose] ?? item.purpose}</span>}
                     {item.name.split(/(?<=_)/).map((part, index) => (
                       <Fragment key={index}>
                         {index > 0 && <wbr />}
@@ -322,6 +366,15 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                       </Button>
                     ) : null}
                   </span>
+                  <DocumentPreview file={item} />
+                  {(item.canReplace || (item.revision ?? 1) > 1) && (
+                    <VersionActions
+                      item={item}
+                      replace={(file) =>
+                        void add([file], { replacesId: item.id, previousRevision: item.revision ?? 1 })
+                      }
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -329,7 +382,8 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
             <p className="ui-field__hint">{t("attachments.empty")}</p>
           ) : null}
         </section>
-      </Card>
-    </EmptyTicketSection>
+      </EmptyTicketSection>
+      <WebLinksCard ticket={ticket} purpose={purpose} purposeNames={names} />
+    </Card>
   );
 }

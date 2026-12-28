@@ -1,3 +1,5 @@
+import { ConditionalWorkflowSettings } from "./ConditionalWorkflowSettings";
+import { TypeRetirementSettings } from "./TypeRetirementSettings";
 import { workCategories, type WorkCategory } from "@yourworkspace/client/activity";
 import { ArrowDown, ArrowUp, Plus } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -186,6 +188,8 @@ function TypeDetails({ type }: { type: TicketType }) {
     <div className="type-details-layout">
       <TypeForm type={type} />
       <TemplatesCard type={type} />
+      <ConditionalWorkflowSettings type={type} />
+      <TypeRetirementSettings type={type} />
     </div>
   );
 }
@@ -198,6 +202,7 @@ function toForm(type: TicketType) {
     iconColor: type.iconColor ?? null,
     ...(!type.system ? { activityCategory: type.activityCategory ?? "task" } : {}),
     fieldIds: type.fieldIds,
+    documentFieldIds: type.documentFieldIds ?? [],
     rollups: type.rollups,
     allowedParentTypeIds: type.allowedParentTypeIds,
     outcomes: type.outcomes.map((outcome) => `${outcome.key} — ${outcome.label}`).join("\n"),
@@ -213,7 +218,7 @@ function parseOutcomes(text: string) {
 }
 
 function TypeForm({ type }: { type: TicketType }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const isSuperadmin = useCanAdministerTask();
   const canEdit = useTypeEditor();
   const fields = useFields();
@@ -297,6 +302,7 @@ function TypeForm({ type }: { type: TicketType }) {
               // Новые поля — в конец, порядок уже выбранных сохраняем.
               setForm({
                 ...form,
+                documentFieldIds: form.documentFieldIds.filter((id) => fieldIds.includes(id)),
                 fieldIds: [
                   ...form.fieldIds.filter((fieldId) => fieldIds.includes(fieldId)),
                   ...fieldIds.filter((fieldId) => !form.fieldIds.includes(fieldId)),
@@ -319,6 +325,23 @@ function TypeForm({ type }: { type: TicketType }) {
                 return (
                   <li key={fieldId}>
                     <span>{name}</span>
+                    {fieldById.get(fieldId)?.kind === "text" && !fieldById.get(fieldId)?.system ? (
+                      <label className="checkbox-inline">
+                        <input
+                          type="checkbox"
+                          checked={form.documentFieldIds.includes(fieldId)}
+                          onChange={(event) =>
+                            setForm({
+                              ...form,
+                              documentFieldIds: event.target.checked
+                                ? [...form.documentFieldIds, fieldId]
+                                : form.documentFieldIds.filter((id) => id !== fieldId),
+                            })
+                          }
+                        />
+                        {locale === "ru" ? "Назначение документа" : "Document purpose"}
+                      </label>
+                    ) : null}
                     <span className="order-list__actions">
                       <button
                         aria-label={t("types.moveUp", { name })}

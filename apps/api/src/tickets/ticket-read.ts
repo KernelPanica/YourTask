@@ -1,4 +1,5 @@
 import {
+  writeDescriptionSection,
   type ChecklistItem,
   type FieldValue,
   type ParentTrace,
@@ -19,6 +20,7 @@ import { type TicketAccess, type ViewerContext } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
 import { mapSeries } from "../db/series.js";
+import { documentBindings } from "../attachments/purposes.js";
 import { toPersonRef, type PersonRefRow } from "../directory/common.js";
 import { json, placeholders } from "../ticket-types/common.js";
 import { ABSENCE_REASON, canReadAbsenceReason, isAbsenceType } from "./absence.js";
@@ -132,7 +134,11 @@ export function ticketReadService(
             ].filter((n): n is string => Boolean(n)),
           ),
         ].join(", ") || null,
+      reviewPolicy: item.review_policy ?? "any",
+      descriptionSections: json<Record<string, string>>(item.description_sections, {}),
       people: {
+        customers: of("customer"),
+        reviewers: of("tester"),
         assignees: of("assignee"),
         customer: of("customer")[0] ?? null,
         tester: of("tester")[0] ?? null,
@@ -365,8 +371,18 @@ export function ticketReadService(
     const masked = await access.maskedFields(rights.profiles);
     if (isAbsenceType(item.type_id) && !(await canReadAbsenceReason(db, viewer, item.id, rights.rights)))
       masked.add(ABSENCE_REASON);
-    for (const key of masked) delete ticket.values[key];
+    for (const key of masked) {
+      delete ticket.values[key];
+      const heading = ticket.descriptionSections?.[key];
+      if (heading) {
+        ticket.description = writeDescriptionSection(ticket.description, heading, "");
+        delete ticket.descriptionSections![key];
+      }
+    }
     ticket.masked = [...masked];
+    const bindings = await documentBindings(db, item.id, item.type_id);
+    for (const key of masked) delete bindings[key];
+    if (Object.keys(bindings).length) ticket.documentBindings = bindings;
     const spaceRights = await access.spaceRights(viewer, item.space_id, ctx);
     const can = (right: Right) => rights.rights.has(right);
     ticket.permissions = {
@@ -434,21 +450,54 @@ export function ticketReadService(
     visible: readonly SummaryRow[],
     accs: Map<string, TicketAccess>,
   ): Promise<TicketSummary[]> {
-    void viewer;
     const roles = await people(
       visible.filter((item) => accs.get(item.id)?.level === "full").map((item) => item.id),
       true,
     );
+    const statusRows = visible.length
+      ? ((await db.prepare("SELECT id,name FROM scheme_statuses").all()) as { id: string; name: string }[])
+      : [];
+    const statusNames = new Map(statusRows.map((row) => [row.id, row.name]));
     const reach = await coverage(visible.map((item) => item.id));
     const flow = await numbering.numbers(visible.map((item) => item.id));
+    const maskedByTicket = new Map<string, Set<string>>();
+    const masksByProfiles = new Map<string, Set<string>>();
+    for (const item of visible) {
+      const rights = accs.get(item.id);
+      if (rights?.level !== "full") continue;
+      const key = [...rights.profiles].sort().join(",");
+      let cached = masksByProfiles.get(key);
+      if (!cached) {
+        cached = await access.maskedFields(rights.profiles);
+        masksByProfiles.set(key, cached);
+      }
+      const masked = new Set(cached);
+      if (isAbsenceType(item.type_id) && !(await canReadAbsenceReason(db, viewer, item.id, rights.rights)))
+        masked.add(ABSENCE_REASON);
+      maskedByTicket.set(item.id, masked);
+    }
     return visible.map((item): TicketSummary => {
       const full = accs.get(item.id)?.level === "full";
+      const masked = maskedByTicket.get(item.id) ?? new Set<string>();
+      const values = full ? json<Record<string, FieldValue>>(item.field_values, {}) : {};
+      for (const key of masked) delete values[key];
       return {
+        values,
+        masked: full ? [...masked] : [],
+        startDate: full ? item.start_date : null,
+        endDate: full ? item.end_date : null,
         id: item.id,
         key: item.key,
         title: item.title,
         typeId: item.type_id,
         statusId: full ? item.status_id : "",
+        statusName: full ? (statusNames.get(item.status_id) ?? "") : "",
+        permissions: Object.fromEntries(
+          ["edit", "assign", "dates", "status", "bulk"].map((right) => [
+            right,
+            full && Boolean(accs.get(item.id)?.rights.has(right as Right)),
+          ]),
+        ) as NonNullable<TicketSummary["permissions"]>,
         outcome: full ? item.outcome : null,
         priority: full ? item.priority : "normal",
         assignees: full ? (roles.get(item.id) ?? []).map((entry) => entry.person) : [],

@@ -1,3 +1,5 @@
+import { registerSpaceLifecycle } from "./spaces/lifecycle-routes.js";
+import { registerConsolidation } from "./consolidation/routes.js";
 import { onboardingRoutes } from "./onboarding.js";
 import { apiKeyRoutes } from "./api-keys/routes.js";
 import { apiKeyPagePaths } from "@yourworkspace/service/api-key-management";
@@ -56,6 +58,7 @@ import { createEmailWorker, type EmailTransport } from "./notifications/email.js
 import { createSendmailTransport } from "./notifications/email-transport.js";
 import { notifier, TestChannel, type NotifyEvent } from "./notifications/service.js";
 import { sprintRoutes } from "./sprints.js";
+import { progressRoutes, progressReceiver, registerProductManagement } from "./progress/routes.js";
 import { automationRoutes } from "./automations/routes.js";
 import { boardRoutes } from "./boards/routes.js";
 import { wipRoutes } from "./wip/routes.js";
@@ -143,6 +146,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const config = options.config ?? loadConfig();
   if (config.sessionType !== sessionType) throw new Error("Session provider differs from the installed build");
   const app = Fastify({
+    // Field values are a JSON Schema union. Keep strict validation and preserve their original scalar type.
+    ajv: { customOptions: { allowUnionTypes: true } },
     trustProxy: config.trustProxy,
     genReqId: () => randomUUID(),
     requestIdHeader: false,
@@ -349,6 +354,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
         });
       }
     : undefined;
+  const sourceIdentity = new IdentityChecks<boolean>(5_000);
+  const checkProgressOwner = liveProvider
+    ? async (id: string, elevated: boolean) => {
+        if (elevated) return ownerStatus ? ownerStatus(id) : false;
+        const subject = await identitySubject(id);
+        if (!subject) return false;
+        return sourceIdentity.check(subject, async () => {
+          if (config.authProvider === "yourspace") return (await liveProvider.directoryStatus(subject)).active;
+          const status = await liveProvider.externalStatus(subject);
+          if (!status) throw new IdentityStatusUnavailable();
+          return status.active;
+        });
+      }
+    : undefined;
   app.decorateRequest("auth", null);
   const configuredSessionCookie = sessionCookieName(config.secureCookies);
   resolveMaintenanceAuth = async (request) =>
@@ -361,6 +380,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       return;
     const path = request.url.split("?")[0];
     if (
+      request.routeOptions.url === progressReceiver + ":sourceId" ||
       path === BOT_NOTIFICATION_FEED ||
       path === BOT_TICKET_PLANS ||
       path?.startsWith(`${BOT_TICKET_PLANS}/`) ||
@@ -668,7 +688,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       path === "/api/v1/me" ||
       path.startsWith("/api/v1/me/sessions") ||
       path.startsWith("/api/v1/auth/") ||
-      path === "/api/v1/products"
+      path === "/api/v1/products" ||
+      path === "/api/v1/spaces-deleted" ||
+      path.startsWith("/api/v1/space-lifecycle-plans/") ||
+      /^\/api\/v1\/spaces\/:id\/lifecycle(?:\/|$)/.test(path)
     )
       return;
     const read = request.method === "GET" || request.method === "HEAD";
@@ -709,7 +732,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(catalogRoutes, { db, sync: catalogSync, exportToken: config.catalogExportToken });
   await app.register(yourDashRoutes, {
     db,
+    registerProductManagement,
     publicKey: config.yourDashDelegationPublicKey,
+    workloadCapacity: config.workloadCapacity,
+    publicUrl: config.publicUrl,
+    ...(config.coreSpaceId ? { coreSpaceId: config.coreSpaceId } : {}),
     keyPrefix: config.ticketKeyPrefix,
   });
   await app.register(yourSpaceProfileOrgRoutes, { db, publicKey: config.yourSpaceDelegationPublicKey });
@@ -751,6 +778,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   // Корзина и след родителя (YT-14, docs/adr/0020): очистка по сроку — системным правилом.
   const trash = createTrash(db, config.ticketKeyPrefix, config.attachmentsPath);
   app.decorate("trash", trash);
+  registerConsolidation(app, db, config.ticketKeyPrefix);
+  registerSpaceLifecycle(app, db);
   await app.register(trashRoutes, { service: trash, sweepMs: config.trashSweepMinutes * 60_000 });
   // TQL, полнотекст и сохранённые фильтры (YT-15, docs/adr/0021).
   await app.register(tqlRoutes, { db, keyPrefix: config.ticketKeyPrefix });
@@ -794,6 +823,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     db,
     wikiBase: config.yourwiki.mode === "api" ? config.yourwiki.url : config.siteUrls.yourwiki,
   });
+  await app.register(progressRoutes, {
+    db,
+    keyPrefix: config.ticketKeyPrefix,
+    publicUrl: config.publicUrl,
+    ownerCheck: checkProgressOwner,
+  });
   await app.register(milestoneRoutes, { db });
   await app.register(pinnedLinkRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   // Переключатель сайтов YourSpace (docs/site-switcher.md в YourSpace).
@@ -801,6 +836,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     yourspaceUrl: config.yourspaceUrl,
     publicUrl: config.publicUrl,
     siteUrls: config.siteUrls,
+    dashDelegation: Boolean(config.yourDashDelegationPublicKey),
     devStub: provider instanceof DevYourSpace,
     ...(options.productsFetch ? { fetch: options.productsFetch } : {}),
   });

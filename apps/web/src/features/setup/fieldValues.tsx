@@ -14,7 +14,9 @@ export function ValueEditor({
   value: FieldValue;
   onChange(value: FieldValue): void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  if (field.key === "test_required")
+    field = { ...field, name: locale === "ru" ? "Требуется проверка" : "Review required" };
   const scales = useScales();
   const dimensions = useDimensions();
   const people = usePeople();
@@ -39,7 +41,17 @@ export function ValueEditor({
 
   switch (field.kind) {
     case "text":
-      return <Input label={field.name} onChange={(e) => onChange(e.target.value || null)} value={single} />;
+      return (
+        <label className="ui-field">
+          <span className="ui-field__label">{field.name}</span>
+          <textarea
+            className="ui-input"
+            rows={3}
+            onChange={(event) => onChange(event.target.value || null)}
+            value={single}
+          />
+        </label>
+      );
     case "number":
       return (
         <Input

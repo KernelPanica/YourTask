@@ -9,3 +9,10 @@ export function useAbsencePeople(enabled = true) {
     enabled,
   });
 }
+
+export function useAbsenceCapacityFields() {
+  return useQuery({
+    queryKey: ["absence", "capacity-fields"],
+    queryFn: ({ signal }) => api<{ keys: string[] }>("/api/v1/absence/capacity-fields", { signal }),
+  });
+}

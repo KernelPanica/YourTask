@@ -95,3 +95,45 @@ export async function absenceTitle(db: Database, personId: string, start: string
   const date = (value: string) => value.slice(8, 10) + "." + value.slice(5, 7) + "." + value.slice(0, 4);
   return `Отсутствие: ${person?.name ?? "Участник"}, ${date(start)}–${date(end)}`;
 }
+
+// Configuration is scoped to the database/application instance, never an absence registry.
+type CapacityFields = { startMinute?: string; endMinute?: string; substitute?: string };
+const capacityFields = new WeakMap<Database, CapacityFields>();
+export function configureAbsenceCapacity(db: Database, fields: CapacityFields | undefined) {
+  if (fields) capacityFields.set(db, fields);
+  else capacityFields.delete(db);
+}
+export function validAbsenceCapacityValues(
+  db: Database,
+  values: Record<string, unknown> | undefined,
+  period?: {
+    startDate: string | null | undefined;
+    endDate: string | null | undefined;
+    previous?: Record<string, unknown>;
+  },
+): boolean {
+  const fields = capacityFields.get(db);
+  for (const [key, value] of Object.entries(values ?? {})) {
+    if (key === ABSENCE_REASON) continue;
+    if (!fields || !Object.values(fields).includes(key)) return false;
+    if (value === null || value === "") continue;
+    if (key === fields.startMinute || key === fields.endMinute) {
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 1440)
+        throw new AppError(400, "validation_failed", "Absence bounds must be local minutes from 0 to 1440");
+    } else if (typeof value !== "string") return false;
+  }
+  const merged = { ...period?.previous, ...values };
+  if (
+    fields?.startMinute &&
+    fields.endMinute &&
+    period?.startDate === period?.endDate &&
+    typeof merged[fields.startMinute] === "number" &&
+    typeof merged[fields.endMinute] === "number" &&
+    Number(merged[fields.startMinute]) >= Number(merged[fields.endMinute])
+  )
+    throw new AppError(400, "validation_failed", "The local absence start must precede its end");
+  return true;
+}
+export function absenceCapacityFieldKeys(db: Database): string[] {
+  return Object.values(capacityFields.get(db) ?? {}).filter((key): key is string => typeof key === "string");
+}

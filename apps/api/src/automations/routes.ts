@@ -1,3 +1,4 @@
+import { registerScheduledAutomations } from "./schedule-routes.js";
 import type { FastifyPluginAsync } from "fastify";
 import type { Database } from "../db/index.js";
 import { requireAuth } from "../auth/sessions.js";
@@ -42,7 +43,11 @@ const input = {
     additionalActions: { type: "array", maxItems: 7, items: action },
   },
 } as const;
-export const automationRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (app, { db }) => {
+export const automationRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (
+  app,
+  { db, keyPrefix },
+) => {
+  registerScheduledAutomations(app, db, keyPrefix);
   const service = automationService(db);
   const base = "/api/v1/spaces/:spaceId/automations";
   app.get(base, async (request) => ({

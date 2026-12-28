@@ -38,6 +38,7 @@ const ICONS: Record<NotificationKind, typeof Bell> = {
   rework_required: ClipboardText,
   rework_ready: ClipboardText,
   shared_status_changed: Swap,
+  package_changed: ClockCounterClockwise,
   shared_dates_changed: ClockCounterClockwise,
   shared_child_added: ClipboardText,
   absence_created: ClipboardText,
@@ -72,6 +73,9 @@ export function describeNotification(item: AppNotification, t: Translate) {
       break;
     case "mentioned":
       text = t("bell.mentioned", { name, ticket: list });
+      break;
+    case "package_changed":
+      text = t("bell.bulkChanged", { name, count: item.tickets.length, list });
       break;
     case "status_changed": {
       if (single) {

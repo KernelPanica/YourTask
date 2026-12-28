@@ -1,3 +1,5 @@
+import { activeSpaceSql } from "./lifecycle-state.js";
+import { spaceConsolidationPreflight, spaceDeletionInventory } from "./inventory.js";
 import { mapSeries } from "../db/series.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
@@ -64,7 +66,7 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
         (await db
           .prepare(
             `SELECT s.id, s.slug, s.name, s.enforce_subordination, s.aging_days, s.waiting_aging_days, s.created_at FROM spaces s
-           WHERE ${visibleSql(viewer, "s.is_test")} AND ${where}
+           WHERE ${visibleSql(viewer, "s.is_test")} AND ${activeSpaceSql("s")} AND ${where}
            ORDER BY lower(s.name)`,
           )
           .all(...params)) as SpaceRow[]
@@ -130,6 +132,50 @@ export const spaceRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
       },
     },
     async (request) => await one(requireAuth(request).user, "s.slug = ?", (request.params as { slug: string }).slug),
+  );
+
+  app.get(
+    "/api/v1/spaces/:id/deletion-inventory",
+    {
+      schema: {
+        tags: ["spaces"],
+        summary: "Read-only local dependency inventory; does not authorize or perform deletion",
+        params: idParams,
+        response: { 200: { type: "object", additionalProperties: true }, ...problemResponses },
+      },
+    },
+    async (request) => {
+      const { user } = requireSuperadmin(request);
+      const { id } = request.params as { id: string };
+      await one(user, "s.id = ?", id);
+      return await spaceDeletionInventory(db, id);
+    },
+  );
+
+  app.get(
+    "/api/v1/spaces/:id/consolidation-preflight",
+    {
+      schema: {
+        tags: ["spaces"],
+        summary: "Read-only consolidation blockers and dependency counts; never authorizes execution",
+        params: idParams,
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          required: ["targetId"],
+          properties: { targetId: { type: "string", minLength: 1, maxLength: 100 } },
+        },
+        response: { 200: { type: "object", additionalProperties: true }, ...problemResponses },
+      },
+    },
+    async (request) => {
+      requireSuperadmin(request);
+      return await spaceConsolidationPreflight(
+        db,
+        (request.params as { id: string }).id,
+        (request.query as { targetId: string }).targetId,
+      );
+    },
   );
 
   app.post(

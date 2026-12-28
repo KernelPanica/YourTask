@@ -12,6 +12,12 @@ describe("configuration profiles", () => {
     },
   );
 
+  test("Core is opt-in and selected by a stable identifier, never inferred from names", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).coreSpaceId).toBeUndefined();
+    expect(loadConfig({ NODE_ENV: "test", YOURTASK_CORE_SPACE_ID: "   " }).coreSpaceId).toBeUndefined();
+    expect(loadConfig({ NODE_ENV: "test", YOURTASK_CORE_SPACE_ID: "  demo-13  " }).coreSpaceId).toBe("demo-13");
+  });
+
   test("test profile needs no environment at all", () => {
     const config = loadConfig({ NODE_ENV: "test" });
     expect(config).toMatchObject({

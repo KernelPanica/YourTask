@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
@@ -22,9 +23,11 @@ function mount(canManage: boolean, change = vi.fn()) {
   });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <I18nProvider locale="en">
-        <SprintPanel boardId="board-1" onFilterChange={change} />
-      </I18nProvider>
+      <MemoryRouter>
+        <I18nProvider locale="en">
+          <SprintPanel boardId="board-1" onFilterChange={change} />
+        </I18nProvider>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   return change;
@@ -40,11 +43,11 @@ test("sprint selection filters board tasks and viewers see no PM controls", asyn
   fireEvent.change(select, { target: { value: "" } });
   await waitFor(() => expect(change).toHaveBeenLastCalledWith(null));
 });
-test("PM closure requires choosing a target for checked unfinished tasks", async () => {
+test("PM can return checked unfinished tasks to backlog without a target", async () => {
   mount(true);
   fireEvent.change(await screen.findByRole("combobox", { name: "Sprint" }), { target: { value: sprint.id } });
   fireEvent.click(await screen.findByRole("button", { name: "Close sprint" }));
   expect(screen.getByRole("button", { name: "Confirm close" })).toBeEnabled();
   fireEvent.click(screen.getByRole("checkbox", { name: "YT-1 Release work" }));
-  expect(screen.getByRole("button", { name: "Confirm close" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Confirm close" })).toBeEnabled();
 });

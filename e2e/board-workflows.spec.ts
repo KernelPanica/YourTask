@@ -13,7 +13,8 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
   const board = await (
     await page.request.post("/api/v1/boards", {
       headers: { "x-yourtask-csrf": me.csrfToken },
-      data: { name: "Релиз продукта", query: "", spaceId: null },
+      // An empty personal query only shows my assignments. The bulk command below claims an unassigned ticket.
+      data: { name: "Релиз продукта", query: 'space = "production"', spaceId: null },
     })
   ).json();
   await page.goto("/boards/" + board.id);
@@ -35,8 +36,13 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
   await backlog.getByRole("button", { name: /Бэклог/ }).click();
   await backlog.getByLabel("Сохранённый TQL бэклога").selectOption({ label: "Перед релизом" });
   await expect(backlog.getByText(new RegExp(issue.key))).toBeVisible();
-  const sprint = page.locator(".board-sprints");
-  await sprint.getByText("Создать спринт").click();
+  const sprint = page.getByRole("region", { name: "Спринты", exact: true });
+  const enable = sprint.getByRole("checkbox", { name: "Включить спринты на этой доске" });
+  await expect(enable).not.toBeChecked();
+  await expect(sprint.getByRole("button", { name: "Создать спринт" })).toHaveCount(0);
+  await enable.click();
+  await expect(enable).toBeChecked();
+  await sprint.getByRole("button", { name: "Создать спринт" }).click();
   await sprint.getByLabel("Название").fill("Декабрь");
   await sprint.getByLabel("Цель").fill("Подготовить релиз");
   await sprint.getByText("Сохранить").click();
@@ -81,9 +87,10 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
   }
   await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
   await preview.click();
-  await expect(page.getByText("Применить к доступным (1/1)")).toBeVisible();
+  const apply = page.getByRole("button", { name: "Применить пакет (1)", exact: true });
+  await expect(apply).toBeVisible();
   await page.locator(".bulk-command").screenshot({ path: "output/workflows/command.png" });
-  await page.getByText("Применить к доступным (1/1)").click();
+  await apply.click();
   await expect(page.getByText(/Изменены карточки/)).toBeVisible();
   await expect(backlog.getByText(new RegExp(issue.key))).toHaveCount(0);
   await page.getByRole("button", { name: "Создать в «Бэклог»", exact: true }).first().click();

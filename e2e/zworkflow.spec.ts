@@ -100,7 +100,7 @@ test("YT-22: configure the process, freeze and revise requirements, notify the t
   await page.getByRole("tab", { name: "Действия" }).click();
   await expect(page.getByText(/Требования изменены.*После плейтеста/).first()).toBeVisible();
   await move("To Do", "Исполнители");
-  await move("Test", "Тестировщик, Исполнители");
+  await move("Test", "Проверяющие, Исполнители");
 
   const context = await browser.newContext({ baseURL, locale: "ru-RU" });
   try {

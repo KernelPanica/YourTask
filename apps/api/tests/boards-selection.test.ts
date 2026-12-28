@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Board, BoardView } from "@yourtask/contracts";
+import { CARD_LIMIT } from "../src/boards/model.js";
 import { createTestApp, csrf, signIn } from "./helpers.js";
 import { insertLoadTickets } from "./load-tickets.js";
 import { ticketService } from "../src/tickets/service.js";
@@ -23,8 +24,9 @@ test("board hydrates only its page, counts old Done and bounds chip/lane queries
     .all()) as { id: string; category: string }[];
   const open = statuses.find((s) => s.category !== "done")!.id;
   const done = statuses.find((s) => s.category === "done")!.id;
-  await insertLoadTickets(app.db, "space-production", 1300, (index) => ({
-    statusId: index > 1150 ? done : open,
+  const visible = CARD_LIMIT + 150;
+  await insertLoadTickets(app.db, "space-production", visible + 150, (index) => ({
+    statusId: index > visible ? done : open,
     title: `Selection ${index}`,
     fields: {},
   }));
@@ -69,16 +71,16 @@ test("board hydrates only its page, counts old Done and bounds chip/lane queries
   const result = await admin.request("GET", `/api/v1/boards/${board.id}`);
   expect(result.statusCode, result.body).toBe(200);
   const view = result.json() as BoardView & { overflow: number };
-  expect(view.cards).toHaveLength(1000);
-  expect(hydrated).toEqual([1000]);
+  expect(view.cards).toHaveLength(CARD_LIMIT);
+  expect(hydrated).toEqual([CARD_LIMIT]);
   expect(view.hiddenDone).toBe(150);
   expect(view.overflow).toBe(150);
   expect(view.cards.map((card) => Number(card.key.split("-")[1]))).toEqual(
-    Array.from({ length: 1000 }, (_, i) => 1150 - i),
+    Array.from({ length: CARD_LIMIT }, (_, i) => visible - i),
   );
-  expect(view.chipHits.all).toHaveLength(1000);
+  expect(view.chipHits.all).toHaveLength(CARD_LIMIT);
   expect(view.chipHits.none).toEqual([]);
-  expect(view.laneHits.stories).toHaveLength(1000);
+  expect(view.laneHits.stories).toHaveLength(CARD_LIMIT);
   const boardQueries = prepare.mock.calls.map(([sql]) => sql);
   if (app.db.dialect === "postgres") {
     const pageQueries = boardQueries.filter((sql) => sql.includes("count(*) OVER () AS total"));
@@ -108,7 +110,7 @@ test("board hydrates only its page, counts old Done and bounds chip/lane queries
     fullOnly: true,
     page: { offset: 100, limit: 2 },
   });
-  expect(page.total).toBe(1150);
+  expect(page.total).toBe(visible);
   expect(page.hiddenDone).toBe(150);
   expect(page.ids).toEqual(view.cards.slice(100, 102).map((card) => card.id));
   expect(page.accs.size).toBe(2);

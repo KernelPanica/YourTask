@@ -76,6 +76,8 @@ export interface TicketRollup {
 }
 
 export interface TicketPeople {
+  customers?: PersonRef[];
+  reviewers?: PersonRef[];
   assignees: PersonRef[];
   customer: PersonRef | null;
   tester: PersonRef | null;
@@ -83,6 +85,9 @@ export interface TicketPeople {
 }
 
 export interface Ticket {
+  reviewPolicy?: "any" | "all";
+  documentBindings?: Record<string, boolean>;
+  descriptionSections?: Record<string, string>;
   id: string;
   /** Ключ AOS-N: сквозной, не меняется, не переиспользуется (R-2.6). */
   key: string;
@@ -142,6 +147,13 @@ export interface TitleOnlyTicket {
 }
 
 export interface TicketSummary {
+  values?: Record<string, FieldValue>;
+  masked?: string[];
+  startDate?: string | null;
+  endDate?: string | null;
+  statusName?: string;
+  /** Table controls are hints only; mutations recheck the complete ticket permissions. */
+  permissions?: Pick<TicketPermissions, "edit" | "assign" | "dates" | "status" | "bulk">;
   id: string;
   key: string;
   title: string;
@@ -210,6 +222,7 @@ export interface ParentSuggestionsResponse {
 }
 
 export interface TicketPatch {
+  reviewPolicy?: "any" | "all";
   wipOverride?: { reason: string };
   version: number;
   title?: string;
@@ -222,5 +235,28 @@ export interface TicketPatch {
   endDate?: string | null;
   blocked?: boolean;
   blockedReason?: string | null;
-  people?: { assigneeIds?: string[]; customerId?: string | null; testerId?: string | null; watcherIds?: string[] };
+  people?: {
+    assigneeIds?: string[];
+    customerId?: string | null;
+    testerId?: string | null;
+    customerIds?: string[];
+    reviewerIds?: string[];
+    watcherIds?: string[];
+  };
+}
+
+/** Read-only entry checks for one revision. A move still validates the current ticket. */
+export interface TransitionReadiness {
+  version: number;
+  statusId: string;
+  choices: { statusId: string; outcome?: string; blockers: string[] }[];
+}
+
+/** Contextual edits are committed only when the workflow transition succeeds. */
+export interface TicketTransition {
+  version: number;
+  statusId: string;
+  outcome?: string;
+  wipOverride?: { reason: string };
+  changes?: Pick<TicketPatch, "description" | "values" | "checklist" | "people" | "startDate" | "endDate">;
 }

@@ -1,3 +1,4 @@
+import type { TicketTransition } from "./tickets.js";
 import type { BoardWip } from "./wip.js";
 import type { PersonRef, Priority, Progress } from "./index.js";
 import { STARTER_ZONES } from "./tql.js";
@@ -201,6 +202,9 @@ export interface BoardCard {
   priority: Priority;
   assignees: PersonRef[];
   numbers: string[];
+  /** Planned dates, independent from the effective deadline. Older boards may omit both. */
+  startDate?: string | null;
+  endDate?: string | null;
   due: string | null;
   overdue: boolean;
   team: { id: string; name: string } | null;
@@ -287,6 +291,7 @@ export interface BoardOrderInput {
 }
 
 export interface BoardMoveInput {
+  changes?: TicketTransition["changes"];
   wipOverride?: { reason: string };
   key: string;
   version: number;

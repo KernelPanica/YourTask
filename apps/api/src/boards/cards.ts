@@ -103,13 +103,13 @@ export function boardCards(
     if (!full.length) return empty;
     const shown = (await db
       .prepare(
-        `SELECT ${SUMMARY_COLUMNS}, t.version, t.tags, t.end_date, t.field_values,
+        `SELECT ${SUMMARY_COLUMNS}, t.version, t.tags, t.start_date, t.end_date, t.field_values,
                 s.name AS status_name, s.category AS status_category, s.waiting AS status_waiting, ${AGED_SQL} AS aged
          FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value JOIN scheme_statuses s ON s.id = t.status_id
          ORDER BY j.key`,
       )
       .all(Date.now(), JSON.stringify(full))) as (SummaryRow &
-      Pick<TicketRow, "version" | "tags" | "end_date" | "field_values"> & {
+      Pick<TicketRow, "version" | "tags" | "start_date" | "end_date" | "field_values"> & {
         status_name: string;
         status_category: BoardStatusOption["category"];
         status_waiting: number;
@@ -324,7 +324,11 @@ export function boardCards(
       const scheme = `${item.type_id}:${item.space_id}`;
       const { values, masked } = valuesById.get(item.id)!;
       const unavailableStatusIds = unavailable.get(scheme)?.get(item.status_id);
-      const due = masked.has("due_date") ? null : typeof values.due_date === "string" ? values.due_date : item.end_date;
+      // A protected deadline must not be reconstructed from its plan fallback.
+      const hideDates = masked.has("due_date");
+      const startDate = hideDates || masked.has("startDate") ? null : item.start_date;
+      const endDate = hideDates || masked.has("endDate") ? null : item.end_date;
+      const due = typeof values.due_date === "string" ? values.due_date : endDate;
       const team = typeof values.team === "string" ? values.team : null;
       const streams = Array.isArray(values.stream) ? (values.stream as string[]) : [];
       const sum = summaries.get(item.id);
@@ -344,7 +348,7 @@ export function boardCards(
           ? (coordinators.get(values.coordinator) ?? null)
           : null;
       const sharedWork =
-        !team && involvedTeams.length
+        !team && (manualTeams.length || coordinator) && involvedTeams.length
           ? {
               parts: children.map((child) => ({
                 id: child.id,
@@ -388,6 +392,8 @@ export function boardCards(
         priority: item.priority,
         assignees: sum?.assignees ?? [],
         numbers: sum?.numbers ?? [],
+        startDate,
+        endDate,
         due: due ?? null,
         overdue: Boolean(due && due < today && item.status_category !== "done"),
         team: team ? { id: team, name: teams.get(team) ?? team } : null,

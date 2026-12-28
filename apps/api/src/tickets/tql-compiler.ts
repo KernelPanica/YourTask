@@ -1,10 +1,11 @@
 import { designLeadsSql } from "./design-leads.js";
+import { DESCRIPTION_SECTIONS } from "../access/field-masks.js";
 import { isPostgresDatabase } from "../db/capabilities.js";
 import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import { filterSeries, flatMapSeries, mapSeries } from "../db/series.js";
 import { LOAD_WIP, overloadedPersonIds } from "../wip/loads.js";
 import { AGED_SQL } from "./aging.js";
-import { matchingTicketIds } from "./text-search.js";
+import { matchingTicketIds, matchingTicketBody, matchingCommentTicketIds } from "./text-search.js";
 
 import {
   BUG_DECISIONS,
@@ -292,6 +293,8 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
     assignee: "assignee",
     watcher: "watcher",
     tester: "tester",
+    reviewer: "tester",
+    customer: "customer",
     reporter: "reporter",
   };
 
@@ -445,8 +448,17 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
         op,
         async () => {
           const list = await groupIds();
+          // Under OR PostgreSQL otherwise may probe the correlated person/group join
+          // for every candidate ticket. A non-null ticket-ID set permits a hashed
+          // membership subplan, while the outer access/mask predicate stays unchanged.
           return list.length
-            ? sql(`EXISTS (SELECT 1 ${from} AND m.${column} IN (${placeholders(list)}))`, ...list)
+            ? sql(
+                postgres && role !== "reporter"
+                  ? `t.id IN (SELECT p.ticket_id FROM ticket_people p JOIN ${table} m ON m.user_id = p.user_id
+                       WHERE p.role = '${role}' AND m.${column} IN (${placeholders(list)}))`
+                  : `EXISTS (SELECT 1 ${from} AND m.${column} IN (${placeholders(list)}))`,
+                ...list,
+              )
             : NONE;
         },
         () => sql(`NOT EXISTS (SELECT 1 ${from})`),
@@ -599,6 +611,8 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
       case "assignee":
       case "watcher":
       case "tester":
+      case "reviewer":
+      case "customer":
       case "reporter":
         return membership(
           op,
@@ -746,15 +760,20 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
             needle,
             needle,
           );
-        const hits = matchingTicketIds(postgres, needle);
+        // Description sections mirror these legacy searchable fields. Their masks
+        // must also gate full-text matches, which otherwise expose hidden values.
+        usedCustom.add(DESCRIPTION_SECTIONS);
+        const hits = postgres ? matchingCommentTicketIds(needle) : matchingTicketIds(false, needle);
+        const direct = postgres ? matchingTicketBody(needle) : null;
         return sql(
-          `t.id IN (
+          `${direct ? `(${direct.sql}) OR t.id = ANY(ARRAY(` : "t.id IN ("}
                ${hits.sql}
                UNION ALL SELECT r.target_id FROM ticket_redirects r JOIN tickets original ON original.id = r.source_id
                  WHERE tql_contains(original.key || ' ' || coalesce(original.legacy_number, ''), ?)
                UNION ALL SELECT a.ticket_id FROM import_ticket_aliases a WHERE tql_contains(a.alias, ?)
                UNION ALL SELECT r.target_id FROM import_ticket_aliases a JOIN ticket_redirects r ON r.source_id = a.ticket_id
-                 WHERE tql_contains(a.alias, ?))`,
+                 WHERE tql_contains(a.alias, ?))${direct ? ")" : ""}`,
+          ...(direct?.params ?? []),
           ...hits.params,
           needle,
           needle,
@@ -844,6 +863,33 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
           id,
           ...list,
         );
+      }
+      case "boardSelection": {
+        const token = text(first as TqlValue);
+        const snapshot = (await db
+          .prepare(
+            "SELECT s.ticket_ids,s.actor_id,s.expires_at,b.owner_id,b.space_id,b.is_test FROM board_selection_snapshots s JOIN boards b ON b.id=s.board_id WHERE s.id=?",
+          )
+          .get(token)) as
+          | {
+              ticket_ids: string;
+              actor_id: string;
+              expires_at: number;
+              owner_id: string | null;
+              space_id: string | null;
+              is_test: number;
+            }
+          | undefined;
+        if (!snapshot || snapshot.expires_at <= Date.now() || (snapshot.is_test && !viewer.isTest))
+          throw problem("unknown_value", token, { detail: "selection unavailable or expired" });
+        const visible = await tickets.access.visibleSpaceIds(viewer, ctx);
+        if (
+          snapshot.owner_id
+            ? snapshot.owner_id !== viewer.id
+            : !snapshot.space_id || (visible !== "all" && !visible.has(snapshot.space_id))
+        )
+          throw problem("unknown_value", token, { detail: "selection unavailable or expired" });
+        return sql(`t.id IN (SELECT value FROM ${jsonEach(db)}(?))`, snapshot.ticket_ids);
       }
       case "parentTrace":
         return sql(

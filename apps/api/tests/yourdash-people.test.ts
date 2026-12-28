@@ -42,7 +42,7 @@ async function guild(id: string, lead: string, members: string[], isTest = 0) {
   }
 }
 
-test("PM and guild lead see only their current groups, while self includes own groups", async () => {
+test("PM and guild lead see observed history only within currently managed groups", async () => {
   for (const id of ["viewer", "both", "outsider", "team-only", "guild-only"]) await person(id);
   await team("managed-team", "viewer", ["both", "team-only"]);
   await guild("managed-guild", "viewer", ["both", "guild-only"]);
@@ -60,6 +60,7 @@ test("PM and guild lead see only their current groups, while self includes own g
     subject: "sub-both",
     name: "both",
     wipLimit: null,
+    membership: expect.objectContaining({ coverageFrom: expect.any(String), intervals: expect.any(Array) }),
     teams: [{ id: "managed-team", name: "managed-team" }],
     guilds: [{ id: "managed-guild", name: "managed-guild" }],
   });
@@ -73,7 +74,13 @@ test("PM and guild lead see only their current groups, while self includes own g
   ]);
   await db.prepare("UPDATE feature_teams SET pm_id = 'outsider' WHERE id = 'managed-team'").run();
   await db.prepare("DELETE FROM guild_members WHERE user_id = 'both'").run();
-  expect((await listYourDashPeople(db, "sub-viewer"))?.items.map((item) => item.id)).toEqual(["guild-only", "viewer"]);
+  expect((await listYourDashPeople(db, "sub-viewer"))?.items.map((item) => item.id)).toEqual([
+    "both",
+    "guild-only",
+    "viewer",
+  ]);
+  const former = (await listYourDashPeople(db, "sub-viewer"))!.items.find((p) => p.id === "both")!;
+  expect(former.membership!.intervals.every((i) => i.kind !== "guild" || i.until !== null)).toBe(true);
 });
 
 test("test, deactivated and unlinked people and test groups are excluded", async () => {
@@ -93,6 +100,7 @@ test("test, deactivated and unlinked people and test groups are excluded", async
         subject: "sub-viewer",
         name: "viewer",
         wipLimit: null,
+        membership: expect.objectContaining({ coverageFrom: expect.any(String), intervals: expect.any(Array) }),
         teams: [{ id: "team", name: "team" }],
         guilds: [],
       },
@@ -115,9 +123,46 @@ test("superadmin role grants no additional directory scope", async () => {
         subject: "sub-viewer",
         name: "viewer",
         wipLimit: 4,
+        membership: expect.objectContaining({ coverageFrom: expect.any(String), intervals: expect.any(Array) }),
         teams: [],
         guilds: [],
       },
     ],
   });
+});
+
+test("membership triggers observe direct writes and rollback without interpreting old created_at as join date", async () => {
+  await person("viewer");
+  await person("member");
+  await team("observed", "viewer", ["member"]);
+  const coverage = (
+    (await db.prepare("SELECT started_at FROM membership_history_coverage WHERE id=1").get()) as { started_at: number }
+  ).started_at;
+  let events = (await db.prepare("SELECT * FROM membership_history WHERE user_id='member'").all()) as {
+    event: string;
+    at: number;
+  }[];
+  expect(events.map((e) => e.event)).toEqual(["join"]);
+  expect(events[0]!.at).toBeGreaterThanOrEqual(coverage);
+  expect(events[0]!.at).toBeGreaterThan(1);
+  const rollback = new Error("rollback");
+  await expect(
+    db.transaction(async () => {
+      await db.prepare("DELETE FROM feature_team_members WHERE user_id='member'").run();
+      throw rollback;
+    })(),
+  ).rejects.toBe(rollback);
+  expect((await db.prepare("SELECT event FROM membership_history WHERE user_id='member'").all()).length).toBe(1);
+  await db.prepare("DELETE FROM feature_team_members WHERE user_id='member'").run();
+  const former = (await listYourDashPeople(db, "sub-viewer"))!.items.find((p) => p.id === "member");
+  expect(former!.teams).toEqual([]);
+  expect(former!.membership!.intervals[0]!.until).not.toBeNull();
+  await db.prepare("INSERT INTO feature_team_members(team_id,user_id,created_at) VALUES('observed','member',1)").run();
+  events = (await db.prepare("SELECT * FROM membership_history WHERE user_id='member' ORDER BY id").all()) as {
+    event: string;
+    at: number;
+  }[];
+  expect(events.map((e) => e.event)).toEqual(["join", "leave", "join"]);
+  await db.prepare("UPDATE feature_teams SET pm_id='member' WHERE id='observed'").run();
+  expect((await listYourDashPeople(db, "sub-viewer"))!.items.map((p) => p.id)).toEqual(["viewer"]);
 });

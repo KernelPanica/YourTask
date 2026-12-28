@@ -73,6 +73,7 @@ export type LinkWarning = "ticket_hidden_document_open" | "ticket_open_document_
 
 /** Ссылка в блоке «Ссылки». */
 export interface WebLink {
+  purpose?: string | null;
   id: string;
   kind: "web" | "yourwiki";
   /** Адрес, который добавили. */
@@ -87,9 +88,9 @@ export interface WebLink {
     wikiUrl: string | null;
     /** Оригинал в исходном сервисе — только при доступе в источнике. */
     originalUrl: string | null;
-    canRequestAccess: boolean;
-    /** Человек уже отправил запрос из YourTask. */
-    requested: boolean;
+    /** Compatibility fields for older Task clients. Wiki manages access independently. */
+    canRequestAccess: false;
+    requested: false;
   } | null;
   /** YourWiki не ответил или нет токена YourSpace в сессии: состояние неизвестно. */
   unavailable?: "wiki_down" | "sign_in_again";
@@ -98,6 +99,7 @@ export interface WebLink {
 }
 
 export interface WebLinkInput {
+  purpose?: string;
   url: string;
   /** Своя подпись вместо заголовка страницы (только для обычных ссылок). */
   title?: string;

@@ -215,7 +215,10 @@ export function hierarchyService(db: Database, tickets: TicketService) {
      * Дерево (R-2.8): пространство или ветка. Общий тикет — под каждым родителем (parentCount > 1).
      * Недоступный узел — без ключа и названия (R-2.17); дети «только заголовка» не показываются (R-2.20).
      */
-    async tree(viewer: UserRow, query: { spaceId?: string; rootKey?: string }): Promise<TicketTree> {
+    async tree(
+      viewer: UserRow,
+      query: { spaceId?: string; rootKey?: string; only?: ReadonlySet<string> },
+    ): Promise<TicketTree> {
       const ctx = await access.context(viewer);
       let roots: string[];
       if (query.rootKey) {
@@ -234,7 +237,15 @@ export function hierarchyService(db: Database, tickets: TicketService) {
             .all(space.id)) as { id: string }[]
         ).map((row) => row.id);
       }
-      const all = (await tree.subtree(roots)).slice(0, 5000);
+      if (query.only && !query.rootKey) {
+        roots = [...query.only];
+        if (roots.length > 10000)
+          throw new AppError(422, "validation_failed", "Tree selection exceeds 10000 nodes; refine the filter");
+      }
+      const all =
+        query.only && !query.rootKey
+          ? [...query.only]
+          : (await tree.subtree(roots)).filter((id) => !query.only || query.only.has(id)).slice(0, 10000);
       const rows = new Map<string, TicketRow & { status_name: string; category: StatusCategory }>();
       for (let index = 0; index < all.length; index += 500) {
         const chunk = all.slice(index, index + 500);
@@ -263,7 +274,15 @@ export function hierarchyService(db: Database, tickets: TicketService) {
           edges.set(edge.p, [...(edges.get(edge.p) ?? []), edge.c]);
         }
       }
-      for (const id of rows.keys()) parentCount.set(id, (await tree.parents(id)).length);
+      for (let index = 0; index < all.length; index += 500) {
+        const chunk = all.slice(index, index + 500);
+        const counts = (await db
+          .prepare(
+            `SELECT child_id,count(*) AS n FROM ticket_parents WHERE child_id IN (${placeholders(chunk)}) GROUP BY child_id`,
+          )
+          .all(...chunk)) as { child_id: string; n: number }[];
+        for (const row of counts) parentCount.set(row.child_id, Number(row.n));
+      }
 
       // Недоступным — непрозрачные id: по ответу нельзя узнать даже идентификатор тикета.
       const opaque = new Map<string, string>();
@@ -312,6 +331,10 @@ export function hierarchyService(db: Database, tickets: TicketService) {
           const list = (edges.get(id) ?? []).map(idOf);
           if (list.length) children[nodeId] = list;
         }
+      }
+      if (query.only) {
+        const nested = new Set([...edges.values()].flat());
+        roots = [...rows.keys()].filter((id) => !nested.has(id));
       }
       return { nodes, roots: roots.filter((id) => rows.has(id)).map(idOf), children };
     },

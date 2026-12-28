@@ -121,12 +121,15 @@ test("the PM changes a status → the watcher's bell lights up → a bulk edit �
 
   // 3. Массовая правка 30 тикетов в поиске: выбрать все → статус Creation.
   await ben.goto(`/search?q=${encodeURIComponent('text ~ "Пакетная задача"')}`);
-  const bar = ben.getByRole("form", { name: /Bulk edit|Массовая правка/ });
   await expect(ben.getByText(/Found: 30|Найдено: 30/)).toBeVisible();
-  await bar.getByRole("checkbox").check();
-  await bar.getByLabel(/^(Status|Статус)$/).selectOption("Creation");
-  await bar.getByRole("button", { name: /\(30\)/ }).click();
-  await expect(ben.getByText(/Tickets changed: 30|Изменено тикетов: 30/)).toBeVisible();
+  await ben.getByRole("button", { name: /All filter results|Все результаты фильтра/ }).click();
+  const bar = ben.locator("details.consolidation-actions");
+  if (!(await bar.evaluate((el) => (el as HTMLDetailsElement).open))) await bar.locator("summary").first().click();
+  await expect(bar.getByText(/Included in the reviewed package: 30|В согласованный пакет включено: 30/)).toBeVisible();
+  await bar.getByRole("combobox", { name: /\(30\)$/ }).selectOption("Creation");
+  await bar.getByRole("button", { name: /Preview package|Предпросмотр пакета/ }).click();
+  await bar.getByRole("button", { name: /Confirm this exact package|Подтвердить именно этот пакет/ }).click();
+  await expect(bar.getByText(/Package applied: 30|Пакет выполнен: 30/)).toBeVisible();
 
   // 4. У Анны — одно сгруппированное уведомление на все 30.
   await expect(anna.getByRole("button", { name: "Уведомления, новых: 2" })).toBeVisible();

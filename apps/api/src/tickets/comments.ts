@@ -1,5 +1,6 @@
+import { json } from "../ticket-types/common.js";
 import type { FastifyPluginAsync } from "fastify";
-import type { HistoryValue } from "@yourtask/contracts";
+import { writeDescriptionSection, type HistoryValue } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { problemResponses } from "../errors.js";
 import { requireAuth, type UserRow } from "../auth/sessions.js";
@@ -122,21 +123,43 @@ export async function projectTicketHistory(
   const aliases = (await db.prepare("SELECT source_id FROM ticket_redirects WHERE target_id = ?").all(row.id)) as {
     source_id: string;
   }[];
-  const items = (await history.list(row.id)).filter(
-    (entry) => !(entry.field.startsWith("values.") && masked.has(entry.field.slice(7))),
-  );
+  const sections = json<Record<string, string>>(row.description_sections, {});
+  const redactSections = (
+    entry: Awaited<ReturnType<typeof history.list>>[number],
+    hidden: Set<string>,
+    mapping: Record<string, string>,
+  ) => {
+    if (entry.field !== "description") return entry;
+    const redact = (value: HistoryValue | null) => {
+      if (!value) return null;
+      let text = String(value.raw ?? value.text ?? "");
+      for (const [key, heading] of Object.entries(mapping))
+        if (hidden.has(key)) text = writeDescriptionSection(text, heading, "");
+      return { raw: text, text };
+    };
+    return { ...entry, from: redact(entry.from), to: redact(entry.to) };
+  };
+  const items = (await history.list(row.id))
+    .map((entry) => redactSections(entry, masked, sections))
+    .filter((entry) => !(entry.field.startsWith("values.") && masked.has(entry.field.slice(7))));
   for (const alias of aliases) {
     const sourceAccess = await tickets.access.evaluate(viewer, alias.source_id);
     if (sourceAccess.level !== "full") continue;
     const sourceMasks = await tickets.access.maskedFields(sourceAccess.profiles);
+    const sourceRow = (await db
+      .prepare("SELECT description_sections FROM tickets WHERE id=?")
+      .get(alias.source_id)) as { description_sections: string };
+    const sourceSections = json<Record<string, string>>(sourceRow.description_sections, {});
     items.push(
-      ...(await history.list(alias.source_id)).filter(
-        (entry) =>
-          !(
-            entry.field.startsWith("values.") &&
-            (sourceMasks.has(entry.field.slice(7)) || masked.has(entry.field.slice(7)))
-          ),
-      ),
+      ...(await history.list(alias.source_id))
+        .map((entry) => redactSections(entry, new Set([...sourceMasks, ...masked]), sourceSections))
+        .filter(
+          (entry) =>
+            !(
+              entry.field.startsWith("values.") &&
+              (sourceMasks.has(entry.field.slice(7)) || masked.has(entry.field.slice(7)))
+            ),
+        ),
     );
   }
   items.sort((a, b) => b.id - a.id);

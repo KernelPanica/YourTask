@@ -9,6 +9,9 @@ import { mockApi } from "./utils";
 test("visual rule editor saves event, conditions and assignment without a code editor", async () => {
   let saved: unknown;
   mockApi({
+    "GET /api/v1/spaces/space/scheduled-automations": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/search/vocabulary": () => ({ status: 200, body: { fields: [] } }),
     "GET /api/v1/spaces/space/automations": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [{ id: "task", name: "Задача" }] } }),
     "GET /api/v1/people": () => ({ status: 200, body: { items: [{ id: "anna", name: "Анна" }] } }),
@@ -55,6 +58,9 @@ test("visual rule editor saves event, conditions and assignment without a code e
 test("template steps can be reordered, removed and saved without losing the conditions", async () => {
   let saved: unknown;
   mockApi({
+    "GET /api/v1/spaces/space/scheduled-automations": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/search/vocabulary": () => ({ status: 200, body: { fields: [] } }),
     "GET /api/v1/spaces/space/automations": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/people": () => ({ status: 200, body: { items: [] } }),

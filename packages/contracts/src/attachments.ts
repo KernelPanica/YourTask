@@ -114,6 +114,10 @@ export interface AttachmentSettings {
 }
 
 export interface Attachment {
+  /** The public URL stays stable across all uploaded versions. */
+  revision?: number;
+  purpose?: string | null;
+  canReplace?: boolean;
   id: string;
   name: string;
   kind: AttachmentKind;
@@ -129,6 +133,9 @@ export interface Attachment {
 }
 
 export interface UploadStart {
+  purpose?: string;
+  replacesId?: string;
+  previousRevision?: number;
   name: string;
   size: number;
 }

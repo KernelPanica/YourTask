@@ -8,10 +8,11 @@ interface Props {
   disabled: boolean;
   statuses: string[];
   options: string[];
+  catalogReady: boolean;
   onChange: (next: string[]) => void;
 }
 
-export function ZoneStatuses({ legend, russian, disabled, statuses, options, onChange }: Props) {
+export function ZoneStatuses({ legend, russian, disabled, statuses, options, catalogReady, onChange }: Props) {
   const [query, setQuery] = useState("");
   const [drag, setDrag] = useState<{ source: string; target: string } | null>(null);
   const term = query.trim().toLocaleLowerCase();
@@ -95,7 +96,7 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, onC
               />
               <span>
                 {name}
-                {!options.includes(name) && (russian ? " (вне схемы)" : " (outside scheme)")}
+                {catalogReady && !options.includes(name) && (russian ? " (вне схемы)" : " (outside scheme)")}
               </span>
             </label>
             {sortable && (

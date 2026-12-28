@@ -73,7 +73,7 @@ describe("workspace", () => {
       "GET /api/v1/tickets?spaceId=sp1&archived=exclude&sort=number": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
     });
-    renderApp("/", "ru");
+    renderApp("/spaces", "ru");
     await userEvent.click(await screen.findByRole("link", { name: /Тестовое пространство/ }));
     await userEvent.click(await screen.findByRole("link", { name: "Тикеты" }));
     expect(await screen.findByText("В пространстве пока нет тикетов")).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("workspace", () => {
       within(organization)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Люди", "Фичекоманды", "Колодцы", "Измерения", "Корзина"]);
+    ).toEqual(["Продукты", "Люди", "Фичекоманды", "Колодцы", "Измерения", "Корзина"]);
     expect(within(boards).getByRole("link", { name: "Мои задачи" })).toHaveAttribute("href", "/boards/b1");
     expect(
       within(me)
@@ -179,10 +179,15 @@ describe("workspace", () => {
       new Set(
         within(coreGroup)
           .getAllByRole("link")
+          .filter((link) => link.getAttribute("href")?.startsWith("/boards/"))
           .map((link) => link.textContent),
       ),
     ).toEqual(new Set(["Core", "Юрмала"]));
     expect(within(coreGroup).queryByRole("link", { name: "Инфраструктура" })).not.toBeInTheDocument();
+    expect(within(coreGroup).getByRole("link", { name: "Настройки пространства" })).toHaveAttribute(
+      "href",
+      "/spaces/core?tab=settings",
+    );
   });
 
   test("superadmin sees the full ticket setup and API docs", async () => {
@@ -212,7 +217,7 @@ describe("workspace", () => {
       "GET /api/v1/spaces": () => problem(500, "internal_error"),
     });
     const user = userEvent.setup();
-    renderApp("/", "ru");
+    renderApp("/spaces", "ru");
     const main = await screen.findByRole("main");
     const create = await within(main).findByRole("button", { name: "Создать пространство" });
     await user.click(create);
@@ -237,7 +242,7 @@ describe("workspace", () => {
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
       "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
     });
-    renderApp("/");
+    renderApp("/spaces");
     expect(await screen.findByRole("heading", { name: "You have no spaces yet" })).toBeInTheDocument();
   });
 
@@ -262,10 +267,12 @@ describe("workspace", () => {
   test("profile language wins over the browser default", async () => {
     mockApi({
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
+      "GET /api/v1/boards": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
     });
     renderApp("/", "ru");
-    expect(await screen.findByRole("heading", { name: "Spaces" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Start working" })).toBeInTheDocument();
+    expect(document.querySelector(".appbar-context")).toHaveTextContent("Start working");
   });
 
   test("sessions can be revoked from the interface", async () => {
@@ -405,7 +412,7 @@ describe("workspace", () => {
       "GET /api/v1/me": () => ({ status: 200, body: meFixture("en") }),
       "GET /api/v1/spaces": () => problem(500, "internal_error"),
     });
-    renderApp("/");
+    renderApp("/spaces");
     expect(await screen.findByRole("alert")).toHaveTextContent("Server error. It has been logged.");
     expect(screen.getByText("ID: req-42")).toBeInTheDocument();
   });
@@ -426,7 +433,8 @@ describe("sidebar layout", () => {
     expect(document.querySelector(".app-shell")).toHaveClass("is-sidebar-compact");
     expect(screen.getByRole("link", { name: "People" })).toHaveAttribute("title", "People");
     fireEvent.keyDown(separator, { key: "ArrowRight" });
-    expect(localStorage.getItem("yourtask.sidebar-width")).toBe("88");
+    expect(localStorage.getItem("yourtask.sidebar-width:u1")).toBe("88");
+    expect(localStorage.getItem("yourtask.sidebar-width")).toBe("9999");
     Object.defineProperty(separator, "setPointerCapture", { value: () => {} });
     const down = createEvent.pointerDown(separator);
     Object.defineProperties(down, { button: { value: 0 }, clientX: { value: 88 }, pointerId: { value: 1 } });
@@ -436,7 +444,7 @@ describe("sidebar layout", () => {
     fireEvent(separator, move);
     fireEvent.pointerUp(separator);
     expect(separator).toHaveAttribute("aria-valuenow", "256");
-    expect(localStorage.getItem("yourtask.sidebar-width")).toBe("256");
+    expect(localStorage.getItem("yourtask.sidebar-width:u1")).toBe("256");
     expect(document.querySelector(".app-topbar")).toBeNull();
     expect(screen.queryByRole("group", { name: "Interface language" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
@@ -449,7 +457,7 @@ test("application administrator sees business setup and cannot reach system cont
     "GET /api/v1/me": () => ({ status: 200, body: { ...meFixture("en"), canAdminister: true } }),
     "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
   });
-  renderApp("/", "en");
+  renderApp("/spaces", "en");
   expect(await screen.findByRole("link", { name: "Access rights" })).toBeInTheDocument();
   expect(document.querySelector('a[href="/types"]')).toBeInTheDocument();
   expect(document.querySelector('a[href="/fields"]')).toBeInTheDocument();

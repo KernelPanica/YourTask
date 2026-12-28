@@ -1,3 +1,4 @@
+import { readSprintReports } from "./sprint-report.js";
 import { mapSeries, someSeries } from "./db/series.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
@@ -110,6 +111,48 @@ export const sprintRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     if (start && end && start > end) throw new AppError(400, "validation_failed", "Sprint end must not precede start");
   }
   const params = { type: "object", required: ["id"], properties: { id: key, sprintId: key, ticketKey: key } } as const;
+  app.get(`${base}/report`, async (request) => {
+    const viewer = requireAuth(request).user;
+    return readSprintReports(db, keyPrefix, viewer, (request.params as { id: string }).id);
+  });
+  app.put(
+    `${base}/settings`,
+    {
+      schema: {
+        params,
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["enabled", "version"],
+          properties: { enabled: { type: "boolean" }, version: { type: "integer", minimum: 0 } },
+        },
+      },
+    },
+    async (request) => {
+      const viewer = requireAuth(request).user;
+      const { id } = request.params as { id: string };
+      await manage(viewer, id);
+      const { enabled, version } = request.body as { enabled: boolean; version: number };
+      return db.transaction(async () => {
+        const current = (await db.prepare("SELECT version FROM board_sprint_settings WHERE board_id=?").get(id)) as
+          | { version: number }
+          | undefined;
+        if ((current?.version ?? 0) !== version)
+          throw new AppError(409, "version_conflict", "Sprint settings changed; reload before saving");
+        if (
+          !enabled &&
+          (await db.prepare("SELECT id FROM board_sprints WHERE board_id=? AND state <> 'closed' LIMIT 1").get(id))
+        )
+          throw new AppError(409, "conflict", "Close open sprints before disabling planning");
+        await db
+          .prepare(
+            "INSERT INTO board_sprint_settings(board_id,enabled,version) VALUES(?,?,1) ON CONFLICT(board_id) DO UPDATE SET enabled=excluded.enabled,version=board_sprint_settings.version+1",
+          )
+          .run(id, enabled ? 1 : 0);
+        return { enabled, version: version + 1 };
+      })();
+    },
+  );
   app.get<{ Querystring: { include?: string } }>(
     base,
     { schema: { params, querystring: { type: "object", properties: { include: key } } } },
@@ -123,7 +166,33 @@ export const sprintRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       const include = request.query.include;
       return {
         items: await mapSeries(rows, async (r) => await output(viewer, r, !include || include === r.id)),
+        backlogTickets:
+          include === "backlog"
+            ? await (async () => {
+                const open = (await db
+                  .prepare(
+                    "SELECT m.ticket_id AS id FROM sprint_tickets m JOIN board_sprints s ON s.id=m.sprint_id WHERE s.board_id=? AND s.state<>'closed'",
+                  )
+                  .all(id)) as { id: string }[];
+                const assigned = new Set(open.map((ticket) => ticket.id));
+                return (await boards.view(viewer, id)).cards
+                  .filter((ticket) => ticket.category !== "done" && !assigned.has(ticket.id))
+                  .map((ticket) => ({
+                    id: ticket.id,
+                    key: ticket.key,
+                    title: ticket.title,
+                    statusName: ticket.statusName,
+                    category: ticket.category,
+                  }));
+              })()
+            : [],
         canManage: await manager(viewer, id),
+        settings: await (async () => {
+          const setting = (await db
+            .prepare("SELECT enabled,version FROM board_sprint_settings WHERE board_id=?")
+            .get(id)) as { enabled: number; version: number } | undefined;
+          return { enabled: setting ? Boolean(setting.enabled) : rows.length > 0, version: setting?.version ?? 0 };
+        })(),
       };
     },
   );
@@ -136,6 +205,11 @@ export const sprintRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       const viewer = requireAuth(request).user;
       const { id } = request.params as { id: string };
       await manage(viewer, id);
+      const setting = (await db.prepare("SELECT enabled FROM board_sprint_settings WHERE board_id=?").get(id)) as
+        | { enabled: number }
+        | undefined;
+      if (setting && !setting.enabled)
+        throw new AppError(409, "conflict", "Enable sprint planning on this board first");
       const body = request.body as SprintInput;
       dates(body.startDate ?? null, body.endDate ?? null);
       const sprintId = randomUUID();
@@ -255,7 +329,7 @@ export const sprintRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         const keys = (body.carryTicketKeys ?? []).map((k) => k.toUpperCase());
         if (keys.some((k) => !members.some((t) => t.key === k && t.category !== "done")))
           throw new AppError(400, "validation_failed", "Only unfinished sprint members can carry forward");
-        if (keys.length && !body.targetSprintId) throw new AppError(400, "validation_failed", "Choose a target sprint");
+
         if (body.targetSprintId) {
           const target = await load(viewer, id, body.targetSprintId);
           await scoped(viewer, target);
@@ -271,7 +345,7 @@ export const sprintRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         await db
           .prepare("UPDATE board_sprints SET state = 'closed', closed_at = ?, updated_at = ? WHERE id = ?")
           .run(Date.now(), Date.now(), sprintId);
-        for (const t of members.filter((t) => keys.includes(t.key)))
+        for (const t of members.filter((t) => body.targetSprintId && keys.includes(t.key)))
           await db
             .prepare("INSERT INTO sprint_tickets (sprint_id, ticket_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
             .run(body.targetSprintId, t.id);

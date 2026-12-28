@@ -75,6 +75,50 @@ async function upload(user: Client, key: string, name: string, data: Buffer) {
 }
 
 describe("attachments (R-2.24)", () => {
+  test("a replacement keeps the public URL and rejects an out-of-date competing upload without losing either stored version", async () => {
+    const bug = await ticket();
+    const first = (await upload(admin, bug.key, "original.png", PNG)).body.attachment!;
+    const changed = Buffer.concat([PNG, Buffer.from("changed")]);
+    const start = () =>
+      send<UploadSession>(admin, "POST", `/api/v1/tickets/${bug.key}/uploads`, {
+        name: "new.png",
+        size: changed.length,
+        replacesId: first.id,
+        previousRevision: 1,
+      });
+    const a = await start(),
+      b = await start();
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    const published = await chunk(admin, a.body.id, 0, changed);
+    expect(published.status).toBe(200);
+    expect(published.body.attachment).toMatchObject({ name: "new.png", id: first.id, url: first.url, revision: 2 });
+    expect((await chunk(admin, b.body.id, 0, changed)).status).toBe(409);
+    expect((await start()).status).toBe(409);
+    const list = await get<{ items: Attachment[] }>(admin, `/api/v1/tickets/${bug.key}/attachments`);
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({ revision: 2, name: "new.png" });
+    const versions = await get<{ items: Attachment[] }>(admin, first.url + "/versions");
+    expect(versions.items.map((a) => a.revision)).toEqual([2, 1]);
+    expect((await admin.request("GET", first.url)).rawPayload).toEqual(changed);
+    expect((await admin.request("GET", versions.items[1]!.url)).rawPayload).toEqual(PNG);
+    expect((await admin.request("GET", first.url + "?version=3")).statusCode).toBe(404);
+    const other = await ticket();
+    expect(
+      (
+        await send(admin, "POST", `/api/v1/tickets/${other.key}/uploads`, {
+          name: "other.png",
+          size: PNG.length,
+          replacesId: first.id,
+          previousRevision: 2,
+        })
+      ).status,
+    ).toBe(404);
+    expect((await send(admin, "DELETE", first.url)).status).toBe(204);
+    expect((await admin.request("GET", first.url + "?version=1")).statusCode).toBe(404);
+    expect(await app.db.prepare("SELECT id FROM attachments WHERE version_of=?").get(first.id)).toBeFalsy();
+  });
+
   test("cleanup rechecks expiry at deletion and preserves a concurrent resume and its bytes", async () => {
     const bug = await ticket();
     const start = async (name: string) => {
@@ -293,6 +337,37 @@ describe("attachments (R-2.24)", () => {
     expect(svg.body.refusal).toMatchObject({ reason: "type" });
   });
 
+  test("UTF-8 Markdown survives sample and stream boundaries and a resumed upload without changing bytes", async () => {
+    const bug = await ticket();
+    const prefix = Buffer.from("# " + "x".repeat(4093) + "Я");
+    const middle = Buffer.from("y".repeat(65535 - prefix.length) + "🧭");
+    const suffix = Buffer.from("\n## Вторая версия\n");
+    const original = Buffer.concat([
+      prefix,
+      middle,
+      Buffer.alloc(144323 - prefix.length - middle.length - suffix.length, 32),
+      suffix,
+    ]);
+    const start = await send<UploadSession>(admin, "POST", "/api/v1/tickets/" + bug.key + "/uploads", {
+      name: "маршрут.md",
+      size: original.length,
+    });
+    expect(start.status).toBe(201);
+    const first = await chunk(admin, start.body.id, 0, original.subarray(0, 4096));
+    expect(first.status).toBe(200);
+    const end = await chunk(admin, start.body.id, first.body.offset, original.subarray(4096));
+    expect(end.status).toBe(200);
+    expect((await admin.request("GET", end.body.attachment!.url)).rawPayload).toEqual(original);
+    for (const tail of [Buffer.of(0xd0), Buffer.of(0), Buffer.from("<scr" + "ipt>")]) {
+      const invalid = await upload(admin, bug.key, "bad.md", Buffer.concat([Buffer.alloc(65534, 32), tail]));
+      expect(invalid.status).toBe(422);
+      expect(invalid.body.code).toBe("file_type_mismatch");
+    }
+    expect(
+      (await get<{ items: Attachment[] }>(admin, "/api/v1/tickets/" + bug.key + "/attachments")).items,
+    ).toHaveLength(1);
+  });
+
   test("a file with a forged extension is refused at the first chunk", async () => {
     const bug = await ticket();
     const html = Buffer.from("<html><script>alert(1)</script></html>");
@@ -385,4 +460,48 @@ describe("attachments (R-2.24)", () => {
     expect(listed[0]?.canDelete).toBe(false);
     expect((await send(anna, "DELETE", (done.body.attachment as Attachment).url)).status).toBe(403);
   });
+});
+
+test("configurable document fields use a real file or URL binding and leave former text unchanged", async () => {
+  const bug = await ticket();
+  const field = (
+    await send<{ id: string; key: string }>(admin, "POST", "/api/v1/fields", { name: "Reference plan", kind: "text" })
+  ).body;
+  const type = (await get<{ items: TicketType[] }>(admin, "/api/v1/ticket-types")).items.find(
+    (type) => type.id === bug.typeId,
+  )!;
+  const set = await send<TicketType>(admin, "PATCH", "/api/v1/ticket-types/" + bug.typeId, {
+    fieldIds: [...type.fieldIds, field.id],
+    documentFieldIds: [field.id],
+  });
+  expect(set.status, JSON.stringify(set.body)).toBe(200);
+  expect(set.body.documentFieldIds).toEqual([field.id]);
+  const path = "/api/v1/tickets/" + bug.key;
+  const current = () => get<Ticket>(admin, path);
+  expect((await current()).documentBindings).toEqual({ [field.key]: false });
+  expect(
+    (await send(admin, "POST", path + "/uploads", { name: "t.png", size: PNG.length, purpose: "unconfigured" })).status,
+  ).toBe(400);
+  const started = await send<UploadSession>(admin, "POST", path + "/uploads", {
+    name: "t.png",
+    size: PNG.length,
+    purpose: field.key,
+  });
+  expect(started.status).toBe(201);
+  const file = (await chunk(admin, started.body.id, 0, PNG)).body.attachment!;
+  expect(file.purpose).toBe(field.key);
+  expect((await current()).documentBindings).toEqual({ [field.key]: true });
+  expect((await current()).values[field.key]).toBeUndefined();
+  expect((await send(admin, "DELETE", file.url)).status).toBe(204);
+  expect((await current()).documentBindings).toEqual({ [field.key]: false });
+  const link = await send<{ items: { id: string; purpose: string }[] }>(admin, "POST", path + "/web-links", {
+    url: "https://manual.example.invalid/doc",
+    title: "Plan",
+    purpose: field.key,
+  });
+  expect(link.status, JSON.stringify(link.body)).toBe(200);
+  expect(link.body.items[0]?.purpose).toBe(field.key);
+  expect((await current()).documentBindings).toEqual({ [field.key]: true });
+  expect((await send(admin, "DELETE", "/api/v1/web-links/" + link.body.items[0]!.id)).status).toBe(200);
+  expect((await current()).documentBindings).toEqual({ [field.key]: false });
 });

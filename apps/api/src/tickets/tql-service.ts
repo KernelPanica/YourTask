@@ -1,4 +1,6 @@
+import { json, placeholders } from "../ticket-types/common.js";
 import { randomUUID } from "node:crypto";
+import { DESCRIPTION_SECTIONS } from "../access/field-masks.js";
 import { isPostgresDatabase } from "../db/capabilities.js";
 import { jsonEach } from "../db/product-sql.js";
 import { filterSeries, mapSeries } from "../db/series.js";
@@ -143,7 +145,12 @@ export function tqlService(db: Database, tickets: TicketService) {
             !!options.batch,
           )
         : null;
-    const fromBase = `FROM tickets t WHERE +t.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id) AND ${archived} AND ${visibleSql(viewer, "t.is_test")}
+    // Redirect sources are unique and non-null. PostgreSQL can hash the small
+    // source set once instead of probing its primary key for every text hit.
+    const canonical = postgres
+      ? "t.id NOT IN (SELECT source_id FROM ticket_redirects)"
+      : "NOT EXISTS (SELECT 1 FROM ticket_redirects r WHERE r.source_id = t.id)";
+    const fromBase = `FROM tickets t WHERE +t.deleted_at IS NULL AND ${canonical} AND ${archived} AND ${visibleSql(viewer, "t.is_test")}
            ${space ? "AND t.space_id = ?" : ""} AND (${condition.sql})
            ${readScope ? `AND (${readScope.sql})` : ""}`;
     const params = [...(space ? [space] : []), ...condition.params, ...(readScope?.params ?? [])];
@@ -172,11 +179,10 @@ export function tqlService(db: Database, tickets: TicketService) {
       let result = cacheKey === undefined ? undefined : recentPages.get(cacheKey);
       if (!result) {
         const read = async () => {
-          // PostgreSQL would evaluate the entire text / membership predicate twice.
-          // Count on the page query instead. Off the end, recover the actual total.
-          // For a small search page spool only the unique bigint in the window.
-          // Large pages (e.g. the board) cost more if we look up every ID again.
-          const byNumber = postgres && query.orderBy.length === 0 && limit <= 200;
+          // A separate count repeats the full membership and text predicates. Use the unique
+          // ticket number in the window, then look up only the requested rows. Retain the
+          // normal large-page path for boards and custom sorting, including title-only rules.
+          const byNumber = query.orderBy.length === 0 && limit <= 200;
           const pageSql = byNumber
             ? `SELECT ticket.id, selected.total FROM (
                  SELECT t.number, count(*) OVER () AS total ${from} ORDER BY ${orderSql} LIMIT ? OFFSET ?
@@ -189,7 +195,7 @@ export function tqlService(db: Database, tickets: TicketService) {
           }[];
           const total =
             page[0]?.total ??
-            (postgres && !offset && limit > 0
+            ((postgres || byNumber) && !offset && limit > 0
               ? 0
               : ((await db.prepare(`SELECT count(*) AS total ${from}`).get(...pageParams)) as { total: number }).total);
           const hiddenDone = oldDone
@@ -214,17 +220,21 @@ export function tqlService(db: Database, tickets: TicketService) {
     // ACLs cannot always be expressed in SQL. Stream narrow candidate batches and keep
     // only the requested page's rights; never retain every candidate or full ticket row.
     const filtered = query.where !== null;
-    const maskCache = new Map<string, boolean>();
-    const masked = async (acc: TicketAccess) => {
+    const maskCache = new Map<string, Set<string>>();
+    const sectionKeys = new Map<string, string[]>();
+    const masked = async (id: string, acc: TicketAccess) => {
       if (!compile.usedCustom.size) return false;
       const key = [...acc.profiles].sort().join(",");
-      let hit = maskCache.get(key);
-      if (hit === undefined) {
-        const hidden = await access.maskedFields(acc.profiles);
-        hit = [...compile.usedCustom].some((field) => hidden.has(field));
-        maskCache.set(key, hit);
+      let hidden = maskCache.get(key);
+      if (!hidden) {
+        hidden = await access.maskedFields(acc.profiles);
+        maskCache.set(key, hidden);
       }
-      return hit;
+      return [...compile.usedCustom].some((field) =>
+        field === DESCRIPTION_SECTIONS
+          ? (sectionKeys.get(id) ?? []).some((section) => hidden.has(section))
+          : hidden.has(field),
+      );
     };
     const usesAbsenceReason = compile.usedCustom.has(ABSENCE_REASON);
     const scan = () =>
@@ -237,7 +247,17 @@ export function tqlService(db: Database, tickets: TicketService) {
         doneBefore: options.doneBefore,
         page: options.page,
         visit: options.visit,
-        evaluate: (ids) => access.evaluateMany(viewer, ids, ctx),
+        evaluate: async (ids) => {
+          sectionKeys.clear();
+          if (compile.usedCustom.has(DESCRIPTION_SECTIONS) && ids.length) {
+            const rows = (await db
+              .prepare(`SELECT id,description_sections FROM tickets WHERE id IN (${placeholders(ids)})`)
+              .all(...ids)) as { id: string; description_sections: string }[];
+            for (const row of rows)
+              sectionKeys.set(row.id, Object.keys(json<Record<string, string>>(row.description_sections, {})));
+          }
+          return access.evaluateMany(viewer, ids, ctx);
+        },
         accepts: async (id, typeId, acc) => {
           if (acc.level === "none" || ((filtered || options.fullOnly) && acc.level !== "full")) return false;
           if (
@@ -246,7 +266,7 @@ export function tqlService(db: Database, tickets: TicketService) {
             !(await canReadAbsenceReason(db, viewer, id, acc.rights))
           )
             return false;
-          return !(await masked(acc));
+          return !(await masked(id, acc));
         },
       });
     return options.batch ? options.batch.scan(scan) : scan();
@@ -277,7 +297,7 @@ export function tqlService(db: Database, tickets: TicketService) {
     }
     const rows = (await db
       .prepare(
-        `SELECT t.id, t.type_id, ${predicates
+        `SELECT t.id, t.type_id, t.description_sections, ${predicates
           .map(({ condition }, i) => `CASE WHEN (${condition.sql}) THEN 1 ELSE 0 END AS hit_${i}`)
           .join(", ")}
        FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value ORDER BY j.key`,
@@ -300,7 +320,16 @@ export function tqlService(db: Database, tickets: TicketService) {
       const hidden = masks.get([...acc.profiles].sort().join(","))!;
       for (const [i, predicate] of predicates.entries()) {
         if (!row[`hit_${i}`] || (predicate.filtered && acc.level !== "full")) continue;
-        if ([...predicate.fields].some((field) => hidden.has(field))) continue;
+        if (
+          [...predicate.fields].some((field) =>
+            field === DESCRIPTION_SECTIONS
+              ? Object.keys(json<Record<string, string>>(row.description_sections as string, {})).some((section) =>
+                  hidden.has(section),
+                )
+              : hidden.has(field),
+          )
+        )
+          continue;
         if (
           predicate.fields.has(ABSENCE_REASON) &&
           row.type_id === ABSENCE_TYPE_ID &&
@@ -461,7 +490,7 @@ export function tqlService(db: Database, tickets: TicketService) {
           `SELECT f.*, u.name AS owner_name, s.id IS NOT NULL AS subscribed
            FROM saved_filters f LEFT JOIN users u ON u.id = f.owner_id
            LEFT JOIN filter_subscriptions s ON s.filter_id = f.id AND s.user_id = ?
-           WHERE ${visibleSql(viewer, "f.is_test")} AND (f.owner_id = ? OR f.shared = 1)
+           WHERE f.dashboard_widgets IS NULL AND ${visibleSql(viewer, "f.is_test")} AND (f.owner_id = ? OR f.shared = 1)
              ${spaceId ? "AND (f.space_id = ? OR f.shared = 0)" : ""}
              ${filterId ? "AND f.id = ?" : ""}
            ORDER BY f.shared DESC, lower(f.name)`,
@@ -469,6 +498,7 @@ export function tqlService(db: Database, tickets: TicketService) {
         .all(viewer.id, viewer.id, ...(spaceId ? [spaceId] : []), ...(filterId ? [filterId] : []))) as FilterRow[];
       return await mapSeries(
         await filterSeries(rows, async (row) => {
+          if (row.space_id && ctx.deletedSpaces?.has(row.space_id)) return false;
           if (!row.shared || !row.space_id) return row.owner_id === viewer.id;
           try {
             await requireVisibleSpace(db, viewer, row.space_id);
@@ -506,7 +536,9 @@ export function tqlService(db: Database, tickets: TicketService) {
       } else if (spaceId) await requireVisibleSpace(db, viewer, spaceId);
       const now = Date.now();
       if (id) {
-        const current = (await db.prepare("SELECT * FROM saved_filters WHERE id = ?").get(id)) as FilterRow | undefined;
+        const current = (await db
+          .prepare("SELECT * FROM saved_filters WHERE id = ? AND dashboard_widgets IS NULL")
+          .get(id)) as FilterRow | undefined;
         if (!current || !(await toFilter(viewer, { ...current, owner_name: null }, ctx)).canEdit) {
           throw new AppError(404, "not_found", "Filter not found");
         }
@@ -528,7 +560,9 @@ export function tqlService(db: Database, tickets: TicketService) {
     },
 
     async deleteFilter(viewer: UserRow, id: string) {
-      const current = (await db.prepare("SELECT * FROM saved_filters WHERE id = ?").get(id)) as FilterRow | undefined;
+      const current = (await db
+        .prepare("SELECT * FROM saved_filters WHERE id = ? AND dashboard_widgets IS NULL")
+        .get(id)) as FilterRow | undefined;
       if (
         !current ||
         !(await toFilter(viewer, { ...current, owner_name: null }, await access.context(viewer))).canEdit
@@ -563,7 +597,8 @@ export function tqlService(db: Database, tickets: TicketService) {
       spaceId: row.space_id,
       shared: row.shared === 1,
       owner: row.owner_id ? { id: row.owner_id, name: row.owner_name ?? "" } : null,
-      canEdit: own || admin || viewer.role === "superadmin",
+      canEdit:
+        !(row.space_id && ctx.deletedSpaces?.has(row.space_id)) && (own || admin || viewer.role === "superadmin"),
       updatedAt: new Date(row.updated_at).toISOString(),
       subscribed: Boolean(row.subscribed),
     };

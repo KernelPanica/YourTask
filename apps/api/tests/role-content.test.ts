@@ -156,10 +156,14 @@ test("past authorship does not expose content after ticket access is revoked", a
   expect((await attachments(admin))[0]?.id).toBe(file.id);
 });
 
-test("members may archive and restore, observers cannot restore after a role change", async () => {
+test("only administrators can archive and restore, including after a role change", async () => {
   const path = "/api/v1/tickets/" + ticket.key;
   const asMember = (await author.request("GET", path)).json<Ticket>();
-  expect(asMember.permissions).toMatchObject({ status: true, archive: true, trash: false });
+  expect(asMember.permissions).toMatchObject({ status: true, archive: false, trash: false });
+  expect(
+    (await write(author, "POST", path + "/archive", { version: ticket.version, reason: "postponed" })).statusCode,
+  ).toBe(403);
+  await role("profile-space-admin");
   const archived = await write(author, "POST", path + "/archive", { version: ticket.version, reason: "postponed" });
   expect(archived.statusCode).toBe(200);
   expect(archived.json<Ticket>().permissions).toMatchObject({ status: false, archive: true });
@@ -168,6 +172,8 @@ test("members may archive and restore, observers cannot restore after a role cha
   expect((await write(author, "POST", path + "/unarchive", { version })).statusCode).toBe(403);
   await role("profile-member");
   expect((await write(author, "POST", path + "/cancel", { version, reason: "wrong state" })).statusCode).toBe(409);
+  expect((await write(author, "POST", path + "/unarchive", { version })).statusCode).toBe(403);
+  await role("profile-space-admin");
   const restored = await write(author, "POST", path + "/unarchive", { version });
   expect(restored.statusCode).toBe(200);
   expect(restored.json<Ticket>()).toMatchObject({

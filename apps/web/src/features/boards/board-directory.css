@@ -1,0 +1,57 @@
+.board-directory {
+  min-width: 0;
+}
+.board-directory__list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.board-directory__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-block-end: 1px solid var(--color-border);
+}
+.board-directory__item > div:first-child {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.board-directory__item a {
+  overflow-wrap: anywhere;
+}
+.board-directory__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.board-directory__groups,
+.board-directory__preferences {
+  margin-block: var(--space-4);
+}
+.board-directory__groups {
+  display: grid;
+  gap: var(--space-5);
+}
+.board-directory__groups header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.board-directory__preferences[open] {
+  display: grid;
+  gap: var(--space-3);
+}
+.app-navigation__recent-label {
+  padding-inline: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}

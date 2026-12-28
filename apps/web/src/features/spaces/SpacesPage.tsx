@@ -1,3 +1,4 @@
+import { DeletedSpaces } from "./DeletedSpaces";
 import { StudioIcon } from "../../components/StudioIcon";
 import "./studio-spaces.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -136,6 +137,7 @@ export function SpacesPage() {
           ) : null}
         </ul>
       ) : null}
+      <DeletedSpaces />
       {isSuperadmin && mode ? (
         <Dialog
           initialFocus={fromTemplate ? templateSelect : nameInput}

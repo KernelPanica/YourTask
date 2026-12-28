@@ -1,4 +1,6 @@
-import { type TicketCreateInput } from "@yourtask/contracts";
+import { assertTypeCreationEnabled } from "./type-retirement.js";
+import { activateConditionalRules } from "./workflow-conditions.js";
+import { renderTemplateDescription, type Ticket, type TicketCreateInput } from "@yourtask/contracts";
 import { randomUUID } from "node:crypto";
 import { forbidden } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
@@ -8,7 +10,7 @@ import { AppError } from "../errors.js";
 import { schemeService } from "../ticket-types/schemes.js";
 import { typeService } from "../ticket-types/types.js";
 import {
-  ABSENCE_REASON,
+  validAbsenceCapacityValues,
   absenceManagers,
   absenceTitle,
   canManageAbsence,
@@ -19,6 +21,9 @@ import { historyService, type Change, type HistoryActor } from "./history.js";
 import { numberingService } from "./numbering.js";
 import type { TicketMutation } from "./ticket-mutation.js";
 import { type TicketRow } from "./ticket-row.js";
+
+/** Only a resolved server-side original may supply frozen field bindings. */
+export type CreationOrigin = string | { clonedFrom: Pick<Ticket, "key" | "descriptionSections"> };
 import { treeStore } from "./tree.js";
 
 interface InsertionContext {
@@ -48,10 +53,13 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
     input: TicketCreateInput,
     spaceId: string,
     managedTeams: string[] | null,
-    detail?: string,
+    origin?: CreationOrigin,
     initialTeamId?: string,
   ) {
+    const original = typeof origin === "object" ? origin.clonedFrom : undefined;
+    const detail = typeof origin === "string" ? origin : original ? `Cloned from ${original.key}` : undefined;
     const type = await types.visibleType(viewer, input.typeId);
+    await assertTypeCreationEnabled(db, type.id);
     const absence = isAbsenceType(type.id);
     const absencePerson = input.people?.assigneeIds ?? [viewer.id];
     if (absence) {
@@ -61,7 +69,7 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
       validateAbsencePeriod(input.startDate, input.endDate);
       if (input.parentKey || input.childKey)
         throw new AppError(400, "validation_failed", "Absences are standalone tickets");
-      if (Object.keys(input.values ?? {}).some((key) => key !== ABSENCE_REASON))
+      if (!validAbsenceCapacityValues(db, input.values, { startDate: input.startDate, endDate: input.endDate }))
         throw new AppError(400, "validation_failed", "Use the absence reason field");
     } else if (input.startDate !== undefined || input.endDate !== undefined || input.people || input.values) {
       throw new AppError(400, "validation_failed", "Creation fields are only supported for an absence");
@@ -75,7 +83,8 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
           )?.id
         : undefined;
     const templateId = input.templateId ?? defaultTemplate;
-    const template = templateId ? await types.template(viewer, templateId) : null;
+    const resolved = templateId ? await types.resolveTemplate(viewer, templateId) : null;
+    const template = resolved?.template;
     if (template && template.typeId !== type.id) {
       throw new AppError(400, "validation_failed", "The template belongs to another type", [
         { field: "templateId", message: "choose a template of this type" },
@@ -95,14 +104,24 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
     if (!first) throw new AppError(409, "conflict", "The type has no statuses");
     if (absence && first.category !== "queue")
       throw new AppError(422, "validation_failed", "Absences must start as planned");
+    // Preserve an explicit description, including an intentionally empty string.
+    const { description, sectionValues, descriptionSections } = renderTemplateDescription(
+      absence ? "" : (input.description ?? template?.description ?? ""),
+      template?.values ?? {},
+      !absence && input.description === undefined ? (resolved?.sectionFields ?? []) : [],
+    );
+    if (description.length > 100_000 || Object.values(sectionValues).some((value) => String(value).length > 5000))
+      throw new AppError(400, "validation_failed", "Template description exceeds the ticket field limit", [
+        { field: "description", message: "use up to 100000 characters with at most 5000 per linked field" },
+      ]);
     const id = randomUUID();
     const now = Date.now();
     const number = await nextNumber();
     const row = (await db
       .prepare(
         `INSERT INTO tickets (id, number, key, space_id, type_id, status_id, title, description, checklist, field_values,
-         is_test, created_by, updated_by, created_at, updated_at, status_changed_at, root_position, start_date, end_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+         is_test, created_by, updated_by, created_at, updated_at, status_changed_at, root_position, start_date, end_date, description_sections, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         id,
@@ -112,7 +131,7 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
         type.id,
         first.id,
         absence ? await absenceTitle(db, absencePerson[0]!, input.startDate!, input.endDate!) : input.title.trim(),
-        absence ? "" : (input.description ?? template?.description ?? ""),
+        description,
         JSON.stringify(
           absence ? [] : (template?.checklist ?? []).map((text) => ({ id: randomUUID(), text, done: false })),
         ),
@@ -121,6 +140,7 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
             ? await types.checkValues(viewer, type.id, input.values ?? {})
             : {
                 ...(template?.values ?? {}),
+                ...sectionValues,
                 ...(type.key === "build" ? { coordinator: viewer.id } : {}),
                 ...(initialTeamId ? await types.checkValues(viewer, type.id, { team: initialTeamId }) : {}),
               },
@@ -134,6 +154,8 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
         await numbering.rootPosition(spaceId),
         absence ? input.startDate : null,
         absence ? input.endDate : null,
+        JSON.stringify(original ? (original.descriptionSections ?? {}) : descriptionSections),
+        JSON.stringify(template?.tags ?? []),
       )) as TicketRow;
     await tree.addNode(id);
     if (absence) {
@@ -141,6 +163,7 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
       await writePeople(id, "watcher", await absenceManagers(db, absencePerson[0]!));
     }
     const ticket = await snapshot(row, viewer);
+    await activateConditionalRules(db, ticket);
     const changes: Change[] = await history.diff(null, ticket);
     if (template)
       changes.splice(1, 0, { field: "template", from: null, to: { raw: template.id, text: template.name } });

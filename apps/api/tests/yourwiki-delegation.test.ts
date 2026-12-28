@@ -1,3 +1,4 @@
+import { IdentityProviderError } from "../src/auth/provider.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { OidcYourSpace } from "../src/auth/oidc-provider.js";
 import { SignInAgainError, YourWikiApi } from "../src/integrations/yourwiki.js";
@@ -60,7 +61,7 @@ describe("Wiki token exchange", () => {
     { expires_in: 0.5 },
     { expires_in: "60" },
   ])("rejects malformed or overprivileged response %j", async (invalid) => {
-    await expect(space(invalid).provider.wikiAccessToken("session")).rejects.toThrow();
+    await expect(space(invalid).provider.wikiAccessToken("session")).rejects.toMatchObject({ rejected: false });
   });
   test("rejects a token endpoint on another origin before sending a session token", async () => {
     const { provider, fetcher } = space({}, "https://other.example/oauth/token");
@@ -89,7 +90,7 @@ test("Wiki calls use a new delegated token and internal API origin, retaining pu
   expect(wiki.owns("http://127.0.0.1:8080/documents/doc")).toBe(false);
   await wiki.document("doc", { token: "alice", subject: "a" });
   await wiki.resolve("https://wiki.example/documents/doc", { token: "bob", subject: "b" });
-  await wiki.requestAccess("https://wiki.example/documents/doc", "Please", { token: "alice", subject: "a" });
+  await wiki.document("doc", { token: "alice", subject: "a" });
   expect(exchange.mock.calls.map(([token]) => token)).toEqual(["alice", "bob", "alice"]);
   expect(fetcher.mock.calls[0]).toEqual([
     "http://127.0.0.1:8080/api/internal/integrations/documents/doc",
@@ -99,7 +100,7 @@ test("Wiki calls use a new delegated token and internal API origin, retaining pu
       headers: expect.objectContaining({ authorization: "Bearer delegated-alice" }),
     }),
   ]);
-  exchange.mockRejectedValueOnce(new Error("denied"));
+  exchange.mockRejectedValueOnce(new IdentityProviderError("denied", true));
   await expect(wiki.document("doc", { token: "alice", subject: "a" })).rejects.toThrow(SignInAgainError);
   await expect(wiki.document("doc", { token: null, subject: "a" })).rejects.toThrow(SignInAgainError);
   expect(fetcher).toHaveBeenCalledTimes(3);
@@ -130,9 +131,45 @@ test("Wiki rejections never retry with the ordinary session token", async () => 
   const fetcher = vi.fn(async () => new Response(null, { status: 401 }));
   vi.stubGlobal("fetch", fetcher);
   const wiki = new YourWikiApi("https://wiki.example", 3000, { accessToken: async () => "delegated" });
-  await expect(wiki.document("doc", { token: "ordinary", subject: "a" })).rejects.toThrow(SignInAgainError);
+  await expect(wiki.document("doc", { token: "ordinary", subject: "a" })).rejects.toMatchObject({
+    status: 502,
+    code: "integration_unavailable",
+  });
   expect(fetcher).toHaveBeenCalledTimes(1);
   const unconfigured = new YourWikiApi("https://wiki.example");
-  await expect(unconfigured.document("doc", { token: "ordinary", subject: "a" })).rejects.toThrow(SignInAgainError);
+  await expect(unconfigured.document("doc", { token: "ordinary", subject: "a" })).rejects.toMatchObject({
+    status: 502,
+    code: "integration_unavailable",
+  });
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test.each([new Error("network down"), new IdentityProviderError("provider unavailable", false)])(
+  "delegation outage never asks a valid session to sign in again: %s",
+  async (failure) => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const wiki = new YourWikiApi("https://wiki.example", 3000, {
+      accessToken: async () => {
+        throw failure;
+      },
+    });
+    await expect(wiki.document("doc", { token: "valid-session", subject: "a" })).rejects.toMatchObject({
+      status: 502,
+      code: "integration_unavailable",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  ["invalid_grant", 400, true],
+  ["invalid_token", 401, true],
+  ["invalid_client", 401, false],
+  ["invalid_request", 400, false],
+  ["server_error", 503, false],
+] as const)("Wiki exchange error %s is classified without a false session expiry", async (error, status, rejected) => {
+  await expect(space({ error }, undefined, status).provider.wikiAccessToken("session")).rejects.toMatchObject({
+    rejected,
+  });
 });

@@ -10,7 +10,7 @@ async function signIn(page: Page, login: string) {
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
   await expect(page.locator(".app-shell")).toBeVisible();
   await useRussianLocale(page);
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.locator(".app-shell")).toBeVisible();
 }
 
 async function api<T>(page: Page, method: string, path: string, body?: unknown): Promise<T> {
@@ -71,6 +71,7 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
   await page.getByRole("button", { name: "Отправить" }).click();
   await expect(page.locator(".comment").getByRole("link", { name: sixth })).toBeVisible();
 
+  await page.locator(".relations").getByRole("button", { name: "Показать все (10)", exact: true }).click();
   // Вставка двух задач в середину: перед пятым шагом, одной строкой в карточке эпика.
   for (const title of ["Срочный фикс", "Ревью"]) {
     if (!(await page.getByRole("form", { name: /^Дочерняя карточка для .+/ }).isVisible())) {
@@ -81,7 +82,7 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
     await form.getByRole("option", { name: new RegExp(keys[4] as string) }).click();
     await form.getByRole("textbox", { name: "Название", exact: true }).fill(title);
     await form.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
-    await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
+    await expect(page.getByRole("list", { name: /^Дети ·/ }).getByText(title, { exact: true })).toBeVisible();
   }
 
   // Номера пересчитаны: вставленные — 1.5 и 1.6, бывший 1.5 стал 1.7, шестой шаг — 1.8.

@@ -84,12 +84,52 @@ test("only a valid short-lived assertion from YourDash selects the linked viewer
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.json()).toEqual({
       items: [
-        { id: "dash-viewer", subject: "linked-dash-viewer", name: "Viewer", wipLimit: null, teams: [], guilds: [] },
+        {
+          id: "dash-viewer",
+          subject: "linked-dash-viewer",
+          name: "Viewer",
+          wipLimit: null,
+          teams: [],
+          guilds: [],
+          membership: expect.objectContaining({ coverageFrom: expect.any(String), intervals: [] }),
+        },
       ],
     });
 
     await app.db.prepare("UPDATE users SET deactivated_at = 1 WHERE id = 'dash-viewer'").run();
     expect((await request(assertion())).statusCode).toBe(403);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Core membership in delegated responses follows only the configured space ID and current personal grants", async () => {
+  const app = await createTestApp({ yourDashDelegationPublicKey: publicKey, coreSpaceId: "space-core" });
+  try {
+    await app.db.prepare("UPDATE users SET is_test=0 WHERE yourspace_subject IN ('ys-test-admin','ys-test-ben')").run();
+    const { user: admin } = await signIn(app, { login: "admin" });
+    const { user: ben } = await signIn(app, { login: "ben" });
+    const id = (await ben.request("GET", "/api/v1/me")).json().user.id;
+    // Seed fixtures include personal test roles. Start with only ambient access for both users.
+    await app.db
+      .prepare(
+        "DELETE FROM access_grants WHERE space_id='space-core' AND subject_kind='person' AND subject_id IN (SELECT id FROM users WHERE yourspace_subject IN ('ys-test-admin','ys-test-ben'))",
+      )
+      .run();
+    const projected = async (sub: string) => {
+      const result = await app.inject({ url: endpoint, headers: { authorization: assertion({ sub }) } });
+      expect(result.statusCode, result.body).toBe(200);
+      return result.json().items.find((row: { subject: string }) => row.subject === sub)?.coreMembership;
+    };
+    expect(await projected("ys-test-admin")).toMatchObject({ spaceId: "space-core", current: false });
+    await grantManagement(admin, id, "profile-team-pm", "space-core");
+    expect(await projected("ys-test-ben")).toMatchObject({ spaceId: "space-core", current: true });
+    await app.db.prepare("UPDATE spaces SET name='Renamed project' WHERE id='space-core'").run();
+    expect(await projected("ys-test-ben")).toEqual({
+      spaceId: "space-core",
+      spaceName: "Renamed project",
+      current: true,
+    });
   } finally {
     await app.close();
   }
@@ -151,6 +191,12 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
         headers: { authorization, "x-viewer-sub": "ys-test-admin" },
       });
     const result = await dash("tickets?q=DashAudit");
+    expect(result.json().canExportReport).toBe(false);
+    const permitted = await dash(
+      "tickets?q=DashAudit",
+      assertion({ sub: "ys-test-admin", aud: "urn:yourtask:yourdash:work", scope: "work:read" }),
+    );
+    expect(permitted.json().canExportReport).toBe(true);
     expect(result.statusCode, result.body).toBe(200);
     expect(result.headers["cache-control"]).toBe("no-store");
     const normalSearch = await ben.request("GET", "/api/v1/search?q=DashAudit");
@@ -328,13 +374,27 @@ test("activity reads one bounded ACL snapshot, excludes hidden aliases and refre
       },
     });
     expect(statuses.statusCode, statuses.body).toBe(200);
-    expect(statuses.json()).toMatchObject({ view: "status", total: 20 });
-    expect(statuses.json().items).toEqual(
-      legacy.json().items.map(({ key, titleOnly, status }: { key: string; titleOnly: boolean; status: unknown }) => ({
-        key,
-        titleOnly,
-        status,
-      })),
+    const snapshot = statuses.json();
+    expect(snapshot).toMatchObject({ view: "status", total: 20, complexityFields: expect.any(Array) });
+    expect(new Date(snapshot.asOf).toISOString()).toBe(snapshot.asOf);
+    expect(snapshot.items).toEqual(
+      legacy
+        .json()
+        .items.map(({ key, titleOnly, status }: { key: string; titleOnly: boolean; status: { items: object[] } }) =>
+          titleOnly
+            ? { key, titleOnly }
+            : {
+                key,
+                titleOnly,
+                status: {
+                  ...status,
+                  items: status.items.map((item) => ({ ...item, waiting: expect.any(Boolean) })),
+                  wipIncluded: true,
+                  asOf: snapshot.asOf,
+                  sizeValues: {},
+                },
+              },
+        ),
     );
     expect(statuses.body).not.toContain("public.marker");
     expect(statuses.body).not.toContain("detail");
@@ -460,3 +520,117 @@ test("a single authorized activity report keeps one snapshot across chunks, incl
     await app.close();
   }
 }, 30000);
+
+test("Dash date writes require a distinct scope, preserve Task ACL, history and optimistic concurrency", async () => {
+  const app = await createTestApp({ yourDashDelegationPublicKey: publicKey });
+  try {
+    await app.db.prepare("UPDATE users SET is_test=0 WHERE yourspace_subject IN ('ys-test-admin','ys-test-ben')").run();
+    const admin = (await signIn(app, { login: "admin" })).user;
+    const ben = (await signIn(app, { login: "ben" })).user;
+    const id = (await ben.request("GET", "/api/v1/me")).json().user.id;
+    await grantManagement(admin, id, "profile-team-pm", "space-core");
+    const create = await admin.request(
+      "POST",
+      "/api/v1/tickets",
+      { title: "Dash dates", spaceId: "space-core", typeId: "type-task" },
+      await csrf(admin),
+    );
+    expect(create.statusCode, create.body).toBe(201);
+    const ticket = create.json<Ticket>();
+    const write = assertion({ sub: "ys-test-admin", aud: "urn:yourtask:yourdash:work-write", scope: "work:write" });
+    const read = assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work", scope: "work:read" });
+    const payload = { version: ticket.version, startDate: "2026-12-28", endDate: "2027-01-06" };
+    const change = (authorization = write, body = payload) =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/v1/integrations/yourdash/tickets/${ticket.key}/dates`,
+        headers: { authorization },
+        payload: body,
+      });
+    expect((await change(read)).statusCode).toBe(401);
+    expect(
+      (await change(assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work-write", scope: "work:write" })))
+        .statusCode,
+    ).toBe(403);
+    const changed = await change();
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json()).toMatchObject({
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      version: ticket.version + 1,
+    });
+    expect((await change()).statusCode).toBe(409);
+    const detail = await ben.request("GET", `/api/v1/tickets/${ticket.key}`);
+    expect(detail.json()).toMatchObject({ startDate: payload.startDate, endDate: payload.endDate });
+    const history = await admin.request("GET", `/api/v1/tickets/${ticket.key}/history`);
+    expect(
+      history
+        .json()
+        .items.some((entry: { field: string }) => entry.field === "startDate" || entry.field === "start_date"),
+    ).toBe(true);
+    const command = (payload: Record<string, unknown>, authorization = write) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/integrations/yourdash/commands",
+        headers: { authorization },
+        payload,
+      });
+    const creating = { action: "create", spaceId: "space-core", typeId: "type-task", title: "Created from Dash" };
+    expect((await command(creating, read)).statusCode).toBe(401);
+    const created = await command(creating);
+    expect(created.statusCode, created.body).toBe(200);
+    const parent = created.json<Ticket>();
+    const attached = await command({ action: "parent", key: ticket.key, parentKey: parent.key });
+    expect(attached.statusCode, attached.body).toBe(200);
+    const cycle = await command({ action: "parent", key: parent.key, parentKey: ticket.key });
+    expect(cycle.statusCode).toBe(422);
+    const current = (await admin.request("GET", `/api/v1/tickets/${ticket.key}`)).json<Ticket>();
+    const assigned = await command({ action: "assign", key: ticket.key, version: current.version, assigneeIds: [id] });
+    expect(assigned.statusCode, assigned.body).toBe(200);
+    expect(assigned.json().people.assignees.map((person: { id: string }) => person.id)).toContain(id);
+    const sibling = await command({ ...creating, title: "Sibling", parentKey: parent.key });
+    expect(sibling.statusCode, sibling.body).toBe(200);
+    const ordered = await command({
+      action: "order",
+      key: ticket.key,
+      parentKey: parent.key,
+      beforeKey: sibling.json().key,
+    });
+    expect(ordered.statusCode, ordered.body).toBe(200);
+    const parentView = (await admin.request("GET", `/api/v1/tickets/${parent.key}`)).json<Ticket>();
+    expect(parentView.relations.children.map((child) => (child.available ? child.key : null))).toEqual([
+      ticket.key,
+      sibling.json().key,
+    ]);
+    expect((await command({ action: "order", key: ticket.key, parentKey: null, beforeKey: null })).statusCode).toBe(
+      400,
+    );
+    const unparented = await command({ action: "parent-remove", key: ticket.key, parentKey: parent.key });
+    expect(unparented.statusCode, unparented.body).toBe(200);
+    expect(unparented.json().relations.parents).toEqual([]);
+    const dependency = await command({ action: "dependency", key: ticket.key, targetKey: sibling.json().key });
+    expect(dependency.statusCode, dependency.body).toBe(200);
+    const link = dependency.json<Ticket>().relations.links.find((link) => link.typeKey === "blocks");
+    expect(link?.ticket.available ? link.ticket.key : undefined).toBe(sibling.json().key);
+    const loop = await command({ action: "dependency", key: sibling.json().key, targetKey: ticket.key });
+    expect(loop.statusCode, loop.body).toBe(422);
+    expect((await command({ action: "dependency", key: ticket.key, targetKey: ticket.key })).statusCode).toBe(400);
+    const writeBen = assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work-write", scope: "work:write" });
+    expect([403, 404]).toContain(
+      (await command({ action: "parent-remove", key: sibling.json().key, parentKey: parent.key }, writeBen)).statusCode,
+    );
+    expect((await command({ action: "dependency-remove", key: parent.key, linkId: link!.id })).statusCode).toBe(404);
+    const removed = await command({ action: "dependency-remove", key: ticket.key, linkId: link!.id });
+    expect(removed.statusCode, removed.body).toBe(200);
+    expect(removed.json().relations.links).toEqual([]);
+    const newParent = await command({ ...creating, title: "Created parent from Dash", childKey: parent.key });
+    expect(newParent.statusCode, newParent.body).toBe(200);
+    const noBypass = await command({ ...creating, statusId: "done" });
+    expect(noBypass.statusCode).toBe(200);
+    expect(noBypass.json().statusId).toBe(ticket.statusId);
+    await app.db.prepare("UPDATE users SET deactivated_at=1 WHERE yourspace_subject='ys-test-admin'").run();
+    expect([403, 404]).toContain((await change(write, { ...payload, version: changed.json().version })).statusCode);
+  } finally {
+    await app.close();
+  }
+});

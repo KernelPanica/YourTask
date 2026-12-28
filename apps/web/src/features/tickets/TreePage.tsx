@@ -1,3 +1,6 @@
+import { usePackageSelection } from "../consolidation/package-selection";
+import { PackageSelectionBar } from "../consolidation/PackageSelectionBar";
+import { boardSelectionQuery } from "../boards/selection-query";
 import { creationSpaces } from "./creation-spaces";
 import { StudioIcon } from "../../components/StudioIcon";
 import { TicketTypeSelect } from "./TicketTypeSelect";
@@ -5,8 +8,16 @@ import { MechanicHint, useOnboardingCopy } from "../onboarding/MechanicHint";
 import { DotsSixVertical, LockSimple, Plus, Target } from "@phosphor-icons/react";
 import { useMemo, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import type { TicketTree, TreeNode } from "@yourtask/contracts";
-import { useMoveTickets, useSpace, useSpaces, useTicketTypes, useTree, useWrapTickets } from "../../api/hooks";
+import { checkTql, type TicketTree, type TreeNode } from "@yourtask/contracts";
+import {
+  useVocabulary,
+  useMoveTickets,
+  useSpace,
+  useSpaces,
+  useTicketTypes,
+  useTree,
+  useWrapTickets,
+} from "../../api/hooks";
 import { Badge, Button, Input } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
 import { useI18n } from "../../i18n";
@@ -27,14 +38,34 @@ export function TreePage() {
   const { slug = "" } = useParams();
   const [params] = useSearchParams();
   const root = params.get("root") ?? undefined;
+  const q = params.get("q") ?? "";
+  const queryScope = params.get("queryScope") === "filter" ? ("filter" as const) : undefined;
   const { t } = useI18n();
   const text = useOnboardingCopy();
   const space = useSpace(slug);
-  const tree = useTree(root ? { rootKey: root } : { spaceId: space.data?.id ?? "" });
+  const vocabulary = useVocabulary();
+  const packageQuery = (() => {
+    try {
+      const checked = q ? checkTql(q) : null;
+      if (
+        queryScope === "filter" ||
+        (checked?.ok && checked.query.where?.kind === "pred" && checked.query.where.name === "boardSelection")
+      )
+        return q;
+      return boardSelectionQuery(
+        root ? `branch(${JSON.stringify(root)})` : `space = ${JSON.stringify(space.data?.id ?? "")}`,
+        q,
+        vocabulary.data?.customFields.map((field) => field.key) ?? [],
+      );
+    } catch {
+      return undefined;
+    }
+  })();
+  const tree = useTree(root ? { rootKey: root, q } : { spaceId: space.data?.id ?? "", q, queryScope });
   return (
     <section className="page studio-tree-page">
       <PageHeader
-        back={root ? `/tickets/${root}` : `/spaces/${slug}`}
+        back={root ? `/tickets/${root}` : `/spaces/${slug}?tab=tickets${q ? `&q=${encodeURIComponent(q)}` : ""}`}
         description={t("tree.lead")}
         title={root ? t("tree.branchOf", { key: root }) : t("tree.title", { space: space.data?.name ?? "" })}
       />
@@ -43,7 +74,7 @@ export function TreePage() {
       {tree.data ? (
         <>
           <MechanicHint compact id="tree" />
-          <TreeView tree={tree.data} />
+          <TreeView tree={tree.data} query={packageQuery} />
           {!tree.data.roots.length ? (
             <div className="form-stack">
               <p className="ui-field__hint">{text.treeEmpty}</p>
@@ -62,7 +93,7 @@ export function TreePage() {
   );
 }
 
-function TreeView({ tree }: { tree: TicketTree }) {
+function TreeView({ tree, query }: { tree: TicketTree; query?: string | undefined }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const allowed = creationSpaces(useSpaces().data?.items);
@@ -89,9 +120,11 @@ function TreeView({ tree }: { tree: TicketTree }) {
     return seen;
   }, [tree]);
 
-  const selectedKeys = [...selected.keys()];
+  const packageSelection = usePackageSelection(query ?? tree.roots.join(","), query);
+  const selectedKeys = packageSelection.keys;
+  const occurrenceKnown = selectedKeys.every((key) => selected.has(key));
   const selection = useBulkSelection(selectedKeys);
-  const parents = new Set(selected.values());
+  const parents = new Set([...selected].filter(([key]) => selectedKeys.includes(key)).map(([, parent]) => parent));
   const commonParent = parents.size === 1 ? ([...parents][0] ?? null) : null;
   const error = move.error ?? wrap.error;
 
@@ -177,12 +210,13 @@ function TreeView({ tree }: { tree: TicketTree }) {
               {!node.titleOnly ? (
                 <input
                   aria-label={t("tree.select", { key: node.key })}
-                  checked={selected.has(node.key)}
+                  checked={packageSelection.selected(node.key)}
                   onChange={(event) => {
                     const next = new Map(selected);
                     if (event.target.checked) next.set(node.key as string, parentKey);
                     else next.delete(node.key as string);
                     setSelected(next);
+                    packageSelection.toggle(node.key as string);
                   }}
                   type="checkbox"
                 />
@@ -258,8 +292,24 @@ function TreeView({ tree }: { tree: TicketTree }) {
           wrap.reset();
         }}
       />
-      <BulkActions keys={selectedKeys} parent onClear={() => setSelected(new Map())} />
-      {selectedKeys.length ? (
+      <PackageSelectionBar
+        selection={packageSelection}
+        pageKeys={Object.values(tree.nodes)
+          .filter((node) => node.available && !node.titleOnly && node.key)
+          .map((node) => node.key!)}
+        queryAvailable={query !== undefined}
+      />
+      <BulkActions
+        keys={selectedKeys}
+        query={query}
+        selectionOverride={packageSelection.selection}
+        parent
+        onClear={() => {
+          setSelected(new Map());
+          packageSelection.clear();
+        }}
+      />
+      {selectedKeys.length && occurrenceKnown ? (
         <div className="tree-toolbar" role="region" aria-label={t("tree.selection")}>
           <form
             className="inline-form"
@@ -277,6 +327,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
                   onSuccess: () => {
                     setWrapTitle("");
                     setSelected(new Map());
+                    packageSelection.clear();
                   },
                 },
               );
@@ -319,6 +370,7 @@ function TreeView({ tree }: { tree: TicketTree }) {
                   onSuccess: () => {
                     setTarget("");
                     setSelected(new Map());
+                    packageSelection.clear();
                   },
                 },
               );

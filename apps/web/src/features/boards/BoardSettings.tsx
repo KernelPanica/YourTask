@@ -1,14 +1,17 @@
 import { automaticZoneColor } from "./BoardNavigation";
+import { boardZonePreview } from "./board-zone-preview";
+import "./board-zone-preview.css";
 import { ZoneStatuses } from "./ZoneStatuses";
 import { BoardCardSettings } from "./BoardCardSettings";
 import type { BoardPersonal } from "./board-personal";
 import { FilterTemplates } from "../search/FilterTemplates";
-import { useQueries } from "@tanstack/react-query";
-import type { StatusScheme } from "@yourtask/contracts";
+import { useQuery } from "@tanstack/react-query";
+import type { ZoneStatusList } from "@yourtask/contracts";
 import { api } from "../../api/client";
 import { Plus, Trash as TrashIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type FormEvent, type CSSProperties } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type CSSProperties } from "react";
+import { readUrl } from "./board-preferences";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   BOARD_CHIPS,
   BOARD_LANES,
@@ -20,7 +23,7 @@ import {
   type BoardZoneInput,
 } from "@yourtask/contracts";
 import { useDeleteBoard, useSetZones, useUpdateBoard, type LoadedBoard } from "../../api/boards";
-import { directoryKeys, useFields, useTicketTypes } from "../../api/hooks";
+import { directoryKeys, useFields } from "../../api/hooks";
 import { Banner, Button, Card, Disclosure, Dialog, Select, Tabs, TextField as Input } from "@yourworkspace/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { useErrorText } from "../directory/shared";
@@ -77,31 +80,49 @@ export function BoardSettings({
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [closeError, setCloseError] = useState<unknown>(null);
-  const types = useTicketTypes();
   const ownerSpaceId = board.owner.kind === "space" ? board.owner.spaceId : null;
-  const workflowCards = [...new Map(data.cards.map((card) => [`${card.typeId}:${card.spaceId}`, card])).values()];
-  const workflows = workflowCards.length
-    ? workflowCards.map((card) => ({ typeId: card.typeId, spaceId: card.spaceId }))
-    : (types.data?.items ?? []).map((type) => ({ typeId: type.id, spaceId: ownerSpaceId }));
-  const schemeQueries = useQueries({
-    queries: workflows
-      .filter(({ typeId, spaceId }) => !data.schemes?.[typeId + ":" + spaceId])
-      .map(({ typeId, spaceId }) => ({
-        enabled: section === "zones",
-        queryKey: [...directoryKeys.schemes, typeId, spaceId ?? "default"],
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          api<StatusScheme>(
-            `/api/v1/ticket-types/${encodeURIComponent(typeId)}/scheme${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ""}`,
-            { signal },
-          ),
-      })),
+  const schemeCatalog = useQuery({
+    enabled: section === "zones",
+    queryKey: [...directoryKeys.schemes, "zone-options", ownerSpaceId],
+    queryFn: ({ signal }) =>
+      api<{ items: ZoneStatusList[] }>(
+        "/api/v1/ticket-types/schemes/status-names" +
+          (ownerSpaceId ? "?spaceId=" + encodeURIComponent(ownerSpaceId) : ""),
+        { signal },
+      ),
   });
-  const statusNames = [
-    ...new Set([
-      ...Object.values(data.schemes ?? {}).flatMap((items) => items.map((item) => item.name)),
-      ...schemeQueries.flatMap((query) => query.data?.statuses.map((status) => status.name) ?? []),
-    ]),
-  ];
+  const { workflows, statusNames } = useMemo(() => {
+    const links = new Map<string, { typeId: string; typeName: string; spaceId: string | null }>();
+    const types = schemeCatalog.data?.items ?? [];
+    const presented = new Set(data.cards.map((card) => card.typeId));
+    const labels = new Map(types.map((type) => [type.typeId, type.typeName]));
+    const names = new Set<string>();
+    for (const type of types) {
+      // A personal board can span spaces. Use its visible cards' actual overrides when available.
+      if (!ownerSpaceId && presented.has(type.typeId)) continue;
+      links.set(type.typeId + ":" + ownerSpaceId, {
+        typeId: type.typeId,
+        typeName: type.typeName,
+        spaceId: ownerSpaceId,
+      });
+      for (const name of type.statuses) names.add(name);
+    }
+    for (const card of data.cards) {
+      if (links.has(card.scheme)) continue;
+      links.set(card.scheme, {
+        typeId: card.typeId,
+        typeName: labels.get(card.typeId) ?? card.typeKey ?? card.typeId,
+        spaceId: card.spaceId,
+      });
+      for (const state of data.schemes?.[card.scheme] ?? []) names.add(state.name);
+    }
+    return { workflows: [...links.values()], statusNames: [...names] };
+  }, [schemeCatalog.data, ownerSpaceId, data.cards, data.schemes]);
+  const [previewParams] = useSearchParams();
+  const preview = useMemo(
+    () => boardZonePreview(board.zones, zones, readUrl(data.prefs, previewParams), data.cards),
+    [board.zones, zones, data.prefs, data.cards, previewParams],
+  );
   const unmapped = statusNames.filter((status) => !zones.some((zone) => zone.statuses.includes(status)));
   const [saved, setSaved] = useState<"general" | "zones" | null>(null);
   const generalDirty = useRef(false);
@@ -489,48 +510,67 @@ export function BoardSettings({
                       description={unmapped.join(", ")}
                     />
                   ) : null}
-                  {types.isError || schemeQueries.some((query) => query.isError) ? (
+                  {schemeCatalog.isError ? (
                     <Banner
                       tone="error"
-                      title={errorText(types.error ?? schemeQueries.find((query) => query.isError)?.error)}
+                      title={errorText(schemeCatalog.error)}
                       actions={
-                        <Button
-                          onClick={() => {
-                            void types.refetch();
-                            schemeQueries.forEach((query) => void query.refetch());
-                          }}
-                        >
+                        <Button onClick={() => void schemeCatalog.refetch()}>
                           {locale === "ru" ? "Повторить загрузку схем" : "Retry schemes"}
                         </Button>
                       }
                     />
+                  ) : schemeCatalog.isPending ? (
+                    <p role="status">{locale === "ru" ? "Загрузка статусов…" : "Loading statuses…"}</p>
                   ) : null}
-                  <div className="board-settings__schemes">
-                    {workflows.map((card) => (
-                      <Link
-                        key={`${card.typeId}:${card.spaceId}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        to={`/types/${encodeURIComponent(card.typeId)}/scheme${card.spaceId ? "?space=" + encodeURIComponent(card.spaceId) : ""}`}
-                      >
-                        {locale === "ru" ? "Схема" : "Scheme"}:{" "}
-                        {types.data?.items.find((type) => type.id === card.typeId)?.name ?? card.typeId}
-                        {card.spaceId && board.owner.kind === "space" && board.owner.spaceId === card.spaceId
-                          ? ` · ${board.owner.spaceName}`
-                          : ""}
-                      </Link>
-                    ))}
-                    {!workflows.length ? (
-                      <p className="board-hint">
-                        {locale === "ru"
-                          ? "Нет карточек для определения применимой схемы. Существующие статусы сохранены."
-                          : "No tickets identify an applicable scheme. Existing statuses are preserved."}
-                      </p>
-                    ) : null}
-                  </div>
+                  {workflows.length > 0 && (
+                    <Disclosure
+                      className="board-options"
+                      label={(locale === "ru" ? "Схемы статусов" : "Status schemes") + " · " + workflows.length}
+                    >
+                      <div className="board-settings__schemes">
+                        {workflows.map((card) => (
+                          <Link
+                            key={`${card.typeId}:${card.spaceId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            to={`/types/${encodeURIComponent(card.typeId)}/scheme${card.spaceId ? "?space=" + encodeURIComponent(card.spaceId) : ""}`}
+                          >
+                            {card.typeName}
+                            {card.spaceId && board.owner.kind === "space" && board.owner.spaceId === card.spaceId
+                              ? ` · ${board.owner.spaceName}`
+                              : ""}
+                          </Link>
+                        ))}
+                      </div>
+                    </Disclosure>
+                  )}
                   <p className="board-zone-order__announcement" role="status" aria-live="polite">
                     {moveAnnouncement}
                   </p>
+                  <details className="board-zone-preview">
+                    <summary>{locale === "ru" ? "Предпросмотр размещения" : "Placement preview"}</summary>
+                    <p role="status">
+                      {locale === "ru"
+                        ? `Изменится колонка, её положение или группа: ${preview.affected} из ${preview.loaded} загруженных карточек. Не определено: ${preview.unknown}.`
+                        : `Column, position or group changes: ${preview.affected} of ${preview.loaded} loaded cards. Unknown: ${preview.unknown}.`}
+                    </p>
+                    <p>
+                      {locale === "ru"
+                        ? `Текущий отбор и детализация. За пределами загрузки: ${data.overflow}; скрыто завершённых: ${data.hiddenDone}. Это не оценка всей доски. Карточки и статусы не изменяются.`
+                        : `Current selection and detail level. Beyond loaded selection: ${data.overflow}; completed hidden: ${data.hiddenDone}. This is not a whole-board impact count. Tickets and statuses are unchanged.`}
+                    </p>
+                    <ol>
+                      {preview.columns.map((column) => (
+                        <li key={column.id}>
+                          <strong>{column.unmapped ? t("board.unmapped") : column.name}</strong>
+                          {" · "}
+                          {column.count}
+                          <small>{column.statuses.join(", ")}</small>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
                   <div className="board-settings__zone-list">
                     {orderedZones(zones).map((zone) => {
                       const index = zones.findIndex((item) => item.id === zone.id);
@@ -699,6 +739,7 @@ export function BoardSettings({
                                 disabled={busy}
                                 statuses={zone.statuses}
                                 options={statusNames}
+                                catalogReady={schemeCatalog.isSuccess}
                                 onChange={(statuses) => patchZone(index, { statuses })}
                               />
                               <Input

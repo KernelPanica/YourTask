@@ -50,6 +50,44 @@ export async function registerWikiLinkTargets(
       .all(JSON.stringify(ids), document.id, document.url)) as { ticket_id: string }[];
     return new Set(rows.map((row) => row.ticket_id));
   }
+  app.get<{ Params: { key: string }; Querystring: { q: string; after?: string } }>(
+    "/api/v1/tickets/:key/wiki-documents",
+    {
+      schema: {
+        tags: ["links"],
+        summary: "Find a Wiki document for this ticket with your own Wiki access",
+        params: { type: "object", properties: { key: { type: "string", maxLength: 64 } } },
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          required: ["q"],
+          properties: {
+            q: { type: "string", maxLength: 200 },
+            after: { type: "string", pattern: "^[a-zA-Z0-9_-]{1,128}$" },
+          },
+        },
+        response: { 200: { type: "object", additionalProperties: true }, ...problemResponses },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      const auth = requireAuth(request);
+      const { acc } = await tickets.load(auth.user, request.params.key);
+      tickets.requireRight(acc, "edit");
+      if (!wiki?.search) throw new AppError(502, "integration_unavailable", "YourWiki is not connected");
+      const q = request.query.q.trim();
+      const createUrl = new URL(wiki.baseUrl.replace(/\/+$/, "") + "/?create=document").href;
+      if (!q) return { items: [], nextCursor: null, createUrl };
+      try {
+        const results = await wiki.search(q, who(auth), request.query.after);
+        return { ...results, createUrl };
+      } catch (error) {
+        if (error instanceof SignInAgainError)
+          throw new AppError(409, "conflict", "Sign in again to authorize YourWiki");
+        throw new AppError(502, "integration_unavailable", "Wiki search is unavailable");
+      }
+    },
+  );
   const urlSchema = { type: "string", minLength: 1, maxLength: 2048 } as const;
   const loose = { type: "object", additionalProperties: true } as const;
   app.get<{ Querystring: { url: string; q?: string } }>(

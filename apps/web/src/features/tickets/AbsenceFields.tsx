@@ -1,6 +1,9 @@
+import { useAbsenceCapacityFields } from "../../api/absence";
+import { useFields, useTicketType } from "../../api/hooks";
+import { ValueEditor } from "../setup/fieldValues";
 import { OptionPicker } from "@yourworkspace/ui";
 import { useEffect, useId, useState, type FormEvent } from "react";
-import type { PersonRef, StatusScheme, Ticket } from "@yourtask/contracts";
+import type { FieldValue, PersonRef, StatusScheme, Ticket } from "@yourtask/contracts";
 import { useTicketAction, useUpdateTicket } from "../../api/hooks";
 import { Button, Card, Input } from "../../components/ui";
 import { useI18n } from "../../i18n";
@@ -100,11 +103,20 @@ export function AbsenceDetails({
   const [editing, setEditing] = useState(false);
   const [base, setBase] = useState(ticket);
   const [draft, setDraft] = useState(() => draftOf(ticket));
+  const configured = useAbsenceCapacityFields();
+  const fields = useFields();
+  const type = useTicketType(ticket.typeId);
+  const capacity = (fields.data?.items ?? []).filter(
+    (f) =>
+      configured.data?.keys.includes(f.key) && type.data?.fieldIds.includes(f.id) && !ticket.masked.includes(f.key),
+  );
+  const [capacityValues, setCapacityValues] = useState<Record<string, FieldValue>>(ticket.values);
   const privateReason = !ticket.masked.includes("absence_reason");
   useEffect(() => {
     if (!editing) {
       setBase(ticket);
       setDraft(draftOf(ticket));
+      setCapacityValues(ticket.values);
     }
   }, [ticket, editing]);
   const date = (value: string | null) => (value ? new Date(`${value}T00:00:00`).toLocaleDateString(locale) : "—");
@@ -115,7 +127,10 @@ export function AbsenceDetails({
         version: base.version,
         startDate: draft.startDate,
         endDate: draft.endDate,
-        ...(privateReason ? { values: { absence_reason: draft.reason } } : {}),
+        values: {
+          ...Object.fromEntries(capacity.map((f) => [f.key, capacityValues[f.key] ?? null])),
+          ...(privateReason ? { absence_reason: draft.reason } : {}),
+        },
       },
       { onSuccess: () => setEditing(false), onError: onError(base) },
     );
@@ -140,6 +155,14 @@ export function AbsenceDetails({
               reasonVisible={privateReason}
               personDisabled
             />
+            {capacity.map((field) => (
+              <ValueEditor
+                key={field.id}
+                field={field}
+                value={capacityValues[field.key] ?? null}
+                onChange={(value) => setCapacityValues({ ...capacityValues, [field.key]: value })}
+              />
+            ))}
           </fieldset>
           <Notice error={update.isError ? errorText(update.error) : null} onDismiss={() => update.reset()} />
           <div className="dialog-actions">
@@ -167,6 +190,12 @@ export function AbsenceDetails({
               {date(ticket.startDate)} — {date(ticket.endDate)}
             </dd>
           </div>
+          {capacity.map((field) => (
+            <div key={field.id}>
+              <dt>{field.name}</dt>
+              <dd>{String(ticket.values[field.key] ?? "—")}</dd>
+            </div>
+          ))}
           {privateReason && draft.reason ? (
             <div>
               <dt>{t("absence.reason")}</dt>

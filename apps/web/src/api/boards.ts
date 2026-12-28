@@ -9,6 +9,7 @@ import type {
   BoardPatch,
   BoardPrefs,
   BoardSummary,
+  Me,
   BoardView,
   BoardZoneInput,
   Ticket,
@@ -25,8 +26,11 @@ export const boardKeys = {
 export type LoadedBoard = BoardView & { overflow: number };
 
 export function useBoards() {
+  const client = useQueryClient();
+  const viewerId = client.getQueryData<Me>(["me"])?.user.id ?? "current";
   return useQuery({
-    queryKey: boardKeys.list,
+    queryKey: [...boardKeys.list, viewerId],
+    refetchOnWindowFocus: true,
     queryFn: ({ signal }) => api<{ items: BoardSummary[] }>("/api/v1/boards", { signal }),
   });
 }
@@ -200,6 +204,9 @@ export function useLiveTickets() {
         void client.invalidateQueries({ queryKey: boardKeys.all, refetchType: "active" });
         void client.invalidateQueries({ queryKey: ["rework"], refetchType: "active" });
         void client.invalidateQueries({ queryKey: ["shared-work"], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: ["board-shared-filters"], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: ["board-filter-catalog"], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: ["board-hierarchy-views"], refetchType: "active" });
       }, 250);
     };
     source.addEventListener("tickets", onChange);

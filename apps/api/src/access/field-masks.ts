@@ -1,6 +1,9 @@
 import type { Database } from "../db/index.js";
 import { jsonEach } from "../db/product-sql.js";
 
+/** A text query may search description sections backed by different fields on each ticket. */
+export const DESCRIPTION_SECTIONS = "__description_sections";
+
 /** A field is hidden only when every effective profile masks it; no profiles means no masks. */
 export async function maskedFieldsFor(db: Database, profilesByKey: Map<string, Set<string>>) {
   const profiles = [...new Set([...profilesByKey.values()].flatMap((values) => [...values]))];

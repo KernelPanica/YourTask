@@ -1,3 +1,4 @@
+import type { ConsolidationPackageResult } from "./consolidation.js";
 import type { Right, SpacePolicy } from "./access.js";
 import type { WipBlocked } from "./wip.js";
 /**
@@ -21,6 +22,8 @@ export const CSRF_HEADER = "x-yourtask-csrf";
  * Клиенты переводят ошибку по `code`, а не по `title`/`detail`.
  */
 export interface Problem {
+  /** Atomic package row outcomes, after a fresh ACL check. */
+  packageResult?: ConsolidationPackageResult;
   type: string;
   title: string;
   status: number;
@@ -329,6 +332,7 @@ export interface DimensionInput {
 }
 
 export * from "./ticket-types.js";
+export * from "./description-sections.js";
 export * from "./estimates.js";
 export * from "./workflow.js";
 export * from "./tickets.js";
@@ -348,3 +352,10 @@ export * from "./rework.js";
 export * from "./shared-work.js";
 export * from "./yourdash.js";
 export * from "./login-return.js";
+
+export * from "./product-progress.js";
+export * from "./scheduled-automations.js";
+export * from "./absence-batches.js";
+export * from "./consolidation.js";
+
+export * from "./space-lifecycle.js";

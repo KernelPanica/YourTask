@@ -41,7 +41,7 @@ export function operationService(db: Database, tickets: TicketService) {
       }
     ).key;
   const service = {
-    async bulkClone(viewer: UserRow, input: BulkCloneInput): Promise<Ticket[]> {
+    async bulkClone(viewer: UserRow, input: BulkCloneInput, collector?: Map<string, Ticket>): Promise<Ticket[]> {
       return await db.transaction(async () => {
         const sources = await mapSeries(input.tickets, async (item) => ({
           ...(await tickets.load(viewer, item.key)),
@@ -81,15 +81,21 @@ export function operationService(db: Database, tickets: TicketService) {
           descendants.forEach((id) => graph.add(id));
         }
         if (graph.size > 200) throw new AppError(400, "validation_failed", "Bulk clone graph exceeds 200 tickets");
+        const sharedCopies = collector ?? new Map<string, Ticket>();
         const results = await mapSeries(
           sources,
           async (source) =>
-            await service.clone(viewer, source.row.key, {
-              version: source.expected,
-              requestId: randomUUID(),
-              children: input.children ?? false,
-              links: input.links ?? false,
-            }),
+            await service.clone(
+              viewer,
+              source.row.key,
+              {
+                version: source.expected,
+                requestId: randomUUID(),
+                children: input.children ?? false,
+                links: input.links ?? false,
+              },
+              sharedCopies,
+            ),
         );
         await db
           .prepare(
@@ -134,6 +140,8 @@ export function operationService(db: Database, tickets: TicketService) {
           tickets.requireRight(item.acc, "edit");
           tickets.requireRight(item.acc, "status");
           tickets.requireRight(item.acc, "move");
+          if (sources.some((source) => source.row.id === item.row.id) && !item.acc.archiveAdmin)
+            throw new AppError(403, "forbidden", "Archiving duplicate sources requires archive administration");
           if (sources.length > 1) tickets.requireRight(item.acc, "bulk");
           if (isAbsenceType(item.row.type_id))
             throw new AppError(400, "validation_failed", "Absences cannot be merged");
@@ -326,7 +334,7 @@ export function operationService(db: Database, tickets: TicketService) {
         return await tickets.get(viewer, master.row.id);
       })();
     },
-    async clone(viewer: UserRow, key: string, input: CloneInput): Promise<Ticket> {
+    async clone(viewer: UserRow, key: string, input: CloneInput, sharedCopies?: Map<string, Ticket>): Promise<Ticket> {
       return await db.transaction(async () => {
         const source = await tickets.get(viewer, key);
         const fingerprint = JSON.stringify({ key: await requestKey(key), ...input });
@@ -349,17 +357,23 @@ export function operationService(db: Database, tickets: TicketService) {
           if (original.masked.length) throw new AppError(403, "forbidden", "Cannot clone a ticket with hidden fields");
           if (ids.length > 1) tickets.requireRight((await tickets.load(viewer, original.id)).acc, "bulk");
         }
-        const copies = new Map<string, Ticket>();
+        const copies = sharedCopies ?? new Map<string, Ticket>();
         for (const original of originals.values()) {
+          if (copies.has(original.id)) continue;
           const created = await tickets.create(
             viewer,
-            { spaceId: original.spaceId, typeId: original.typeId, title: original.title },
-            `Cloned from ${original.key}`,
+            {
+              spaceId: original.spaceId,
+              typeId: original.typeId,
+              title: original.title,
+              description: original.description,
+            },
+            { clonedFrom: original },
           );
           const copy = await tickets.update(viewer, created.id, {
             version: created.version,
             description: original.description,
-            checklist: original.checklist.map((item) => ({ ...item, id: randomUUID(), childKey: null })),
+            checklist: original.checklist.map((item) => ({ ...item, done: false, id: randomUUID(), childKey: null })),
             values: original.values,
             priority: original.priority,
             tags: original.tags,
@@ -368,8 +382,12 @@ export function operationService(db: Database, tickets: TicketService) {
             people: {
               assigneeIds: original.people.assignees.map((p) => p.id),
               watcherIds: original.people.watchers.map((p) => p.id),
-              customerId: original.people.customer?.id ?? null,
-              testerId: original.people.tester?.id ?? null,
+              customerIds: (
+                original.people.customers ?? (original.people.customer ? [original.people.customer] : [])
+              ).map((person) => person.id),
+              reviewerIds: (original.people.reviewers ?? (original.people.tester ? [original.people.tester] : [])).map(
+                (person) => person.id,
+              ),
             },
           });
           copies.set(original.id, copy);
@@ -384,6 +402,7 @@ export function operationService(db: Database, tickets: TicketService) {
           const checklist = original.checklist
             .map((item) => ({
               ...item,
+              done: false,
               id: randomUUID(),
               childKey: item.childKey ? [...originals.values()].find((o) => o.key === item.childKey)?.id : null,
             }))

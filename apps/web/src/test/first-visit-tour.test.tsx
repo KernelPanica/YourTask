@@ -15,17 +15,16 @@ function Tour({ viewer = me }: { viewer?: Me }) {
     <StrictMode>
       <MemoryRouter>
         <I18nProvider locale="ru">
-          <div className="space-group-directory">
+          <div className="board-directory">
             <a href="/teams">Teams</a>
           </div>
           <div className="board-settings__form">
             <input />
           </div>
-          <div className="query-editor__modes">
-            <button>Text</button>
-          </div>
-          <div className="search-save">
-            <input />
+          <div className="query-editor__modes"><button>Board text</button></div>
+          <div className="search-page">
+            <div className="query-editor__modes"><button>Search text</button></div>
+            <div className="search-save"><input /></div>
           </div>
           <button data-testid="onboarding-replay-tour">Replay</button>
           <FirstVisitTour me={viewer} />
@@ -46,6 +45,10 @@ beforeEach(() => {
 });
 test("claims once under StrictMode, supports back, next, TQL guidance and completion", async () => {
   render(<Tour />);
+  const boardTarget = screen.getByRole("button", { name: "Board text" });
+  const searchTarget = screen.getByRole("button", { name: "Search text" });
+  boardTarget.scrollIntoView = vi.fn();
+  searchTarget.scrollIntoView = vi.fn();
   expect(await screen.findByRole("dialog", { name: "Добро пожаловать в YourTask" })).toBeVisible();
   expect(request).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Далее" }));
@@ -56,6 +59,8 @@ test("claims once under StrictMode, supports back, next, TQL guidance and comple
   await screen.findByRole("dialog", { name: "Ваши доски" });
   fireEvent.click(screen.getByRole("button", { name: "Далее" }));
   expect(await screen.findByText(/assignee = me\(\)/)).toBeVisible();
+  expect(searchTarget.scrollIntoView).toHaveBeenCalled();
+  expect(boardTarget.scrollIntoView).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Далее" }));
   expect(await screen.findByRole("dialog", { name: "Сохранить фильтр" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Открыть подсказки по процессу" })).not.toBeInTheDocument();

@@ -1,4 +1,5 @@
 /// <reference lib="es2024.promise" />
+import { scheduler } from "node:timers/promises";
 import type { Connection } from "../db/connection.js";
 import { largeRead } from "../db/request-scheduling.js";
 
@@ -41,7 +42,7 @@ interface Pending {
 
 // Only requests waiting *before* admission can meet. Their rights, masks,
 // response bodies and preferences always remain local to each caller.
-export function searchQueue(db: Pool, batchLimit = 4) {
+export function searchQueue(db: Pool, batchLimit = 8) {
   const waiting = new Map<string, Pending>();
   return function schedule<T>(key: string, work: (batch?: SearchBatch) => Promise<T>): Promise<T> {
     if (db.dialect !== "postgres" || db.inTransaction) return largeRead(db, () => work());
@@ -55,6 +56,10 @@ export function searchQueue(db: Pool, batchLimit = 4) {
         if (waiting.get(key) === group) waiting.delete(key);
       };
       void largeRead(db, async () => {
+        // Let already-ready callers join before admission, even when no writer
+        // holds the slot. The cohort stays bounded and closes before any work
+        // compiles its SQL/ACL; arrivals after this turn get a fresh cohort.
+        await scheduler.yield();
         close();
         group.gate.resolve(group.jobs.length > 1 ? new SearchBatch() : undefined);
         await Promise.allSettled(group.jobs);

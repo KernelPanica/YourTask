@@ -81,7 +81,7 @@ test("when access changes a denied save can be refreshed without a duplicate sub
   expect(calls.filter((c) => c.method === "POST" && c.path === route)).toHaveLength(1);
 });
 test.each([
-  [502, "integration_unavailable", /Не удалось подключиться/],
+  [502, "integration_unavailable", /YourWiki временно недоступна/],
   [409, "conflict", /Войдите в YourTask/],
   [404, "not_found", /Документ недоступен/],
   [400, "validation_failed", /Откройте документ/],
@@ -91,4 +91,21 @@ test.each([
   expect(await screen.findByText(text)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "К документу" })).not.toBeInTheDocument();
+});
+
+test("a temporary Wiki failure recovers on refresh with the same document address without sign-in or writes", async () => {
+  let available = false;
+  const user = userEvent.setup();
+  const calls = mockApi({
+    ...shared,
+    [search()]: () => (available ? list(first) : problem(502, "integration_unavailable")),
+  });
+  renderApp(path);
+  expect(await screen.findByText(/YourWiki временно недоступна/)).toBeVisible();
+  expect(screen.queryByText(/Войдите в YourTask/)).not.toBeInTheDocument();
+  available = true;
+  await user.click(screen.getByRole("button", { name: "Обновить список" }));
+  expect(await screen.findByRole("checkbox", { name: /AOS-1 Собрать игру/ })).toBeVisible();
+  expect(screen.getByRole("link", { name: "К документу" })).toHaveAttribute("href", url);
+  expect(calls.some((call) => call.method === "POST" && call.path === route)).toBe(false);
 });

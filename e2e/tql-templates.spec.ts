@@ -70,7 +70,7 @@ test("first tracker visit is shared across browser contexts and can be replayed 
   if (process.env.YOURTASK_TQL_SHOTS) await page.screenshot({ path: "output/tql/tour.png", animations: "disabled" });
   expect(await tour.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await tour.getByRole("button", { name: "Далее" }).click();
-  await expect(page).toHaveURL(/\/spaces\/[^/?]+$/);
+  await expect(page).toHaveURL(/\/spaces\/[^/?]+\?tab=tickets$/);
   await expect(tour.locator("h2")).toHaveText("Карточки пространства");
   await tour.getByRole("button", { name: "Назад" }).click();
   await expect(tour.locator("h2")).toHaveText("Добро пожаловать в YourTask");
@@ -88,16 +88,18 @@ test("first tracker visit is shared across browser contexts and can be replayed 
     await fresh.getByTestId("onboarding-replay-tour").click();
     await expect(again).toBeVisible();
     for (const selector of [
-      ".space-overview__action[href*='tab=tickets']",
+      "[data-directory-board] a",
+      ".tickets-panel__head",
       ".tickets-panel__head button[aria-haspopup]",
       ".ticket-type-select",
-      ".boards-list a",
-      "#board-lanes, [data-tour-view]",
-      ".query-editor__modes button:last-of-type",
+      "[data-directory-board] a",
+      ".board-navigation button[data-tour-view]",
+      ".search-page .query-editor__modes button:last-of-type",
       ".search-save input:not([type=checkbox])",
       "[data-testid=onboarding-replay-tour]",
-    ]) {
-      await again.getByRole("button", { name: "Далее" }).click();
+    ].entries()) {
+      const [index, target] = selector;
+      if (index > 0) await again.getByRole("button", { name: "Далее" }).click();
       await expect
         .poll(async () =>
           fresh.evaluate((selector) => {
@@ -107,11 +109,13 @@ test("first tracker visit is shared across browser contexts and can be replayed 
               return (
                 !!ring &&
                 rect.width > 0 &&
-                Math.abs(rect.left - ring.left - 5) < 2 &&
-                Math.abs(rect.top - ring.top - 5) < 2
+                Math.abs(ring.left - Math.max(6, Math.min(rect.left - 5, innerWidth - 12))) < 2 &&
+                Math.abs(ring.top - Math.max(6, Math.min(rect.top - 5, innerHeight - 12))) < 2 &&
+                Math.abs(ring.right - Math.max(ring.left + 6, Math.min(rect.right + 5, innerWidth - 6))) < 2 &&
+                Math.abs(ring.bottom - Math.max(ring.top + 6, Math.min(rect.bottom + 5, innerHeight - 6))) < 2
               );
             });
-          }, selector),
+          }, target),
         )
         .toBe(true);
     }

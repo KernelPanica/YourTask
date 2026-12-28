@@ -53,7 +53,7 @@ test.afterEach(async ({ page }) => {
   await restoreLocale(page);
 });
 
-test("a story blocks another → a bug is caused by the story → a YourWiki GDD with a live title → a user without access asks for it", async ({
+test("a story blocks another → a bug is caused by the story → a YourWiki GDD with a live title → a viewer with no access sees no private details or request action", async ({
   page,
   browser,
   baseURL,
@@ -113,17 +113,14 @@ test("a story blocks another → a bug is caused by the story → a YourWiki GDD
   await openTicketRelations(page);
   await expect(page.getByRole("link", { name: "ГДД: боевая система, ред. 2" })).toBeVisible();
 
-  // У Анны нет доступа к ТехГДД: «нет доступа», названия не видно, «Запросить» — запрос уходит в YourWiki.
+  // У Анны нет доступа к ТехГДД: «нет доступа», названия не видно, действий для запроса доступа из Task нет.
   const anna = await asUser(browser, "anna", baseURL);
   try {
     await anna.goto(`/tickets/${story.key}`);
     await expect(anna.getByRole("link", { name: "ГДД: боевая система, ред. 2" })).toBeVisible();
     await expect(anna.getByText("нет доступа")).toBeVisible();
     await expect(anna.getByText("ТехГДД: камера")).toHaveCount(0);
-    await anna.getByRole("button", { name: "Запросить" }).click();
-    await expect(anna.getByText("Запрос отправлен")).toBeVisible();
-    await page.goto("/dev/yourwiki");
-    await expect(page.getByRole("row", { name: /ТехГДД/ })).toContainText("ys-test-anna");
+    await expect(anna.getByRole("button", { name: "Запросить" })).toHaveCount(0);
   } finally {
     await restoreLocale(anna);
     await anna.context().close();

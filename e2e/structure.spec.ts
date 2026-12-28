@@ -12,7 +12,8 @@ async function signInAsSuperadmin(page: Page) {
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
   await page.getByLabel("Код / Code").fill("123456");
   await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Начать работу" })).toBeVisible();
+  await page.goto("/spaces");
 }
 
 /** Людей заводят в каталоге YourSpace (YT-03); в разработке это страница заглушки. */

@@ -452,7 +452,39 @@
 .ticket-page .ticket-properties-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px 24px;
+  gap: 12px 24px;
+}
+@container ticket-page (min-width: 760px) {
+  .ticket-page .ticket-properties-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.ticket-properties-grid > *,
+.ticket-properties-grid > form > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ticket-workflow-step,
+.ticket-outcome-pending {
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--yw-muted, var(--color-text-secondary));
+}
+.ticket-workflow-step {
+  grid-column: 1/-1;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ticket-review-rule {
+  margin-top: var(--space-2);
+}
+.ticket-child-requirement {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
 }
 .ticket-page .ticket-properties .ticket-properties-grid > form {
   display: contents;
@@ -897,6 +929,9 @@
     padding: 4px 0;
     gap: 12px;
   }
+  .ticket-page .ticket-status-control > summary {
+    row-gap: 4px;
+  }
   .ticket-page .ticket-property__value {
     justify-content: flex-end;
     text-align: right;
@@ -1054,4 +1089,132 @@
 }
 .ticket-overflow .ticket-header__actions:has(form) {
   width: min(320px, calc(100vw - 48px));
+}
+
+.ticket-people-selected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.ticket-person-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ticket-people-dropdown > summary {
+  cursor: pointer;
+  padding-block: 0.5rem;
+}
+.ticket-people-dropdown .ticket-people-options {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+/* The property summary already labels the inline editor. Retain its accessible label. */
+.ticket-property__editor .ui-field__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ticket-requirement {
+  overflow-wrap: anywhere;
+}
+.ticket-requirement > :is(button, a) {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  margin-block: var(--space-1);
+  white-space: normal;
+}
+
+/* Compact property rows must not collapse the spacing of transition form groups. */
+.ticket-page .ticket-properties .ticket-workflow .form-stack {
+  gap: var(--space-3);
+}
+
+.ticket-workflow-view {
+  min-width: 0;
+  font-size: 14px;
+}
+.ticket-workflow-view > summary {
+  width: fit-content;
+  padding: 8px 0;
+  color: var(--yw-tint);
+  cursor: pointer;
+}
+.ticket-workflow-view summary:focus-visible {
+  outline: 2px solid var(--yw-tint);
+  outline-offset: 3px;
+}
+.ticket-workflow-view__body {
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+.ticket-workflow-view__body > ol {
+  display: grid;
+  gap: 12px;
+  padding-inline-start: 22px;
+}
+.ticket-workflow-view__body li[aria-current="step"] {
+  border-inline-start: 3px solid var(--yw-tint);
+  padding-inline-start: 8px;
+}
+.ticket-workflow-view__body li > details > summary {
+  cursor: pointer;
+}
+.ticket-workflow-view__reason {
+  margin-block: 4px 0;
+  color: var(--yw-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ticket-status-group {
+  min-width: 0;
+}
+.ticket-status-group:has(> .ticket-workflow-view[open]) {
+  grid-column: 1 / -1;
+}
+.ticket-properties-grid > .ticket-status-group {
+  order: -4;
+}
+.ticket-status-group:has(> .ticket-status-control[open]) {
+  grid-column: 1 / -1;
+}
+
+/* Transition inputs retain their labels and multiline content without crowding the action row. */
+.ticket-transition-draft {
+  min-width: 0;
+}
+.ticket-transition-draft__progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  color: var(--yw-muted, var(--color-text-secondary));
+  font-size: 13px;
+  line-height: 1.4;
+}
+.ticket-transition-draft__progress strong {
+  color: var(--yw-ink, var(--color-text));
+  font-weight: 500;
+}
+.ticket-transition-draft textarea.ui-input {
+  min-height: 4rem;
+  height: 4rem;
+  resize: vertical;
+  line-height: 1.4;
+}
+.ticket-transition-draft :is(.ui-field, .plain-fieldset, .ticket-people-picker) {
+  min-width: 0;
+}
+.ticket-transition-draft + .ticket-type-actions {
+  margin-top: 4px;
 }

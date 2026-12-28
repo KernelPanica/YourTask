@@ -1,3 +1,4 @@
+import "./tql-reference.css";
 import { Plus, TextT, X, SquaresFour } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -191,6 +192,7 @@ export function QueryEditor({
         </Button>
         {chipsBlocked ? <span className="ui-field__hint">{t("tql.fixToChips")}</span> : null}
       </div>
+      <TqlReference />
       {mode === "chips" && checked.ok ? (
         <>
           <ChipsEditor onChange={(query) => onChange(printTql(query))} query={checked.query} vocabulary={vocabulary} />
@@ -713,5 +715,48 @@ function ConditionForm({
         {t("common.cancel")}
       </Button>
     </span>
+  );
+}
+
+/** Contextual reference reflects the same catalog used by validation and the builder. */
+export function TqlReference() {
+  const { locale } = useI18n();
+  const ru = locale === "ru";
+  return (
+    <details className="tql-reference">
+      <summary className="link-action">{ru ? "Справочник TQL" : "TQL reference"}</summary>
+      <p>
+        {ru
+          ? "Соединяйте условия через and / or; скобки задают порядок. Для нескольких значений выберите in."
+          : "Combine conditions with and / or; parentheses set the order. Choose in for multiple values."}
+      </p>
+      <p>
+        <code>team in (FT1, FT2) and type = Story and due &lt;= 2027-01-31</code>
+      </p>
+      <p>
+        <code>aged() or overloaded()</code>
+      </p>
+      <p>
+        {ru
+          ? "В конструкторе выбирайте поле и оператор, затем значение из подсказок. Личный фильтр уточняет базовый запрос доски; сброс не меняет саму доску. Доступ всегда проверяется сервером."
+          : "In the builder, choose a field and operator, then a suggested value. A personal filter refines the board query; clearing it leaves the board unchanged. The server always checks access."}
+      </p>
+      <dl>
+        {TQL_FIELDS.filter((field) => !field.pending).map((field) => (
+          <div key={field.name}>
+            <dt>
+              <code>{field.name}</code>
+            </dt>
+            <dd>{operatorsFor(field).join(" · ")}</dd>
+          </div>
+        ))}
+      </dl>
+      <p>
+        {ru ? "Функции" : "Functions"}:{" "}
+        {TQL_FUNCTIONS.filter((fn) => !fn.pending)
+          .map((fn) => fn.name + "()")
+          .join(", ")}
+      </p>
+    </details>
   );
 }

@@ -1,0 +1,23 @@
+.bulk-link-action {
+  margin-block: 8px 14px;
+}
+.bulk-epic-form {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.bulk-epic-form p {
+  line-height: 1.55;
+  margin: 0;
+  color: var(--yw-sub);
+  overflow-wrap: anywhere;
+}
+.bulk-epic-form p[role="alert"] {
+  color: var(--yw-red);
+}
+.bulk-epic-form > div:last-child {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}

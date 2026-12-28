@@ -197,3 +197,22 @@ test("picker suggestions are capped at twenty editable live tickets", async () =
   expect(result.statusCode, result.body).toBe(200);
   expect(result.json().items).toHaveLength(20);
 });
+
+test("the Task attachment picker uses the viewer and rechecks edit permission before a Wiki lookup", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const story = await create(admin, "Wiki picker");
+  const path = `/api/v1/tickets/${story.key}/wiki-documents?q=${encodeURIComponent("камера")}`;
+  const found = await admin.request("GET", path);
+  expect(found.statusCode, found.body).toBe(200);
+  expect(found.json().items).toEqual([
+    { id: "tech-camera", title: "ТехГДД: камера", url: url.replace("gdd-combat", "tech-camera") },
+  ]);
+  expect(found.headers["cache-control"]).toContain("no-store");
+  const anna = (await signIn(app, { login: "anna" })).user;
+  const reader = await anna.request("GET", path);
+  if (reader.statusCode === 200) expect(reader.json().items).toEqual([]);
+  else expect([403, 404]).toContain(reader.statusCode);
+  expect(reader.body).not.toContain("tech-camera");
+  expect(reader.body).not.toContain("ТехГДД");
+});

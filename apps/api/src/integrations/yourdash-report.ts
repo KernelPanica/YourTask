@@ -20,6 +20,8 @@ export async function produceActivityReport(
   identify: () => Promise<UserRow>,
   emit: (frame: ActivityFrame) => Promise<void>,
   signal: AbortSignal,
+  period?: { from: string; to: string },
+  coreSpaceId?: string,
 ) {
   const total = await largeRead(db, () =>
     db
@@ -27,7 +29,9 @@ export async function produceActivityReport(
         signal.throwIfAborted();
         if (db.dialect === "postgres") await db.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
         const viewer = await identify();
-        const roster = viewer.yourspaceSubject ? await listYourDashPeople(db, viewer.yourspaceSubject) : null;
+        const roster = viewer.yourspaceSubject
+          ? await listYourDashPeople(db, viewer.yourspaceSubject, "activity", period, coreSpaceId)
+          : null;
         if (!roster) throw new AppError(403, "forbidden", "Viewer is not available in YourTask");
         signal.throwIfAborted();
         const ctx = await tickets.access.context(viewer);
@@ -79,6 +83,8 @@ export function openActivityStream(
   identify: () => Promise<UserRow>,
   client: AbortSignal,
   onFailure?: () => void,
+  period?: { from: string; to: string },
+  coreSpaceId?: string,
 ): Promise<PassThrough> {
   const output = new PassThrough({ highWaterMark: 64 * 1024 });
   const closed = new AbortController();
@@ -95,7 +101,7 @@ export function openActivityStream(
       }
       if (!output.write(line)) await once(output, "drain", { signal });
     };
-    void produceActivityReport(db, tickets, tql, identify, write, signal).then(
+    void produceActivityReport(db, tickets, tql, identify, write, signal, period, coreSpaceId).then(
       () => output.end(),
       (error: unknown) => {
         if (!started) reject(error);

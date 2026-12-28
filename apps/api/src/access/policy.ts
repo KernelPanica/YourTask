@@ -1,3 +1,4 @@
+import { requireActiveSpace } from "../spaces/lifecycle-state.js";
 import {
   mergeRights,
   roleRank,
@@ -48,6 +49,7 @@ export async function readPolicies(db: Database) {
 }
 
 export async function policyFor(db: Database, id: string) {
+  await requireActiveSpace(db, id);
   const row = (await db.prepare("SELECT access_policy FROM spaces WHERE id=?").get(id)) as
     | { access_policy: SpacePolicy }
     | undefined;

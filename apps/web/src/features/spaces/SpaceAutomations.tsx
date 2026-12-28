@@ -1,3 +1,4 @@
+import { ScheduledAutomations } from "./ScheduledAutomations";
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -44,100 +45,103 @@ export function SpaceAutomations({ spaceId }: { spaceId: string }) {
     },
   });
   return (
-    <Card className="space-settings automation-list">
-      <h2>{ru ? "Автоматизация" : "Automation"}</h2>
-      <p>
-        {ru
-          ? "Правила работают с текущими правами автора. После изменения правила вы становитесь его автором."
-          : "Rules run with the author’s current permissions. Editing makes you the author."}
-      </p>
-      {rules.isPending ? <p role="status">{ru ? "Загрузка…" : "Loading…"}</p> : null}
-      {rules.isError ? (
-        <p role="alert">
-          {errorText(rules.error)} <Button onClick={() => void rules.refetch()}>{ru ? "Повторить" : "Retry"}</Button>
+    <>
+      <ScheduledAutomations spaceId={spaceId} />
+      <Card className="space-settings automation-list">
+        <h2>{ru ? "Автоматизация" : "Automation"}</h2>
+        <p>
+          {ru
+            ? "Правила работают с текущими правами автора. После изменения правила вы становитесь его автором."
+            : "Rules run with the author’s current permissions. Editing makes you the author."}
         </p>
-      ) : null}
-      {!editing && save.isError ? <p role="alert">{errorText(save.error)}</p> : null}
-      {rules.data?.items.length === 0 ? <p>{ru ? "Правил пока нет" : "No rules yet"}</p> : null}
-      {rules.data?.items.map((rule) => (
-        <div key={rule.id} className="automation-row">
-          <strong>{rule.name}</strong>
-          <small>
-            {rule.event === "ticket_created"
-              ? ru
-                ? "Создание карточки"
-                : "Issue created"
-              : ru
-                ? "Смена статуса"
-                : "Status changed"}{" "}
-            · {ru ? "Действий" : "Actions"} {1 + (rule.additionalActions?.length ?? 0)}
-          </small>
-          <span>
-            {rule.enabled ? (ru ? "Включено" : "Enabled") : ru ? "Выключено" : "Disabled"} · {ru ? "Автор" : "Author"}:{" "}
-            {rule.authorName}
-          </span>
-          <div className="button-row">
-            <Button
-              disabled={save.isPending}
-              variant="ghost"
-              onClick={() => {
-                save.reset();
-                const { id: _id, ...copy } = rule;
-                setEditing({
-                  ...copy,
-                  name: ((ru ? "Копия · " : "Copy · ") + rule.name).slice(0, 120),
-                  enabled: false,
-                });
-              }}
-            >
-              {ru ? "Дублировать" : "Duplicate"}
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={save.isPending}
-              onClick={() => {
-                save.reset();
-                setEditing(rule);
-              }}
-            >
-              {ru ? "Изменить" : "Edit"}
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={save.isPending}
-              onClick={() => save.mutate({ ...rule, enabled: !rule.enabled })}
-            >
-              {rule.enabled ? (ru ? "Выключить" : "Disable") : ru ? "Включить" : "Enable"}
-            </Button>
+        {rules.isPending ? <p role="status">{ru ? "Загрузка…" : "Loading…"}</p> : null}
+        {rules.isError ? (
+          <p role="alert">
+            {errorText(rules.error)} <Button onClick={() => void rules.refetch()}>{ru ? "Повторить" : "Retry"}</Button>
+          </p>
+        ) : null}
+        {!editing && save.isError ? <p role="alert">{errorText(save.error)}</p> : null}
+        {rules.data?.items.length === 0 ? <p>{ru ? "Правил пока нет" : "No rules yet"}</p> : null}
+        {rules.data?.items.map((rule) => (
+          <div key={rule.id} className="automation-row">
+            <strong>{rule.name}</strong>
+            <small>
+              {rule.event === "ticket_created"
+                ? ru
+                  ? "Создание карточки"
+                  : "Issue created"
+                : ru
+                  ? "Смена статуса"
+                  : "Status changed"}{" "}
+              · {ru ? "Действий" : "Actions"} {1 + (rule.additionalActions?.length ?? 0)}
+            </small>
+            <span>
+              {rule.enabled ? (ru ? "Включено" : "Enabled") : ru ? "Выключено" : "Disabled"} · {ru ? "Автор" : "Author"}
+              : {rule.authorName}
+            </span>
+            <div className="button-row">
+              <Button
+                disabled={save.isPending}
+                variant="ghost"
+                onClick={() => {
+                  save.reset();
+                  const { id: _id, ...copy } = rule;
+                  setEditing({
+                    ...copy,
+                    name: ((ru ? "Копия · " : "Copy · ") + rule.name).slice(0, 120),
+                    enabled: false,
+                  });
+                }}
+              >
+                {ru ? "Дублировать" : "Duplicate"}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={save.isPending}
+                onClick={() => {
+                  save.reset();
+                  setEditing(rule);
+                }}
+              >
+                {ru ? "Изменить" : "Edit"}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={save.isPending}
+                onClick={() => save.mutate({ ...rule, enabled: !rule.enabled })}
+              >
+                {rule.enabled ? (ru ? "Выключить" : "Disable") : ru ? "Включить" : "Enable"}
+              </Button>
+            </div>
+            <RuleRuns spaceId={spaceId} ruleId={rule.id!} ru={ru} />
           </div>
-          <RuleRuns spaceId={spaceId} ruleId={rule.id!} ru={ru} />
-        </div>
-      ))}
-      {editing ? (
-        <RuleEditor
-          key={editing.id ?? "new"}
-          spaceId={spaceId}
-          error={save.isError ? errorText(save.error) : null}
-          initial={editing}
-          ru={ru}
-          pending={save.isPending}
-          onSave={(rule) => save.mutate(rule)}
-          onCancel={() => {
-            save.reset();
-            setEditing(null);
-          }}
-        />
-      ) : (
-        <Button
-          onClick={() => {
-            save.reset();
-            setEditing(empty);
-          }}
-        >
-          {ru ? "Добавить правило" : "Add rule"}
-        </Button>
-      )}
-    </Card>
+        ))}
+        {editing ? (
+          <RuleEditor
+            key={editing.id ?? "new"}
+            spaceId={spaceId}
+            error={save.isError ? errorText(save.error) : null}
+            initial={editing}
+            ru={ru}
+            pending={save.isPending}
+            onSave={(rule) => save.mutate(rule)}
+            onCancel={() => {
+              save.reset();
+              setEditing(null);
+            }}
+          />
+        ) : (
+          <Button
+            onClick={() => {
+              save.reset();
+              setEditing(empty);
+            }}
+          >
+            {ru ? "Добавить правило" : "Add rule"}
+          </Button>
+        )}
+      </Card>
+    </>
   );
 }
 function RuleRuns({ spaceId, ruleId, ru }: { spaceId: string; ruleId: string; ru: boolean }) {

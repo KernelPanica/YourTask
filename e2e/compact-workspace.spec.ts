@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test, expect } from "@playwright/test";
 
 test.use({ reducedMotion: "reduce", colorScheme: "dark", viewport: { width: 390, height: 844 } });
@@ -22,15 +24,71 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   const spaceId = "space-production";
   const board = await post("boards", { spaceId, name: "Игровой мир", query: 'space = "production"' });
   const ticket = await post("tickets", { spaceId, typeId: "type-task", title: "Настроить освещение в порту" });
+  const phase =
+    process.env.YOURTASK_COMPACT_PHASE === "before"
+      ? "before"
+      : process.env.YOURTASK_COMPACT_PHASE === "toolbar"
+        ? "toolbar"
+        : "after";
+  const artifacts = resolve("../engineering/output/aos-acceptance");
+  mkdirSync(artifacts, { recursive: true });
   const shot = async (name: string) => {
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath(name + ".png"), animations: "disabled" });
+    await page.screenshot({ path: resolve(artifacts, `task-compact-${phase}-${name}.png`), animations: "disabled" });
   };
   await page.goto("/boards/" + board.id);
   const card = page.locator("main article").first();
-  await expect(card).toBeInViewport({ ratio: 0.75 });
+  await expect(card).toBeVisible();
   await shot("board-mobile");
+  const geometry = await card.evaluate(
+    (el) =>
+      new Promise((resolve) => {
+        const observer = new IntersectionObserver(([entry]) => {
+          observer.disconnect();
+          const box = el.getBoundingClientRect();
+          resolve({
+            ratio: entry!.intersectionRatio,
+            card: { top: box.top, height: box.height, width: box.width },
+            viewport: { width: innerWidth, height: innerHeight },
+            sections: [...document.querySelectorAll(".board-page > *")].map((n) => ({
+              class: n.className,
+              height: n.getBoundingClientRect().height,
+            })),
+          });
+        });
+        observer.observe(el);
+      }),
+  );
+  writeFileSync(resolve(artifacts, `task-compact-${phase}-geometry.json`), JSON.stringify(geometry, null, 2));
+  console.log(JSON.stringify({ phase, geometry }));
+  await expect(card).toBeInViewport({ ratio: 0.75 });
+  expect(await card.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(500);
+  const selection = page.locator(".board-package-selection");
+  await expect(selection).not.toHaveAttribute("open", "");
+  await expect(selection.locator(":scope > summary")).toContainText("Выбор карточек");
+  await expect(selection.locator(":scope > summary")).toContainText("0");
+  await selection.locator(":scope > summary").click();
+  await expect(selection.getByRole("button", { name: "Добавить текущую страницу", exact: true })).toBeVisible();
+  await expect(
+    selection.getByRole("button", { name: "Все результаты фильтра (после проверки предела)", exact: true }),
+  ).toBeVisible();
+  await selection.locator(":scope > summary").press("Space");
+  await expect(selection).not.toHaveAttribute("open", "");
+  await page.getByLabel(`Выбрать ${ticket.key}`, { exact: true }).check();
+  await expect(selection).toHaveAttribute("open", "");
+  await expect(selection.locator(":scope > summary")).toContainText("1");
+  await expect(selection.locator("details.consolidation-actions > summary")).toBeVisible();
+  await selection.scrollIntoViewIfNeeded();
+  await shot("selection-mobile");
+  await selection.locator(":scope > summary").click();
+  await expect(page.getByLabel(`Выбрать ${ticket.key}`, { exact: true })).toBeChecked();
+  await selection.locator(":scope > summary").press("Enter");
+  await expect(selection).toHaveAttribute("open", "");
+  await selection.getByRole("button", { name: "Очистить выбор", exact: true }).first().click();
+  await expect(selection.locator(":scope > summary")).toContainText("0");
+  await selection.locator(":scope > summary").click();
   await page.getByRole("button", { name: "Вид доски" }).click();
   const drawer = page.getByRole("dialog");
   await expect(drawer).toBeVisible();
@@ -45,6 +103,8 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   await page.keyboard.press("Escape");
   await expect(open).toBeFocused();
   await page.setViewportSize({ width: 1366, height: 850 });
+  await expect(card).toBeInViewport({ ratio: 0.75 });
+  await shot("board-desktop");
   await open.click();
   await expect(drawer).toBeVisible();
   await shot("settings");
@@ -53,8 +113,9 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   await expect(page.getByRole("heading", { name: ticket.title })).toBeVisible();
   await expect(page.locator(".ticket-properties")).toBeVisible();
   await shot("ticket");
-  await page.locator(".ticket-property > summary").filter({ hasText: "Исполнители" }).click();
-  await expect(page.locator(".ticket-people-options").first()).toBeVisible();
+  const assignees = page.locator('[data-transition-editor="assignees"]');
+  await assignees.locator(".ticket-people-dropdown > summary").click();
+  await expect(assignees.getByRole("list", { name: "Исполнители: Поиск", exact: true })).toBeVisible();
   await page.goto("/types/type-task/scheme?space=space-production");
   const steps = page.locator(".scheme-step");
   await steps.nth(1).click();

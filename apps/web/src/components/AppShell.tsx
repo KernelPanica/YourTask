@@ -1,3 +1,4 @@
+import { navigationBoards, selectedBoards, useNavigationPreferences } from "../features/navigation/preferences";
 import { FirstVisitTour } from "../features/onboarding/FirstVisitTour";
 import { StudioIcon } from "./StudioIcon";
 import { ThemeToggle } from "./ThemeSwitcher";
@@ -5,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { TrashSimple } from "@phosphor-icons/react";
 import { Button } from "./ui";
-import { AppBar } from "./AppBar";
+import { AppBar, useSites } from "./AppBar";
 import { AccountMenu } from "./AccountMenu";
 import { UndoToast } from "../features/trash/Trash";
 import { NotificationBell } from "../features/notifications/Bell";
@@ -26,7 +27,7 @@ const boundWidth = (width: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX
 
 export function AppShell({ me }: { me: Me }) {
   if (me.hasWorkspaceAccess === false) return <NoWorkspace me={me} />;
-  return <WorkspaceShell me={me} />;
+  return <WorkspaceShell key={me.user.id} me={me} />;
 }
 
 function NoWorkspace({ me }: { me: Me }) {
@@ -81,13 +82,15 @@ function NoWorkspace({ me }: { me: Me }) {
 }
 
 function WorkspaceShell({ me }: { me: Me }) {
+  const [navigationPrefs, updateNavigation] = useNavigationPreferences(me.user.id);
+  const sidebarKey = `${SIDEBAR_KEY}:${encodeURIComponent(me.user.id)}`;
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const drawerClose = useRef<HTMLButtonElement>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
-      const stored = localStorage.getItem(SIDEBAR_KEY);
+      const stored = localStorage.getItem(sidebarKey) ?? localStorage.getItem(SIDEBAR_KEY);
       const width = stored === null ? 232 : Number(stored);
       return Number.isFinite(width) ? boundWidth(width) : 232;
     } catch {
@@ -97,11 +100,11 @@ function WorkspaceShell({ me }: { me: Me }) {
   const drag = useRef<{ x: number; width: number } | null>(null);
   useEffect(() => {
     try {
-      localStorage.setItem(SIDEBAR_KEY, String(sidebarWidth));
+      localStorage.setItem(sidebarKey, String(sidebarWidth));
     } catch {
       /* Storage can be unavailable. */
     }
-  }, [sidebarWidth]);
+  }, [sidebarWidth, sidebarKey]);
   const header = useRef<HTMLDivElement>(null);
   const location = useLocation();
   // Let an incoming Wiki action finish before claiming the user's first tour.
@@ -110,9 +113,24 @@ function WorkspaceShell({ me }: { me: Me }) {
     (location.pathname.startsWith("/tickets/") && location.state?.fromWikiLink === true);
   const boards = useBoards();
   const spaces = useSpaces();
+  const sites = useSites();
   const boardId = location.pathname.match(/^\/boards\/([^/]+)/)?.[1];
   const activeBoard = boards.data?.items.find((board) => board.id === boardId);
-  const groupedBoards = groupBoards(boards.data?.items ?? [], locale);
+  const menuBoards = navigationBoards(
+    (boards.data?.items ?? []).filter((board) => !navigationPrefs.hidden.includes(board.id)),
+    navigationPrefs.order,
+  );
+  const groupedBoards = groupBoards(menuBoards, locale);
+  const favoriteBoards = navigationBoards(selectedBoards(menuBoards, navigationPrefs.favorites), navigationPrefs.order);
+  const recentBoards = selectedBoards(menuBoards, navigationPrefs.recent)
+    .filter((board) => !navigationPrefs.favorites.includes(board.id))
+    .slice(0, 5);
+  useEffect(() => {
+    if (activeBoard && activeBoard.kind !== "mine" && navigationPrefs.recent[0] !== activeBoard.id)
+      updateNavigation({
+        recent: [activeBoard.id, ...navigationPrefs.recent.filter((id) => id !== activeBoard.id)].slice(0, 12),
+      });
+  }, [activeBoard, navigationPrefs.recent, updateNavigation]);
   const spaceSlug = location.pathname.match(/^\/spaces\/([^/]+)/)?.[1];
   const activeSpaceId = activeBoard?.owner.kind === "space" ? activeBoard.owner.spaceId : undefined;
   const activeSpace = activeSpaceId
@@ -176,8 +194,11 @@ function WorkspaceShell({ me }: { me: Me }) {
   const canAdminister = canAdministerTask(me);
   const accessLink = { to: "/access", label: t("shell.access"), icon: "ShieldCheck", end: false };
   const organization = [
-    { to: "/", label: t("shell.spaces"), icon: "SquaresFour", end: true },
+    { to: "/spaces", label: t("shell.spaces"), icon: "SquaresFour", end: true },
     { to: "/boards", label: t("shell.boards"), icon: "Kanban", end: true },
+    ...(sites.isPending || sites.data?.productWorkspace
+      ? []
+      : [{ to: "/products", label: locale === "ru" ? "Продукты" : "Products", icon: "Target", end: false }]),
     {
       to: "/people",
       label: t("shell.people"),
@@ -290,9 +311,11 @@ function WorkspaceShell({ me }: { me: Me }) {
         }
         context={
           <div className="appbar-context">
-            {activeSpace ? (
+            {location.pathname === "/" ? (
+              <span>{locale === "ru" ? "Начать работу" : "Start working"}</span>
+            ) : activeSpace ? (
               <>
-                <NavLink to="/">{t("shell.spaces")}</NavLink>
+                <NavLink to="/boards?mode=spaces">{t("shell.spaces")}</NavLink>
                 <StudioIcon name="CaretRight" size={12} />
                 <NavLink to={`/spaces/${encodeURIComponent(activeSpace.slug)}`}>{activeSpace.name}</NavLink>
               </>
@@ -337,7 +360,22 @@ function WorkspaceShell({ me }: { me: Me }) {
         <nav aria-label={t("shell.navigation")} className="app-navigation">
           <div aria-label={t("shell.myBoards")} className="app-navigation__group" role="group">
             {groupedBoards.personal.filter((b) => b.kind === "mine").map(renderBoard)}
-            {renderLinks(organization.filter((item) => item.to === "/"))}
+            <NavLink className="app-navigation__link" to="/boards?mode=spaces">
+              <StudioIcon name="SquaresFour" size={19} />
+              <span>{locale === "ru" ? "Каталог досок" : "Board catalog"}</span>
+            </NavLink>
+            {favoriteBoards.length > 0 && (
+              <div role="group" aria-label={locale === "ru" ? "Избранные доски" : "Favorite boards"}>
+                <span className="app-navigation__recent-label">{locale === "ru" ? "Избранное" : "Favorites"}</span>
+                {favoriteBoards.map(renderBoard)}
+              </div>
+            )}
+            {recentBoards.length > 0 && (
+              <div role="group" aria-label={locale === "ru" ? "Недавние доски" : "Recent boards"}>
+                <span className="app-navigation__recent-label">{locale === "ru" ? "Недавние" : "Recent"}</span>
+                {recentBoards.map(renderBoard)}
+              </div>
+            )}
             <div className="app-navigation__caption">
               <NavLink
                 className="app-navigation__all-boards"
@@ -350,19 +388,39 @@ function WorkspaceShell({ me }: { me: Me }) {
                 <StudioIcon name="CaretRight" size={14} />
               </NavLink>
             </div>
-            {groupedBoards.personal.filter((b) => b.kind !== "mine").map(renderBoard)}
+            {navigationBoards(
+              groupedBoards.personal.filter((b) => b.kind !== "mine"),
+              navigationPrefs.order,
+            ).map(renderBoard)}
             {groupedBoards.spaces.map((group) => (
               <details
                 className="app-navigation__board-space"
                 key={group.id}
-                open={group.boards.some((board) => board.id === boardId) || undefined}
+                open={navigationPrefs.spaces[group.id] ?? group.boards.some((board) => board.id === boardId)}
               >
-                <summary aria-label={group.name} className="app-navigation__link" title={group.name}>
+                <summary
+                  aria-label={group.name}
+                  className="app-navigation__link"
+                  title={group.name}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    updateNavigation({
+                      spaces: {
+                        ...navigationPrefs.spaces,
+                        [group.id]: !(
+                          navigationPrefs.spaces[group.id] ?? group.boards.some((board) => board.id === boardId)
+                        ),
+                      },
+                    });
+                  }}
+                >
                   <StudioIcon name="Folder" size={19} />
                   <span>{group.name}</span>
                   <StudioIcon name="CaretRight" className="app-navigation__board-caret" size={14} />
                 </summary>
-                <div className="app-navigation__space-boards">{group.boards.map(renderBoard)}</div>
+                <div className="app-navigation__space-boards">
+                  {navigationBoards(group.boards, navigationPrefs.order).map(renderBoard)}
+                </div>
               </details>
             ))}
           </div>
@@ -408,7 +466,7 @@ function WorkspaceShell({ me }: { me: Me }) {
           ) : null}
           <div aria-label={t("shell.organization")} className="app-navigation__group" role="group">
             <span className="app-navigation__section">{locale === "ru" ? "Команда" : "Team"}</span>
-            {renderLinks(organization.filter((item) => item.to !== "/" && item.to !== "/boards"))}
+            {renderLinks(organization.filter((item) => item.to !== "/spaces" && item.to !== "/boards"))}
           </div>
           <div aria-label={t("shell.me")} className="app-navigation__group" role="group">
             <span className="ui-eyebrow app-navigation__section">{t("shell.me")}</span>

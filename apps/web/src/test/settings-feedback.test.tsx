@@ -60,6 +60,12 @@ const board: LoadedBoard = {
   overflow: 0,
 } as unknown as LoadedBoard;
 
+const zoneCatalog = (...statuses: string[]) => ({
+  status: 200,
+  body: { items: [{ typeId: type.id, typeName: type.name, statuses }] },
+});
+const statusNames = "GET /api/v1/ticket-types/schemes/status-names";
+
 function harness(path: string, content: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -131,6 +137,7 @@ describe("settings feedback and draft protection", () => {
     let attempts = 0;
     let zoneAttempts = 0;
     mockApi({
+      [statusNames]: () => zoneCatalog("Очередь"),
       "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
       "PUT /api/v1/boards/test/zones": () =>
@@ -171,6 +178,7 @@ describe("settings feedback and draft protection", () => {
 
   test("board refetch refreshes clean sections and preserves unsaved zone changes", async () => {
     mockApi({
+      [statusNames]: () => zoneCatalog("Очередь"),
       "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
     });
@@ -199,10 +207,7 @@ describe("settings feedback and draft protection", () => {
     mockApi({
       "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [type] } }),
-      "GET /api/v1/ticket-types/type-task/scheme": () => ({
-        status: 200,
-        body: { ...scheme, statuses: [...scheme.statuses, { ...scheme.statuses[0], id: "done", name: "Готово" }] },
-      }),
+      [statusNames]: () => zoneCatalog("Очередь", "Готово"),
       "PUT /api/v1/boards/test/zones": (init) => {
         payload = JSON.parse(String(init?.body));
         return { status: 200, body: board.board };
@@ -229,11 +234,35 @@ describe("settings feedback and draft protection", () => {
     );
   });
 
+  test("a failed catalog request does not mislabel selected statuses and retry preserves a draft", async () => {
+    let requests = 0;
+    mockApi({
+      "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
+      "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [type] } }),
+      [statusNames]: () => (++requests === 1 ? problem(503, "failed") : zoneCatalog("Очередь", "Готово")),
+    });
+    harness("/board", <BoardSettings data={board} onClose={() => {}} />);
+    const user = userEvent.setup();
+    expect(requests).toBe(0);
+    await user.click(screen.getByRole("tab", { name: "Зоны" }));
+    await user.click(screen.getByRole("button", { name: /Бэклог/, expanded: false }));
+    const retry = await screen.findByRole("button", { name: "Повторить загрузку схем" });
+    expect(screen.getByRole("checkbox", { name: "Очередь" })).toBeChecked();
+    expect(screen.queryByText(/вне схемы/)).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Зона" }), " 2");
+    await user.click(retry);
+    expect(await screen.findByRole("checkbox", { name: "Готово" })).not.toBeChecked();
+    expect(screen.getByRole("textbox", { name: "Зона" })).toHaveValue("Бэклог 2");
+    expect(screen.getByRole("checkbox", { name: "Очередь" })).toBeChecked();
+    expect(requests).toBe(2);
+  });
+
   test("close guard keeps drafts, can return to editing and saves both sections", async () => {
     const close = vi.fn();
     let guard: (() => void) | null = null;
     const savedSections: string[] = [];
     mockApi({
+      [statusNames]: () => zoneCatalog("Очередь"),
       "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
       "PATCH /api/v1/boards/test": () => {

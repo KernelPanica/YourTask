@@ -388,6 +388,20 @@ describe("tickets (YT-06)", () => {
     const anna = people.find((person) => person.name === "Анна Тестова")?.id as string;
     const ben = people.find((person) => person.name === "Ben Tester")?.id as string;
     const teams = (await get<{ items: { id: string }[] }>(admin, "/api/v1/feature-teams")).items;
+    const reversed = await send(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
+      version: ticket.version,
+      startDate: "2026-12-01",
+      endDate: "2026-11-20",
+      title: "Отменённая правка",
+    });
+    expect(reversed.status).toBe(422);
+    expect(reversed.body.errors?.[0]?.field).toBe("endDate");
+    expect(await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).toMatchObject({
+      version: ticket.version,
+      title: ticket.title,
+      startDate: ticket.startDate,
+      endDate: ticket.endDate,
+    });
     const saved = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${ticket.key}`, {
       version: ticket.version,
       title: "Жаба прыгает",
@@ -397,7 +411,7 @@ describe("tickets (YT-06)", () => {
       priority: "high",
       tags: ["арт", "Арт", " звук "],
       startDate: "2026-12-01",
-      endDate: "2026-11-20",
+      endDate: "2026-12-20",
       blocked: true,
       blockedReason: "Ждём референсы",
       people: { assigneeIds: [anna, ben], customerId: ben, testerId: anna, watcherIds: [ben] },
@@ -411,7 +425,7 @@ describe("tickets (YT-06)", () => {
       priority: "high",
       tags: ["арт", "звук"],
       startDate: "2026-12-01",
-      endDate: "2026-11-20",
+      endDate: "2026-12-20",
       blocked: true,
       blockedReason: "Ждём референсы",
       version: 2,
@@ -610,4 +624,226 @@ describe("tickets (YT-06)", () => {
     });
     expect(next.status).toBe(200);
   });
+});
+
+describe("atomic contextual workflow input", () => {
+  test("rejecting workflow rolls back edits; success records one transition and replay conflicts", async () => {
+    const { type, space, scheme } = await setup();
+    const target = byName(await scheme("story"), "Discovery");
+    const { body: ticket } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+      typeId: type("story").id,
+      spaceId: space("core").id,
+      title: "Synthetic atomic transition",
+    });
+    await app.db
+      .prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?")
+      .run(JSON.stringify([{ kind: "description" }, { kind: "people", role: "tester" }]), target.id);
+    const input = { version: ticket.version, statusId: target.id, changes: { description: "Contextual draft" } };
+    const failed = await send(admin, "POST", `/api/v1/tickets/${ticket.key}/transition`, input);
+    expect(failed.status).toBe(422);
+    const unchanged = await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`);
+    expect(unchanged.version).toBe(ticket.version);
+    expect(unchanged.description).toBe(ticket.description);
+    expect(unchanged.statusId).toBe(ticket.statusId);
+    await app.db
+      .prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?")
+      .run(JSON.stringify([{ kind: "description" }]), target.id);
+    const moved = await send<Ticket>(admin, "POST", `/api/v1/tickets/${ticket.key}/transition`, input);
+    expect(moved.status).toBe(200);
+    expect(moved.body.description).toBe("Contextual draft");
+    expect(moved.body.statusId).toBe(target.id);
+    expect((await send(admin, "POST", `/api/v1/tickets/${ticket.key}/transition`, input)).status).toBe(409);
+    expect((await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).version).toBe(moved.body.version);
+  });
+});
+
+test("only explicit No skips the optional review comment; mandatory reviewer requirements remain", async () => {
+  const { type, space, scheme } = await setup();
+  const flow = await scheme("story");
+  const creationDone = byName(flow, "Creation Done");
+  const done = byName(flow, "Done");
+  const { body: created } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+    typeId: type("story").id,
+    spaceId: space("core").id,
+    title: "Synthetic optional review",
+  });
+  await app.db.prepare("UPDATE tickets SET status_id = ? WHERE id = ?").run(creationDone.id, created.id);
+  await app.db
+    .prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?")
+    .run(JSON.stringify([{ kind: "comment", role: "tester" }]), done.id);
+  const input = {
+    version: created.version,
+    statusId: done.id,
+    outcome: done.outcomes.find((item) => item !== "cancelled"),
+  };
+  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(422);
+  await app.db
+    .prepare("UPDATE tickets SET field_values = ? WHERE id = ?")
+    .run(JSON.stringify({ test_required: "field-test-required-no" }), created.id);
+  await app.db.prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?").run(
+    JSON.stringify([
+      { kind: "people", role: "tester" },
+      { kind: "comment", role: "tester" },
+    ]),
+    done.id,
+  );
+  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(422);
+  await app.db
+    .prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?")
+    .run(JSON.stringify([{ kind: "comment", role: "tester" }]), done.id);
+  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(200);
+});
+
+test("multiple customers/reviewers retain legacy aliases, TQL and all-reviewer confirmation", async () => {
+  const { type, space, scheme } = await setup();
+  const users = (await app.db
+    .prepare(
+      "SELECT u.id, u.name FROM users u JOIN catalog_profiles p ON p.user_id=u.id WHERE p.username IN ('anna','ben') ORDER BY p.username",
+    )
+    .all()) as { id: string; name: string }[];
+  expect(users).toHaveLength(2);
+  const ids = users.map((person) => person.id);
+  const { body: created } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+    typeId: type("story").id,
+    spaceId: space("core").id,
+    title: "Synthetic multiple reviewers",
+  });
+  const { body: assigned, status } = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
+    version: created.version,
+    reviewPolicy: "all",
+    people: { customerIds: ids, reviewerIds: ids },
+  });
+  expect(status).toBe(200);
+  expect(assigned.people.customers?.map((person) => person.id)).toEqual(ids);
+  expect(assigned.people.reviewers?.map((person) => person.id)).toEqual(ids);
+  expect(assigned.people.customer?.id).toBe(ids[0]);
+  expect(assigned.people.tester?.id).toBe(ids[0]);
+  expect(assigned.reviewPolicy).toBe("all");
+  // Old clients sending a scalar first person do not erase additional assignments.
+  const { body: retained } = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
+    version: assigned.version,
+    people: { customerId: ids[0], testerId: ids[0] },
+  });
+  expect(retained.people.reviewers).toHaveLength(2);
+  const query = await get<{ items: Ticket[] }>(
+    admin,
+    `/api/v1/tickets?spaceId=${created.spaceId}&q=${encodeURIComponent(`reviewer = "${users[1]!.name}"`)}`,
+  );
+  expect(query.items.some((ticket) => ticket.id === created.id)).toBe(true);
+  const flow = await scheme("story");
+  const current = byName(flow, "Test");
+  const done = byName(flow, "Done");
+  await app.db
+    .prepare("UPDATE tickets SET status_id = ?, status_changed_at = ? WHERE id = ?")
+    .run(current.id, 100, created.id);
+  await app.db
+    .prepare("UPDATE scheme_statuses SET requirements = ? WHERE id = ?")
+    .run(JSON.stringify([{ kind: "comment", role: "tester" }]), done.id);
+  const input = {
+    version: retained.version,
+    statusId: done.id,
+    outcome: done.outcomes.find((item) => item !== "cancelled"),
+  };
+  const comment = async (index: number) =>
+    app.db
+      .prepare("INSERT INTO ticket_comments (id,ticket_id,author_id,author_name,body,created_at) VALUES (?,?,?,?,?,?)")
+      .run(`synthetic-review-${index}`, created.id, users[index]!.id, users[index]!.name, "Reviewed", 200);
+  await comment(0);
+  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(422);
+  await comment(1);
+  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(200);
+});
+
+test("new template sections synchronize description and searchable values without rewriting old tickets", async () => {
+  const { type, space } = await setup();
+  const { body: created, status } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+    typeId: type("story").id,
+    spaceId: space("core").id,
+    templateId: "template-story",
+    title: "Synthetic description sections",
+  });
+  expect(status).toBe(201);
+  expect(created.descriptionSections?.feature_goal).toBe("Цель фичи");
+  expect(created.description).toContain("## Цель фичи");
+  const { body: edited } = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
+    version: created.version,
+    values: { feature_goal: "Preserved searchable goal" },
+  });
+  expect(edited.description).toContain("## Цель фичи\n\nPreserved searchable goal");
+  const changed = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
+    version: edited.version,
+    description: edited.description.replace("Preserved searchable goal", "Goal edited in description"),
+  });
+  expect(changed.status).toBe(200);
+  expect(changed.body.values.feature_goal).toBe("Goal edited in description");
+  const { body: plain } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+    typeId: type("story").id,
+    spaceId: space("core").id,
+    title: "Synthetic plain legacy layout",
+  });
+  expect(plain.descriptionSections).toEqual({});
+  expect(plain.description).toBe("");
+});
+
+test("template section masks redact reads/history/search and preserve hidden values when editing description", async () => {
+  const { type, space } = await setup();
+  const { body: created } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+    typeId: type("story").id,
+    spaceId: space("core").id,
+    templateId: "template-story",
+    title: "Synthetic masked sections",
+  });
+  const { body: edited } = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
+    version: created.version,
+    values: { feature_goal: "ConfidentialNeedleForSection" },
+  });
+  const member = (await signIn(app, { login: "anna" })).user;
+  const userId = (await member.request("GET", "/api/v1/me")).json().user.id;
+  const profile = await send<{ id: string }>(admin, "POST", "/api/v1/access/profiles", {
+    name: "Synthetic section editor",
+    rights: { view: ["all"], edit: ["all"] },
+  });
+  expect(profile.status).toBe(201);
+  expect(
+    (
+      await send(admin, "POST", "/api/v1/access/grants", {
+        subject: { kind: "person", id: userId },
+        place: { spaceId: created.spaceId, branchKey: null, fieldKey: null, fieldValue: null },
+        profileId: profile.body.id,
+      })
+    ).status,
+  ).toBe(201);
+  expect(
+    (await send(admin, "PUT", "/api/v1/access/masks/field-feature-goal", { profileIds: [profile.body.id] })).status,
+  ).toBe(204);
+  const visible = await get<Ticket>(member, `/api/v1/tickets/${created.key}`);
+  expect(visible.description).not.toContain("ConfidentialNeedleForSection");
+  expect(visible.values.feature_goal).toBeUndefined();
+  expect(JSON.stringify(await get(member, `/api/v1/tickets/${created.key}/history`))).not.toContain(
+    "ConfidentialNeedleForSection",
+  );
+  const search = await get<{ items: Ticket[] }>(
+    member,
+    `/api/v1/tickets?spaceId=${created.spaceId}&q=ConfidentialNeedleForSection`,
+  );
+  expect(search.items).toEqual([]);
+  const { body: legacy } = await send<Ticket>(admin, "POST", "/api/v1/tickets", {
+    typeId: created.typeId,
+    spaceId: created.spaceId,
+    title: "VisibleLegacyNeedle",
+  });
+  const legacyHits = await get<{ items: Ticket[] }>(
+    member,
+    `/api/v1/tickets?spaceId=${created.spaceId}&q=VisibleLegacyNeedle`,
+  );
+  expect(legacyHits.items.map((item) => item.id)).toContain(legacy.id);
+  const changed = await send<Ticket>(member, "PATCH", `/api/v1/tickets/${created.key}`, {
+    version: edited.version,
+    description: visible.description + "\nVisible description update",
+  });
+  expect(changed.status).toBe(200);
+  const retained = await get<Ticket>(admin, `/api/v1/tickets/${created.key}`);
+  expect(retained.values.feature_goal).toBe("ConfidentialNeedleForSection");
+  expect(retained.description).toContain("ConfidentialNeedleForSection");
+  expect(retained.description).toContain("Visible description update");
 });

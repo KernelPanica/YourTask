@@ -27,7 +27,8 @@ import { forbidden } from "../access/service.js";
 import { idParams } from "../directory/common.js";
 import { ticketService, type TicketRow } from "../tickets/service.js";
 import { isPostgresDatabase } from "../db/capabilities.js";
-import { sniff } from "./sniff.js";
+import { isTextAttachment, sniff, textInspector } from "./sniff.js";
+import { assertPurpose } from "./purposes.js";
 
 /**
  * Вложения (R-2.24, R-3.2; YT-13, docs/adr/0019).
@@ -50,6 +51,10 @@ interface SettingsRow {
 }
 
 interface AttachmentRow {
+  version_of: string | null;
+  revision: number;
+  purpose: string | null;
+  owner_id?: string | null;
   id: string;
   ticket_id: string;
   name: string;
@@ -63,6 +68,9 @@ interface AttachmentRow {
 }
 
 interface UploadRow {
+  replaces_id: string | null;
+  previous_revision: number | null;
+  purpose: string | null;
   id: string;
   ticket_id: string;
   user_id: string;
@@ -123,22 +131,66 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     }
   }
 
-  function toAttachment(viewer: UserRow, row: AttachmentRow, canModerate: boolean, canAttach: boolean): Attachment {
+  function toAttachment(
+    viewer: UserRow,
+    row: AttachmentRow,
+    canModerate: boolean,
+    canAttach: boolean,
+    canEdit = false,
+  ): Attachment {
+    const id = row.version_of ?? row.id;
+    const owner = row.version_of ? row.owner_id : row.uploaded_by;
     return {
-      id: row.id,
+      id,
+      revision: row.revision,
+      purpose: row.purpose,
+      canReplace: canAttach && (canEdit || canModerate || owner === viewer.id || viewer.role === "superadmin"),
       name: row.name,
       kind: row.kind,
       group: isBuiltInFileKind(row.kind) ? FILE_KINDS[row.kind].group : "document",
       mime: isBuiltInFileKind(row.kind) ? row.mime : "application/octet-stream",
       size: row.size,
-      url: `/api/v1/attachments/${row.id}`,
+      url: `/api/v1/attachments/${id}`,
       uploadedBy: row.uploaded_by ? { id: row.uploaded_by, name: row.uploader_name ?? "" } : null,
       createdAt: new Date(row.created_at).toISOString(),
-      canDelete: canModerate || viewer.role === "superadmin" || (canAttach && row.uploaded_by === viewer.id),
+      canDelete: canModerate || viewer.role === "superadmin" || (canAttach && owner === viewer.id),
     };
   }
 
-  const selectAttachment = `SELECT a.*, u.name AS uploader_name FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by`;
+  const versionSelect = `SELECT a.*, u.name AS uploader_name, original.uploaded_by AS owner_id, original.purpose AS root_purpose
+    FROM attachments a JOIN attachments original ON original.id=coalesce(a.version_of,a.id) AND original.ticket_id=a.ticket_id
+    LEFT JOIN users u ON u.id=a.uploaded_by`;
+  const latest = `NOT EXISTS (SELECT 1 FROM attachments newer WHERE newer.version_of=original.id AND newer.revision>a.revision)`;
+
+  async function checkReplacement(
+    viewer: UserRow,
+    ticket: TicketRow,
+    acc: Awaited<ReturnType<typeof tickets.load>>["acc"],
+    id: string,
+    revision: number | undefined,
+  ) {
+    // All writers serialize on the original. Re-check the version after hashing,
+    // before committing the new bytes, even if the upload spans several days.
+    const original = (await db
+      .prepare(
+        "SELECT * FROM attachments WHERE ticket_id=? AND id=? AND version_of IS NULL" +
+          (isPostgresDatabase(db) ? " FOR UPDATE" : ""),
+      )
+      .get(ticket.id, id)) as AttachmentRow | undefined;
+    if (!original) throw new AppError(404, "not_found", "File not found");
+    if (
+      !toAttachment(viewer, original, acc.rights.has("trash"), acc.rights.has("attach"), acc.rights.has("edit"))
+        .canReplace
+    )
+      throw forbidden("attach");
+    if (original.purpose && (await tickets.access.maskedFields(acc.profiles)).has(original.purpose))
+      throw forbidden("edit");
+    const last = (await db
+      .prepare("SELECT coalesce(max(revision),1) AS n FROM attachments WHERE version_of=?")
+      .get(id)) as { n: number };
+    if (last.n !== revision) throw new AppError(409, "conflict", "A newer attachment version exists");
+    return original;
+  }
 
   async function ownUpload(viewer: UserRow, id: string) {
     const row = (await db.prepare("SELECT * FROM attachment_uploads WHERE id = ?").get(id)) as UploadRow | undefined;
@@ -195,9 +247,14 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     attachment,
   });
 
-  async function hashOf(path: string) {
+  async function hashOf(path: string, kind: string) {
     const hash = createHash("sha256");
-    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+    const valid = isTextAttachment(kind) ? textInspector() : null;
+    for await (const chunk of createReadStream(path)) {
+      if (valid && !valid(chunk as Buffer)) return null;
+      hash.update(chunk as Buffer);
+    }
+    if (valid && !valid()) return null;
     return hash.digest("hex");
   }
 
@@ -219,7 +276,12 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     // upload cannot accept more bytes, but cancellation may remove it while hashing.
     let sha256: string;
     try {
-      sha256 = await hashOf(partOf(upload.id));
+      const digest = await hashOf(partOf(upload.id), upload.kind);
+      if (digest === null) {
+        await dropUpload(upload.id);
+        throw new AppError(422, "file_type_mismatch", "The uploaded text must be valid UTF-8 without active markup");
+      }
+      sha256 = digest;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       await ownUpload(viewer, upload.id);
@@ -235,7 +297,22 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
           await db.prepare("UPDATE attachment_uploads SET received = received WHERE id = ?").run(upload.id);
           const current = await ownUpload(viewer, upload.id);
           try {
-            await refuse(await tickets.byId(current.ticket_id), current, current.id);
+            const live = await tickets.load(viewer, current.ticket_id);
+            tickets.requireRight(live.acc, "attach");
+            if (current.ticket_id !== ticket.id)
+              throw new AppError(409, "conflict", "The ticket changed during upload");
+            if (current.replaces_id) {
+              await checkReplacement(
+                viewer,
+                live.row,
+                live.acc,
+                current.replaces_id,
+                current.previous_revision ?? undefined,
+              );
+            } else {
+              await assertPurpose(db, tickets, live.row.type_id, live.acc, current.purpose);
+            }
+            await refuse(live.row, current, current.id);
           } catch (error) {
             await discardUpload(current.id);
             return { error };
@@ -260,8 +337,8 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
             const now = Date.now();
             await db
               .prepare(
-                `INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO attachments (id, ticket_id, name, kind, mime, size, sha256, storage_key, uploaded_by, created_at, version_of,revision,purpose)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               )
               .run(
                 id,
@@ -274,13 +351,26 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
                 storageKey,
                 viewer.id,
                 now,
+                current.replaces_id,
+                (current.previous_revision ?? 0) + 1,
+                current.purpose,
               );
             await db.prepare("DELETE FROM attachment_uploads WHERE id = ?").run(current.id);
             await tickets.history.record(ticket.id, tickets.actorOf(viewer), [
-              { field: "attachments", from: null, to: { raw: id, text: current.name } },
+              {
+                field: "attachments",
+                from: current.replaces_id ? { raw: current.replaces_id, text: "v" + current.previous_revision } : null,
+                to: {
+                  raw: current.replaces_id ?? id,
+                  text: current.name + (current.replaces_id ? " · v" + ((current.previous_revision ?? 0) + 1) : ""),
+                },
+              },
             ]);
-            const row = (await db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id)) as AttachmentRow;
-            return { value: session(current, toAttachment(viewer, row, false, true)) };
+            const row = (await db.prepare(`${versionSelect} WHERE a.id = ?`).get(id)) as AttachmentRow;
+            const { acc } = await tickets.load(viewer, current.ticket_id);
+            return {
+              value: session(current, toAttachment(viewer, row, acc.rights.has("trash"), true, acc.rights.has("edit"))),
+            };
           } catch (error) {
             renameSync(target, partOf(upload.id));
             moved = false;
@@ -352,17 +442,26 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
 
     async list(viewer: UserRow, key: string): Promise<Attachment[]> {
       const { row, acc } = await tickets.load(viewer, key);
-      return (
-        (await db
-          .prepare(`${selectAttachment} WHERE a.ticket_id = ? ORDER BY a.created_at`)
-          .all(row.id)) as AttachmentRow[]
-      ).map((item) => toAttachment(viewer, item, acc.rights.has("trash"), acc.rights.has("attach")));
+      const masked = await tickets.access.maskedFields(acc.profiles);
+      const rows = (await db
+        .prepare(`${versionSelect} WHERE a.ticket_id = ? AND ${latest} ORDER BY original.created_at,original.id`)
+        .all(row.id)) as AttachmentRow[];
+      return rows
+        .filter((item) => !item.purpose || !masked.has(item.purpose))
+        .map((item) =>
+          toAttachment(viewer, item, acc.rights.has("trash"), acc.rights.has("attach"), acc.rights.has("edit")),
+        );
     },
 
     /** Открыть загрузку: проверка прав, типа и лимитов до первого байта. */
     async start(viewer: UserRow, key: string, input: UploadStart): Promise<UploadSession> {
       const { row: ticket, acc } = await tickets.load(viewer, key);
       tickets.requireRight(acc, "attach");
+      if (
+        (input.replacesId === undefined) !== (input.previousRevision === undefined) ||
+        (input.replacesId !== undefined && input.purpose !== undefined)
+      )
+        throw new AppError(400, "validation_failed", "Replacement requires an attachment and its current revision");
       await cleanStale();
       const name = safeName(input.name);
       const id = randomUUID();
@@ -374,14 +473,32 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
             // Serialize reservations in one space, including across PostgreSQL workers.
             if (isPostgresDatabase(db))
               await db.prepare("SELECT id FROM spaces WHERE id = ? FOR UPDATE").get(ticket.space_id);
-            await refuse(ticket, { name, size: input.size });
+            const live = await tickets.load(viewer, ticket.id);
+            tickets.requireRight(live.acc, "attach");
+            const original = input.replacesId
+              ? await checkReplacement(viewer, live.row, live.acc, input.replacesId, input.previousRevision)
+              : null;
+            if (!original) await assertPurpose(db, tickets, live.row.type_id, live.acc, input.purpose);
+            await refuse(live.row, { name, size: input.size });
             const kind = kindFromName(name, (await settings()).customTypes) as AttachmentKind;
             const now = Date.now();
             await db
               .prepare(
-                "INSERT INTO attachment_uploads (id, ticket_id, user_id, name, kind, size, received, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                "INSERT INTO attachment_uploads (id, ticket_id, user_id, name, kind, size, received, created_at, updated_at, replaces_id, previous_revision, purpose) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
               )
-              .run(id, ticket.id, viewer.id, name, kind, input.size, now, now);
+              .run(
+                id,
+                ticket.id,
+                viewer.id,
+                name,
+                kind,
+                input.size,
+                now,
+                now,
+                input.replacesId ?? null,
+                input.previousRevision ?? null,
+                original?.purpose ?? input.purpose ?? null,
+              );
             return session(await ownUpload(viewer, id));
           })
           .immediate();
@@ -410,7 +527,7 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
       // Тип проверяется по первым байтам сразу — подменённое расширение отклоняется до загрузки остального.
       const head = data.subarray(0, 4096);
       const invalidContent = isBuiltInFileKind(existing.kind)
-        ? !sniff(head).includes(existing.kind)
+        ? !sniff(head, head.length === existing.size).includes(existing.kind)
         : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"));
       type ChunkMutation = { error: unknown } | { upload: UploadRow; received: number };
       const mutation = await db
@@ -495,26 +612,54 @@ export function attachmentService(db: Database, root: string, keyPrefix: string)
     },
 
     /** Файл для выдачи: только с доступом к содержимому тикета. */
-    async file(viewer: UserRow, id: string) {
-      const row = (await db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id)) as AttachmentRow | undefined;
+    async file(viewer: UserRow, id: string, version?: number) {
+      const row = (await db
+        .prepare(`${versionSelect} WHERE original.id = ? AND ${version === undefined ? latest : "a.revision=?"}`)
+        .get(id, ...(version === undefined ? [] : [version]))) as AttachmentRow | undefined;
       if (!row) throw new AppError(404, "not_found", "File not found");
-      await tickets.load(viewer, row.ticket_id);
+      const { acc } = await tickets.load(viewer, row.ticket_id);
+      if (row.purpose && (await tickets.access.maskedFields(acc.profiles)).has(row.purpose))
+        throw new AppError(404, "not_found", "File not found");
       return { row, path: fileOf(row.storage_key) };
     },
 
+    async versions(viewer: UserRow, id: string) {
+      const { row } = await this.file(viewer, id);
+      const rows = (await db
+        .prepare(`${versionSelect} WHERE original.id=? AND original.ticket_id=? ORDER BY a.revision DESC`)
+        .all(id, row.ticket_id)) as AttachmentRow[];
+      return rows.map((item) => ({
+        ...toAttachment(viewer, item, false, false),
+        canDelete: false,
+        url: `/api/v1/attachments/${id}?version=${item.revision}`,
+      }));
+    },
+
     async remove(viewer: UserRow, id: string) {
-      const row = (await db.prepare(`${selectAttachment} WHERE a.id = ?`).get(id)) as AttachmentRow | undefined;
-      if (!row) throw new AppError(404, "not_found", "File not found");
-      const { acc } = await tickets.load(viewer, row.ticket_id);
-      if (!toAttachment(viewer, row, acc.rights.has("trash"), acc.rights.has("attach")).canDelete)
-        throw forbidden("attach");
-      await db.transaction(async () => {
-        await db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
-        await tickets.history.record(row.ticket_id, tickets.actorOf(viewer), [
-          { field: "attachments", from: { raw: id, text: row.name }, to: null },
-        ]);
-      })();
-      await rm(fileOf(row.storage_key), { force: true });
+      const files = await db
+        .transaction(async () => {
+          const row = (await db
+            .prepare(
+              `SELECT * FROM attachments WHERE id = ? AND version_of IS NULL${isPostgresDatabase(db) ? " FOR UPDATE" : ""}`,
+            )
+            .get(id)) as AttachmentRow | undefined;
+          if (!row) throw new AppError(404, "not_found", "File not found");
+          const { acc } = await tickets.load(viewer, row.ticket_id);
+          if (!toAttachment(viewer, row, acc.rights.has("trash"), acc.rights.has("attach")).canDelete)
+            throw forbidden("attach");
+          if (row.purpose && (await tickets.access.maskedFields(acc.profiles)).has(row.purpose))
+            throw forbidden("edit");
+          const versions = (await db.prepare("SELECT storage_key FROM attachments WHERE version_of=?").all(id)) as {
+            storage_key: string;
+          }[];
+          await db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
+          await tickets.history.record(row.ticket_id, tickets.actorOf(viewer), [
+            { field: "attachments", from: { raw: id, text: row.name }, to: null },
+          ]);
+          return [row, ...versions];
+        })
+        .immediate();
+      for (const file of files) await rm(fileOf(file.storage_key), { force: true });
     },
   };
 }
@@ -630,7 +775,13 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
           type: "object",
           additionalProperties: false,
           required: ["name", "size"],
-          properties: { name: { type: "string", minLength: 1, maxLength: 300 }, size: { type: "integer", minimum: 1 } },
+          properties: {
+            name: { type: "string", minLength: 1, maxLength: 300 },
+            size: { type: "integer", minimum: 1 },
+            replacesId: { type: "string", minLength: 1, maxLength: 128 },
+            previousRevision: { type: "integer", minimum: 1 },
+            purpose: { type: "string", minLength: 1, maxLength: 128 },
+          },
         },
         response: { 201: loose, ...problemResponses },
       },
@@ -699,17 +850,40 @@ export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; 
   );
 
   app.get(
+    "/api/v1/attachments/:id/versions",
+    {
+      schema: {
+        tags,
+        params: idParams,
+        summary: "List versions of a readable attachment",
+        response: { 200: loose, ...problemResponses },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      return { items: await service.versions(requireAuth(request).user, (request.params as { id: string }).id) };
+    },
+  );
+
+  app.get(
     "/api/v1/attachments/:id",
     {
       schema: {
         tags,
         summary: "Download or show a file — only with access to the ticket. Supports Range for video",
         params: idParams,
-        querystring: { type: "object", properties: { download: { type: "string" } } },
+        querystring: {
+          type: "object",
+          properties: { download: { type: "string" }, version: { type: "integer", minimum: 1 } },
+        },
       },
     },
     async (request, reply) => {
-      const { row, path } = await service.file(requireAuth(request).user, (request.params as { id: string }).id);
+      const { row, path } = await service.file(
+        requireAuth(request).user,
+        (request.params as { id: string }).id,
+        (request.query as { version?: number }).version,
+      );
       const builtin = isBuiltInFileKind(row.kind);
       const group = isBuiltInFileKind(row.kind) ? FILE_KINDS[row.kind].group : "document";
       const inline =

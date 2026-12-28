@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { restoreLocale, useRussianLocale } from "./tree-ticket-ui";
+
+test.afterEach(async ({ page }) => restoreLocale(page));
 
 /**
  * YT-13, «что показать команде»: загрузка видео и скриншота → вставка в описание → попытка загрузить
@@ -10,7 +13,8 @@ async function signIn(page: Page, login: string) {
   await page.getByLabel("Логин / Login").fill(login);
   await page.getByLabel("Пароль / Password").fill("yourspace");
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await useRussianLocale(page);
 }
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(300, 9)]);

@@ -4,6 +4,15 @@ function substring(term: string) {
 }
 const body =
   "yourtask_search_text(t.key || ' ' || t.title || ' ' || t.description || ' ' || coalesce(t.legacy_number,''))";
+export function matchingTicketBody(term: string) {
+  return { sql: body + " LIKE yourtask_search_text(?) ESCAPE '!'", params: [substring(term)] };
+}
+export function matchingCommentTicketIds(term: string) {
+  return {
+    sql: "SELECT ticket_id FROM ticket_comments WHERE deleted_at IS NULL AND yourtask_search_text(body) LIKE yourtask_search_text(?) ESCAPE '!'",
+    params: [substring(term)],
+  };
+}
 export function matchingTicketIds(postgres: boolean, term: string) {
   // The caller uses IN. Duplicate hits from comments or aliases do not
   // duplicate a ticket, and need no extra sort or hash before the semi-join.

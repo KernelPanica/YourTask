@@ -13,6 +13,16 @@ export const YOURDASH_WORK_ASSERTION = {
   scope: "work:read",
 } as const;
 
+export const YOURDASH_WRITE_ASSERTION = {
+  issuer: "yourdash",
+  audience: "urn:yourtask:yourdash:work-write",
+  scope: "work:write",
+} as const;
+
+export function yourDashWriteViewerSubject(authorization: unknown, key: KeyObject): string | null {
+  return delegationViewerSubject(authorization, key, YOURDASH_WRITE_ASSERTION);
+}
+
 export const YOURSPACE_PROFILE_ORG_ASSERTION = {
   issuer: "yourspace",
   audience: "urn:yourtask:yourspace:profile-org",
