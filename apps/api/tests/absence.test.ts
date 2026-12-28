@@ -62,6 +62,20 @@ test("tracks absences, protects reasons and notifies the subject's managers", as
   expect(JSON.stringify(publicView)).not.toContain(reason);
   await send(outsider, "PATCH", route, { version: absence.version, endDate: "2026-11-25" }, 403);
   expect((await get<Ticket>(pm, route)).values.absence_reason).toBe(reason);
+  // A lead in another group sees dates only. Joining and leaving the actual group
+  // must affect the next read even when the ticket itself has not changed.
+  const guild = await send<{ id: string }>(
+    admin,
+    "POST",
+    "/api/v1/guilds",
+    { name: "Scope check", leadId: outsiderId, memberIds: [] },
+    201,
+  );
+  expect((await get<Ticket>(outsider, route)).masked).toContain("absence_reason");
+  await send(admin, "PATCH", "/api/v1/guilds/" + guild.id, { memberIds: [annaId] }, 200);
+  expect((await get<Ticket>(outsider, route)).values.absence_reason).toBe(reason);
+  await send(admin, "PATCH", "/api/v1/guilds/" + guild.id, { memberIds: [] }, 200);
+  expect(JSON.stringify(await get<Ticket>(outsider, route))).not.toContain(reason);
 
   const changedReason = "new private vacation note";
   const changed = await send<Ticket>(

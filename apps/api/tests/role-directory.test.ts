@@ -197,7 +197,7 @@ test("application admin manages ordinary spaces and leads, cannot assign system 
   );
 });
 
-test("only members and above can create, edit, archive, attach and move via status", async () => {
+test("only members and above can create, edit, attach and move via status", async () => {
   const types = (await admin.request("GET", "/api/v1/ticket-types")).json().items;
   const input = { spaceId, typeId: types.find((t: { key: string }) => t.key === "story").id, title: "Test issue" };
   const created = await write(admin, "POST", "/api/v1/tickets", input);
@@ -218,7 +218,7 @@ test("only members and above can create, edit, archive, attach and move via stat
     attach: true,
     status: true,
     edit: true,
-    archive: true,
+    archive: false,
     move: false,
     create: true,
   });
@@ -439,7 +439,7 @@ test("PM claims one visible unassigned card into a managed team only, with per-s
     title: input.title,
     values: { team: ours },
     people: { assignees: [] },
-    permissions: { edit: true, assign: true, archive: true },
+    permissions: { edit: true, assign: true, archive: false },
   });
   expect((await toggle(lead, false)).statusCode).toBe(204);
   expect((await read()).values.team).toBe(ours);

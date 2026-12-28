@@ -1,0 +1,38 @@
+.consolidation-actions__body {
+  display: grid;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+}
+.consolidation-actions__body > p,
+.consolidation-actions__body [role="status"] > p {
+  margin: 0;
+}
+.consolidation-actions__body > .ui-button {
+  justify-self: start;
+}
+.consolidation-actions__body [role="status"] {
+  display: grid;
+  gap: var(--space-3);
+}
+.consolidation-actions__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+}
+@media (max-width: 540px) {
+  .consolidation-actions__buttons {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.package-edit__groups {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}

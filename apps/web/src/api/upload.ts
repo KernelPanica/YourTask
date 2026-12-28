@@ -1,4 +1,4 @@
-import type { Attachment, UploadRefusal, UploadSession } from "@yourtask/contracts";
+import type { Attachment, UploadRefusal, UploadSession, UploadStart } from "@yourtask/contracts";
 import { api, ApiError } from "./client";
 
 /**
@@ -26,12 +26,13 @@ export async function uploadFile(
   file: File,
   onProgress: (progress: UploadProgress) => void = () => undefined,
   signal?: AbortSignal,
+  binding: Pick<UploadStart, "purpose" | "replacesId" | "previousRevision"> = {},
 ): Promise<Attachment> {
   let session: UploadSession;
   try {
     session = await api<UploadSession>(`/api/v1/tickets/${encodeURIComponent(ticketKey)}/uploads`, {
       method: "POST",
-      body: JSON.stringify({ name: file.name, size: file.size }),
+      body: JSON.stringify({ name: file.name, size: file.size, ...binding }),
     });
   } catch (error) {
     const refusal =
@@ -61,6 +62,12 @@ export async function uploadFile(
     } catch (error) {
       // Ответ сервера по существу (тип не тот, лимит) — сразу наверх.
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 409) throw error;
+      if (
+        error instanceof ApiError &&
+        error.status === 409 &&
+        (error.problem as { offset?: number } | undefined)?.offset === undefined
+      )
+        throw error;
       failures += 1;
       if (failures > 8) throw error;
       await wait(Math.min(8000, 500 * 2 ** (failures - 1)));

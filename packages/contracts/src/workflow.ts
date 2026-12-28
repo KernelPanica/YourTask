@@ -1,3 +1,4 @@
+import type { FieldValue } from "./ticket-types.js";
 /**
  * Схемы статусов и их правила (R-2.10, R-2.7, R-5.1; YT-05, docs/adr/0011).
  * Чистые функции: ими пользуются сервер (проверка переходов) и интерфейс (подсказки до отправки).
@@ -33,6 +34,14 @@ export type EntryRequirement =
   | { kind: "no_blocking_bugs" }
   | { kind: "bug_report" }
   | { kind: "tester_if_required" }
+  | {
+      kind: "linked_complete";
+      linkTypeId: string;
+      direction: "in" | "out";
+      minCount?: number;
+      requiredFields?: string[];
+      fieldsEqual?: Record<string, FieldValue>;
+    }
   | { kind: "comment"; role: "assignees" | "tester"; outcome?: string };
 
 export interface WorkflowStatus {
@@ -133,6 +142,7 @@ export function cancelTarget(scheme: Pick<StatusScheme, "statuses">) {
 
 /** Тикет глазами проверки входа в статус. */
 export interface RequirementSubject {
+  documentBindings?: Record<string, boolean>;
   values: Record<string, unknown>;
   description: string;
   checklist: readonly { done: boolean }[];
@@ -143,17 +153,31 @@ export interface RequirementSubject {
     noBlockingBugs: boolean;
     bugReportComplete: boolean;
     comments: { assignees: boolean; tester: boolean };
+    linkedComplete?: Record<string, boolean>;
   };
 }
 
 const filled = (value: unknown) =>
   value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0);
 
+/** Compatibility with former text fields. Invalid text remains readable without becoming a link. */
+export function isDocumentUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return Boolean(url.hostname) && !url.username && !url.password;
+}
+
 /** Какие требования входа не выполнены. Пусто — можно входить. */
 export function missingRequirements(status: Pick<WorkflowStatus, "requirements">, ticket: RequirementSubject) {
   return status.requirements.filter((requirement) => {
     switch (requirement.kind) {
       case "field":
+        if (ticket.documentBindings && Object.hasOwn(ticket.documentBindings, requirement.fieldKey)) {
+          const old = ticket.values[requirement.fieldKey];
+          // Existing valid links continue to satisfy the requirement when a field becomes a document slot.
+          if (isDocumentUrl(old)) return false;
+          return !ticket.documentBindings[requirement.fieldKey];
+        }
         return !filled(ticket.values[requirement.fieldKey]);
       case "people":
         return requirement.role === "assignees"
@@ -173,6 +197,10 @@ export function missingRequirements(status: Pick<WorkflowStatus, "requirements">
         return ticket.workflowChecks ? !ticket.workflowChecks.bugReportComplete : false;
       case "tester_if_required":
         return ticket.values.test_required === "field-test-required-yes" && !filled(ticket.people.tester);
+      case "linked_complete":
+        return ticket.workflowChecks?.linkedComplete
+          ? !ticket.workflowChecks.linkedComplete[JSON.stringify(requirement)]
+          : false;
       case "comment":
         if (requirement.outcome && requirement.outcome !== ticket.outcome) return false;
         return ticket.workflowChecks ? !ticket.workflowChecks.comments[requirement.role] : false;
@@ -196,4 +224,23 @@ export function mapStatusOnTypeChange(
   const byCategory = target.filter((status) => status.category === current.category);
   if (byCategory.length === 1 && byCategory[0]) return { kind: "category", statusId: byCategory[0].id };
   return { kind: "ask", candidates: (byCategory.length ? byCategory : target).map((status) => status.id) };
+}
+
+/** Do not expose details of a masked requirement in a workflow hint. */
+export function requirementMasked(field: string, masked: readonly string[]) {
+  if (field === "hidden") return true;
+  if (field.startsWith("comment.")) field = "people." + field.slice(8);
+  if (field.startsWith("values."))
+    return masked.some((key) => key === "values" || key === field || key === field.slice(7));
+  if (field === "description" || field === "bug_report") return masked.includes("description");
+  if (field === "checklist_done" || field === "checklist_present") return masked.includes("checklist");
+  const role = field === "tester_if_required" ? "tester" : field.startsWith("people.") ? field.slice(7) : "";
+  if (!role) return false;
+  const aliases =
+    role === "tester"
+      ? ["tester", "testerId", "reviewers", "reviewerIds"]
+      : role === "customer"
+        ? ["customer", "customers", "customerId", "customerIds"]
+        : ["assignees", "assigneeIds"];
+  return masked.some((key) => key === "people" || aliases.includes(key.replace(/^people\./, "")));
 }

@@ -1,4 +1,11 @@
-import { type ChecklistItem, type FieldValue, type Right, type TicketPatch } from "@yourtask/contracts";
+import {
+  readDescriptionSection,
+  writeDescriptionSection,
+  type ChecklistItem,
+  type FieldValue,
+  type Right,
+  type TicketPatch,
+} from "@yourtask/contracts";
 import type { accessService } from "../access/service.js";
 import { forbidden } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
@@ -10,6 +17,7 @@ import { json } from "../ticket-types/common.js";
 import type { typeService } from "../ticket-types/types.js";
 import {
   ABSENCE_REASON,
+  validAbsenceCapacityValues,
   absenceAssignee,
   absenceManagers,
   absenceTitle,
@@ -49,6 +57,7 @@ export function ticketEditing(
     const { row: current, acc } = await load(viewer, keyOrId, ctx);
     await checkVersion(viewer, current, patch.version);
     if (isAbsenceType(current.type_id)) {
+      if (Object.keys(patch.values ?? {}).some((key) => key !== ABSENCE_REASON)) requireRight(acc, "dates");
       const previousPerson = await absenceAssignee(db, current.id);
       if (!previousPerson || !(await canManageAbsence(db, viewer, previousPerson))) throw forbidden("edit");
       if (
@@ -63,7 +72,11 @@ export function ticketEditing(
       if (
         (patch.description !== undefined && patch.description !== "") ||
         patch.checklist?.length ||
-        (patch.values && Object.keys(patch.values).some((key) => key !== ABSENCE_REASON)) ||
+        !validAbsenceCapacityValues(db, patch.values, {
+          startDate: start,
+          endDate: end,
+          previous: json<Record<string, unknown>>(current.field_values, {}),
+        }) ||
         patch.blocked ||
         patch.blockedReason ||
         patch.people?.customerId ||
@@ -85,6 +98,30 @@ export function ticketEditing(
           ],
         },
       };
+    }
+    const sections = json<Record<string, string>>(current.description_sections, {});
+    if (
+      Object.keys(sections).length &&
+      (patch.description !== undefined ||
+        Object.keys(sections).some((key) => Object.prototype.hasOwnProperty.call(patch.values ?? {}, key)))
+    ) {
+      const masked = await access.maskedFields(acc.profiles);
+      let description = patch.description ?? current.description;
+      const values = { ...patch.values };
+      for (const [key, heading] of Object.entries(sections)) {
+        if (masked.has(key)) {
+          description = writeDescriptionSection(
+            description,
+            heading,
+            readDescriptionSection(current.description, heading) ?? "",
+          );
+          continue;
+        }
+        if (patch.values && Object.prototype.hasOwnProperty.call(patch.values, key))
+          description = writeDescriptionSection(description, heading, String(patch.values[key] ?? ""));
+        values[key] = readDescriptionSection(description, heading) || null;
+      }
+      patch = { ...patch, description, values };
     }
     const sets: [string, unknown][] = [];
     const need = new Set<Right>();
@@ -113,6 +150,14 @@ export function ticketEditing(
       want("edit", differs(cleaned, before.tags));
       sets.push(["tags", JSON.stringify(cleaned)]);
     }
+    const startChanged = patch.startDate !== undefined && patch.startDate !== current.start_date;
+    const endChanged = patch.endDate !== undefined && patch.endDate !== current.end_date;
+    const nextStart = patch.startDate === undefined ? current.start_date : patch.startDate;
+    const nextEnd = patch.endDate === undefined ? current.end_date : patch.endDate;
+    if ((startChanged || endChanged) && nextStart && nextEnd && nextStart > nextEnd)
+      throw new AppError(422, "validation_failed", "End date must not precede start date", [
+        { field: endChanged ? "endDate" : "startDate", message: "End date must not precede start date" },
+      ]);
     if (patch.startDate !== undefined) {
       want("dates", patch.startDate !== current.start_date);
       sets.push(["start_date", patch.startDate]);
@@ -186,37 +231,61 @@ export function ticketEditing(
     const ids = (role: "assignees" | "watchers") => before.people[role].map((person) => person.id);
     if (peoplePatch?.assigneeIds) want("assign", !sameSet(peoplePatch.assigneeIds, ids("assignees")));
     if (peoplePatch?.watcherIds) want("edit", !sameSet(peoplePatch.watcherIds, ids("watchers")));
-    if (peoplePatch?.customerId !== undefined)
-      want("edit", (peoplePatch.customerId ?? null) !== (before.people.customer?.id ?? null));
-    if (peoplePatch?.testerId !== undefined)
-      want("edit", (peoplePatch.testerId ?? null) !== (before.people.tester?.id ?? null));
+    const previousCustomers = before.people.customers ?? (before.people.customer ? [before.people.customer] : []);
+    const previousReviewers = before.people.reviewers ?? (before.people.tester ? [before.people.tester] : []);
+    // Legacy scalar writes may replace the first person while retaining all additional assignments.
+    const incoming = (many: string[] | undefined, one: string | null | undefined, retained: { id: string }[]) =>
+      many ??
+      (one === undefined
+        ? undefined
+        : one === null
+          ? []
+          : [...new Set([one, ...retained.slice(1).map((person) => person.id)])]);
+    const customerIds = incoming(peoplePatch?.customerIds, peoplePatch?.customerId, previousCustomers);
+    const reviewerIds = incoming(peoplePatch?.reviewerIds, peoplePatch?.testerId, previousReviewers);
+    if (customerIds)
+      want(
+        "edit",
+        !sameSet(
+          customerIds,
+          previousCustomers.map((person) => person.id),
+        ),
+      );
+    if (reviewerIds)
+      want(
+        "edit",
+        !sameSet(
+          reviewerIds,
+          previousReviewers.map((person) => person.id),
+        ),
+      );
+    if (patch.reviewPolicy !== undefined) {
+      want("edit", patch.reviewPolicy !== (current.review_policy ?? "any"));
+      sets.push(["review_policy", patch.reviewPolicy]);
+    }
     for (const right of need) requireRight(acc, right);
-    // Existing links may reference historical people absent from the active directory.
-    // Only retain them in their current role; additions still require directory access.
     const assignees = peoplePatch?.assigneeIds
       ? await requirePeople(viewer, peoplePatch.assigneeIds, "people.assigneeIds", ids("assignees"))
       : undefined;
     const watchers = peoplePatch?.watcherIds
       ? await requirePeople(viewer, peoplePatch.watcherIds, "people.watcherIds", ids("watchers"))
       : undefined;
-    const customer =
-      peoplePatch?.customerId === undefined
-        ? undefined
-        : await requirePeople(
-            viewer,
-            peoplePatch.customerId ? [peoplePatch.customerId] : [],
-            "people.customerId",
-            before.people.customer ? [before.people.customer.id] : [],
-          );
-    const tester =
-      peoplePatch?.testerId === undefined
-        ? undefined
-        : await requirePeople(
-            viewer,
-            peoplePatch.testerId ? [peoplePatch.testerId] : [],
-            "people.testerId",
-            before.people.tester ? [before.people.tester.id] : [],
-          );
+    const customer = customerIds
+      ? await requirePeople(
+          viewer,
+          customerIds,
+          "people.customerIds",
+          previousCustomers.map((person) => person.id),
+        )
+      : undefined;
+    const tester = reviewerIds
+      ? await requirePeople(
+          viewer,
+          reviewerIds,
+          "people.reviewerIds",
+          previousReviewers.map((person) => person.id),
+        )
+      : undefined;
     const assignedBefore = new Set(ids("assignees"));
     await bump(current, viewer, sets, before, patch.wipOverride?.reason, async () => {
       if (assignees) await writePeople(current.id, "assignee", assignees);

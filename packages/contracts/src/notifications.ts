@@ -4,6 +4,7 @@ import type { FieldValue, PersonRef } from "./index.js";
  * Уведомления (R-2.27), docs/adr/0024. Колокольчик и почта используют общую очередь событий.
  */
 export const NOTIFICATION_KINDS = [
+  "package_changed",
   "overload",
   "assigned",
   "mentioned",

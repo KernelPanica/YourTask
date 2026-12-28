@@ -1,7 +1,10 @@
+import { RelationList } from "../tickets/RelationList";
+import { captureBoardPosition } from "./board-return";
+import type { MouseEvent } from "react";
 import { ArrowsDownUp, LockSimple, Warning } from "@phosphor-icons/react";
 import { type BoardCard, type BoardReworkBug, type CardDensity, type PersonLoad } from "@yourtask/contracts";
 import { avatarInitials } from "@yourworkspace/core";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { StudioIcon } from "../../components/StudioIcon";
 import { Badge } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
@@ -9,6 +12,18 @@ import { TypeMark } from "../setup/shared";
 import { CardRelations } from "./CardRelations";
 import type { Placement } from "./cardOrder";
 import { cardAccent, type BoardPersonal } from "./board-personal";
+
+// Share formatters across the board. Calendar days never change with the browser's timezone.
+function dayFormats(locale: string) {
+  return {
+    short: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }),
+    full: new Intl.DateTimeFormat(locale, { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" }),
+  };
+}
+const boardDates = { ru: dayFormats("ru-RU"), en: dayFormats("en-GB") };
+function calendarDay(value?: string | null) {
+  return value && Number.isFinite(Date.parse(value)) ? value : null;
+}
 
 export function CardView({
   card,
@@ -51,12 +66,30 @@ export function CardView({
 }) {
   const { t } = useI18n();
   const location = useLocation();
-  const due = card.due
-    ? new Date(`${card.due}T00:00:00`).toLocaleDateString(locale === "en" ? "en-GB" : "ru-RU", {
-        day: "numeric",
-        month: "short",
-      })
-    : null;
+  const navigate = useNavigate();
+  const openTicket = (part: "title" | "key") => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const state = { ...location.state, boardScroll: captureBoardPosition(), boardFocus: { key: card.key, part } };
+    // Replace the board entry as well, so browser Back and the explicit return
+    // link restore the same view after the drawer has been expanded or reloaded.
+    navigate(location.pathname + location.search + location.hash, { replace: true, state });
+    navigate(`/tickets/${card.key}`, { state: { board: { ...location, state }, ...state } });
+  };
+  const day = locale === "en" ? boardDates.en : boardDates.ru;
+  const start = calendarDay(card.startDate);
+  const end = calendarDay(card.endDate);
+  const deadline = calendarDay(card.due);
+  const date = deadline ?? end ?? start;
+  const dates = date
+    ? [
+        start && `${t("ticket.startDate")} ${day.full.format(new Date(start))}`,
+        end && `${t("ticket.endDate")} ${day.full.format(new Date(end))}`,
+        deadline && deadline !== end && `${t("board.deadline")} ${day.full.format(new Date(deadline))}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
   const show = (field: NonNullable<BoardPersonal["cardFields"]>[number]) =>
     personal.cardFields === null || personal.cardFields.includes(field);
   const customFields = personal.cardFields !== null;
@@ -92,6 +125,8 @@ export function CardView({
         draggable={false}
         title={card.title}
         state={{ board: location }}
+        data-board-ticket-link="title"
+        onClick={openTicket("title")}
         to={`/tickets/${card.key}`}
       >
         {card.title}
@@ -120,17 +155,26 @@ export function CardView({
                 value={card.sharedWork.done}
                 aria-label={t("board.shared.parts", { done: card.sharedWork.done, total: card.sharedWork.total })}
               />
-              <ul className="board-shared-summary__parts">
-                {card.sharedWork.parts.map((part) => (
+              <RelationList
+                items={card.sharedWork.parts}
+                label={t("sharedWork.parts")}
+                listClassName="board-shared-summary__parts"
+                searchText={(part) => [part.key, part.title, part.team?.name, part.statusName].join(" ")}
+                render={(part) => (
                   <li key={part.id}>
-                    <Link to={`/tickets/${part.key}`} draggable={false} onClick={(event) => event.stopPropagation()}>
+                    <Link
+                      to={`/tickets/${part.key}`}
+                      state={{ board: location }}
+                      draggable={false}
+                      onClick={(event) => event.stopPropagation()}
+                    >
                       <strong>{part.team?.name ?? part.key}</strong>
                       {part.team ? <span>{part.key}</span> : null}
                     </Link>
                     <small>{part.statusName}</small>
                   </li>
-                ))}
-              </ul>
+                )}
+              />
             </>
           ) : null}
         </div>
@@ -182,11 +226,12 @@ export function CardView({
         {show("assignees") &&
           (customFields || density === "detailed") &&
           (people ? <span>{people}</span> : <span className="board-card__muted">{t("board.noAssignee")}</span>)}
-        {show("due") && due ? (
-          <span className="board-card__due">
+        {show("due") && date ? (
+          <time className="board-card__due" dateTime={date} title={dates} aria-label={dates}>
             <StudioIcon name="CalendarBlank" size={14} />
-            {due}
-          </span>
+            {!deadline && !end && t("ticket.startDate") + " "}
+            {day.short.format(new Date(date))}
+          </time>
         ) : null}
         {show("progress") && !customFields && density === "normal" && card.progress && card.progress.total > 0 && (
           <span
@@ -262,7 +307,13 @@ export function CardView({
             <span className="vh">{typeName}</span>
           </span>
         )}
-        <Link className="board-card__key" state={{ board: location }} to={`/tickets/${card.key}`}>
+        <Link
+          className="board-card__key"
+          state={{ board: location }}
+          data-board-ticket-link="key"
+          onClick={openTicket("key")}
+          to={`/tickets/${card.key}`}
+        >
           {card.key}
         </Link>
         {show("numbers") && (customFields || density === "detailed") && card.numbers.length ? (

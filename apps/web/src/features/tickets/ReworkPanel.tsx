@@ -62,6 +62,28 @@ function FeatureRework({ view }: { view: ReworkView }) {
     { label: "rework.known" as const, bugs: active.filter((bug) => bug.decision === "later") },
   ];
   const closed = view.bugs.filter((bug) => Boolean(bug.ticket.outcome));
+  if (!view.bugs.length && !reporting)
+    return (
+      <Card className="rework-panel rework-panel--empty">
+        <div className="rework-panel__header">
+          <h2>{t("rework.title")}</h2>
+          <span className="ui-field__hint">
+            {t("rework.empty")} · {t("rework.owner")}: {view.owner?.name ?? t("rework.ownerUnset")}
+          </span>
+          {view.canReport ? (
+            <Button type="button" variant="secondary" onClick={() => setReporting(true)}>
+              {t("rework.report")}
+            </Button>
+          ) : null}
+        </div>
+        {view.canSetOwner ? (
+          <details>
+            <summary>{t("rework.owner")}</summary>
+            <FeatureOwner view={view} />
+          </details>
+        ) : null}
+      </Card>
+    );
   return (
     <Card className="rework-panel">
       <div className="rework-panel__header">

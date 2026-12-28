@@ -117,6 +117,9 @@ function api(view: ReturnType<typeof boardView>, extra: Parameters<typeof mockAp
     "GET /api/v1/boards": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/boards/b-frogs/sprints?include=none": () => ({ status: 200, body: { items: [], canManage: false } }),
     "GET /api/v1/boards/b-frogs": () => ({ status: 200, body: view }),
+    "GET /api/v1/boards/b-frogs/shared-filters": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/boards/b-frogs/hierarchy-views": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/board-filter-catalog": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: types } }),
     "GET /api/v1/fields": () => ({ status: 200, body: { items: [{ key: "due_date", name: "Срок" }] } }),
     "PUT /api/v1/boards/b-frogs/prefs": (init) => ({ status: 200, body: JSON.parse(String(init?.body)) }),
@@ -579,7 +582,11 @@ describe("board", () => {
     fireEvent.change(screen.getByLabelText("Дорожки:"), { target: { value: "coordinator" } });
     closeBoardPanel();
     await waitFor(() => expect(screen.getByRole("heading", { name: /Бен Тестер/ })).toBeVisible());
-    expect(screen.queryByRole("heading", { name: /^Общие/ })).toBeNull();
+    expect(
+      Array.from(document.querySelectorAll(".board-lane")).some((lane) =>
+        within(lane as HTMLElement).queryByRole("heading", { name: /^Общие/ }),
+      ),
+    ).toBe(false);
   });
 
   test("my features' rework is shown first and can be marked fixed with its version", async () => {
@@ -711,6 +718,18 @@ describe("board", () => {
     expect(calls.some((c) => c.path.endsWith("/move") || c.path.endsWith("/order"))).toBe(false);
   });
 
+  test("the board separates the plan from a different deadline and keeps an undated card empty", async () => {
+    api(
+      boardView([
+        card("AOS-41", "Подготовить экран", { startDate: "2030-01-03", endDate: "2030-01-06", due: "2030-01-10" }),
+        card("AOS-42", "Согласование", { startDate: null, endDate: null, due: null }),
+      ]),
+    );
+    renderApp("/boards/b-frogs");
+    const planned = within(await screen.findByRole("article", { name: /^AOS-41 / }));
+    expect(planned.getByTitle(/Начало.*03\.01\.2030.*Окончание.*06\.01\.2030.*Срок.*10\.01\.2030/)).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: /^AOS-42 / })).queryByTitle(/Начало|Окончание|Срок/)).toBeNull();
+  });
   test("a story dropped into «Production» asks Creation or Implementation, then moves with the chosen status", async () => {
     let moved: Record<string, unknown> | null = null;
     api(boardView([card("AOS-5", "Комбо при переключении героя", { due: "2030-01-10" })]), {
@@ -1095,4 +1114,118 @@ describe("lanes, chips and the board link", () => {
     expect(field).toHaveValue("priority = Urgent");
     expect(calls.some((c) => c.path.includes("b-frogs?q="))).toBe(false);
   });
+});
+
+test.each(["Список", "Дерево"])(
+  "%s hands off only the visible keys after mixed chips and empty-value exclusions",
+  async (tab) => {
+    const view = boardView(
+      [
+        card("AOS-801", "Off only"),
+        card("AOS-802", "Mixed", {
+          streams: [
+            { id: "g-gd", name: "ГД" },
+            { id: "g-other", name: "Other" },
+          ],
+        }),
+        card("AOS-803", "No stream", { streams: [] }),
+      ],
+      { ...DEFAULT_BOARD_PREFS, chipsOff: ["stream:g-gd", "stream:__none"] },
+    );
+    view.board.query = "";
+    let selection: unknown;
+    api(view, {
+      "POST /api/v1/boards/b-frogs/selection": (init) => {
+        selection = JSON.parse(String(init?.body));
+        return { status: 201, body: { query: 'boardSelection("7a1012cb-300e-4d63-8a57-b290572333f3")' } };
+      },
+    });
+    renderApp("/boards/b-frogs");
+    await screen.findByRole("article", { name: /^AOS-802 / });
+    const navigation = document.querySelector(".board-tabs") as HTMLElement;
+    fireEvent.click(within(navigation).getByRole("button", { name: tab }));
+    await waitFor(() => expect(selection).toEqual({ keys: ["AOS-802"], refine: "" }));
+  },
+);
+test.each(["sprint-1", "sprint-2"])("%s hands off the exact sprint, including an empty selection", async (selected) => {
+  const cards = [card("AOS-811", "Sprint item"), card("AOS-812", "Other item")];
+  const view = boardView(cards);
+  view.board.query = "";
+  const sprint = {
+    id: "sprint-1",
+    name: "Iteration",
+    goal: "",
+    state: "active",
+    tickets: [{ ...cards[0] }],
+    startDate: null,
+    endDate: null,
+  };
+  const emptySprint = { ...sprint, id: "sprint-2", name: "Empty", tickets: [] };
+  let selection: unknown;
+  api(view, {
+    "POST /api/v1/boards/b-frogs/selection": (init) => {
+      selection = JSON.parse(String(init?.body));
+      return { status: 201, body: { query: 'boardSelection("7a1012cb-300e-4d63-8a57-b290572333f3")' } };
+    },
+    "GET /api/v1/boards/b-frogs/sprints?include=none": () => ({
+      status: 200,
+      body: { items: [{ ...sprint, tickets: [] }, emptySprint], canManage: false },
+    }),
+    "GET /api/v1/boards/b-frogs/sprints?include=sprint-1": () => ({
+      status: 200,
+      body: { items: [sprint, emptySprint], canManage: false },
+    }),
+    "GET /api/v1/boards/b-frogs/sprints?include=sprint-2": () => ({
+      status: 200,
+      body: { items: [sprint, emptySprint], canManage: false },
+    }),
+  });
+  renderApp("/boards/b-frogs");
+  await screen.findByRole("article", { name: /^AOS-811 / });
+  fireEvent.click(screen.getByRole("button", { name: "Спринты и бэклог" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Спринт" }), { target: { value: selected } });
+  await waitFor(() => expect(screen.queryByRole("article", { name: /^AOS-812 / })).not.toBeInTheDocument());
+  const navigation = document.querySelector(".board-tabs") as HTMLElement;
+  if (selected === "sprint-2") {
+    await waitFor(() => expect(screen.queryByRole("article", { name: /^AOS-811 / })).not.toBeInTheDocument());
+  } else {
+    expect(await screen.findByRole("article", { name: /^AOS-811 / })).toBeVisible();
+  }
+  fireEvent.click(within(navigation).getByRole("button", { name: "Список" }));
+  await waitFor(() => expect(selection).toEqual({ keys: selected === "sprint-1" ? ["AOS-811"] : [], refine: "" }));
+});
+
+test("drag preview explains requirements before dropping without writing, ends cleanly, and menu exposes graph denials", async () => {
+  const view = boardView([card("AOS-5", "Стори", { unavailableStatusIds: ["s-done"] })]);
+  const calls = api(view, {
+    "GET /api/v1/tickets/AOS-5/transition-readiness": () => ({
+      status: 200,
+      body: {
+        version: 3,
+        statusId: "s-backlog",
+        choices: story
+          .filter((s) => !["s-backlog", "s-done"].includes(s.id))
+          .map((s) => ({ statusId: s.id, blockers: s.id === "s-test" ? ["values.due_date", "hidden"] : [] })),
+      },
+    }),
+  });
+  renderApp("/boards/b-frogs");
+  const source = await screen.findByRole("article", { name: "AOS-5 Стори" });
+  expect(calls.some((call) => call.path.endsWith("/transition-readiness"))).toBe(false);
+  const target = within(source.closest(".board-row") as HTMLElement).getByRole("group", { name: "Тест" });
+  fireEvent.dragStart(source, { dataTransfer: transfer() });
+  await waitFor(() => expect(target).toHaveTextContent("Срок"));
+  expect(target).toHaveTextContent("Обязательное поле скрыто");
+  expect(target).toHaveClass("board-cell--required");
+  expect(calls.some((call) => call.path.endsWith("/move"))).toBe(false);
+  fireEvent.dragEnd(source);
+  expect(target).not.toHaveTextContent("Срок");
+  fireEvent.click(screen.getByRole("button", { name: "Переместить AOS-5" }));
+  const chooser = screen.getByRole("dialog");
+  await waitFor(() => expect(chooser).toHaveTextContent("Обязательное поле скрыто"));
+  expect(within(chooser).getByRole("button", { name: /^Done/ })).toBeDisabled();
+  expect(chooser).toHaveTextContent("один шаг вперёд");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls.filter((call) => call.path.endsWith("/transition-readiness"))).toHaveLength(2);
 });

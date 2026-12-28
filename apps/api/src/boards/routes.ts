@@ -1,3 +1,5 @@
+import { registerBoardViews } from "./views.js";
+import { transitionChangesSchema } from "../tickets/transition-schema.js";
 import type { ServerResponse } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { BOARD_LANES, BOARD_SORTS, CARD_DENSITIES, DETAIL_LEVELS, type BoardOrderInput } from "@yourtask/contracts";
@@ -45,6 +47,7 @@ export const boardRoutes: FastifyPluginAsync<{
   keyPrefix: string;
   streamSessionActive: (request: FastifyRequest) => Promise<boolean> | boolean;
 }> = async (app, { db, keyPrefix, streamSessionActive }) => {
+  registerBoardViews(app, db, keyPrefix);
   const service = boardService(db, keyPrefix);
   const tags = ["boards"];
   // Открытые потоки закрываем сами, иначе остановка сервера ждёт их вечно.
@@ -238,6 +241,7 @@ export const boardRoutes: FastifyPluginAsync<{
           additionalProperties: false,
           required: ["key", "version", "zoneId"],
           properties: {
+            changes: transitionChangesSchema,
             key: { type: "string", maxLength: 64 },
             version: { type: "integer" },
             zoneId: { type: "string", maxLength: 64 },

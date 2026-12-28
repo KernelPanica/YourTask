@@ -181,12 +181,35 @@ export function scaleService(db: Database) {
       }
       return await service.get(viewer, id);
     },
-    async update(viewer: UserRow, id: string, patch: { name?: string; unit?: string | null; values?: string[] }) {
+    async update(
+      viewer: UserRow,
+      id: string,
+      patch: {
+        name?: string;
+        unit?: string | null;
+        values?: string[];
+        valueEntries?: { id?: string; label: string }[];
+      },
+    ) {
       const current = await service.get(viewer, id);
       if (patch.values && current.kind !== "ordinal") {
         throw new AppError(400, "validation_failed", "Only an ordinal scale has values", [
           { field: "values", message: "only for ordinal" },
         ]);
+      }
+      const entries = patch.valueEntries;
+      if (entries) {
+        const labels = normalizeLabels(entries.map((e) => e.label));
+        const ids = entries.flatMap((e) => (e.id ? [e.id] : []));
+        if (
+          patch.values ||
+          current.kind !== "ordinal" ||
+          labels.length !== entries.length ||
+          labels.length < 2 ||
+          new Set(ids).size !== ids.length ||
+          ids.some((id) => !current.values.some((v) => v.id === id))
+        )
+          throw new AppError(400, "validation_failed", "Invalid stable scale values");
       }
       const values = patch.values ? normalizeLabels(patch.values) : undefined;
       if (values && values.length < 2) {
@@ -201,6 +224,23 @@ export function scaleService(db: Database) {
           await db.prepare("UPDATE estimate_scales SET unit = ? WHERE id = ?").run(patch.unit?.trim() || null, id);
         }
         if (values) await writeLabels(db, "estimate_scale_values", "scale_id", id, values);
+        if (entries) {
+          const keep = new Set<string>();
+          await db.prepare("UPDATE estimate_scale_values SET label=id || '#tmp' WHERE scale_id=?").run(id);
+          for (const [position, entry] of entries.entries()) {
+            const valueId = entry.id ?? randomUUID();
+            keep.add(valueId);
+            await db
+              .prepare(
+                "INSERT INTO estimate_scale_values(id,scale_id,label,position) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,position=excluded.position",
+              )
+              .run(valueId, id, entry.label.trim(), position);
+          }
+          for (const value of current.values)
+            if (!keep.has(value.id))
+              await db.prepare("DELETE FROM estimate_scale_values WHERE id=? AND scale_id=?").run(value.id, id);
+        }
+
         await db.prepare("UPDATE estimate_scales SET updated_at = ? WHERE id = ?").run(Date.now(), id);
       })();
       return await service.get(viewer, id);
@@ -350,7 +390,25 @@ export const scaleRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { d
           type: "object",
           additionalProperties: false,
           minProperties: 1,
-          properties: { name: nameSchema, unit: { type: ["string", "null"], maxLength: 20 }, values: valuesSchema },
+          properties: {
+            name: nameSchema,
+            unit: { type: ["string", "null"], maxLength: 20 },
+            values: valuesSchema,
+            valueEntries: {
+              type: "array",
+              minItems: 2,
+              maxItems: MAX_VALUES,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["label"],
+                properties: {
+                  id: { type: "string", minLength: 1, maxLength: 64 },
+                  label: { type: "string", minLength: 1, maxLength: 40, pattern: "\\S" },
+                },
+              },
+            },
+          },
         },
         response: { 200: scaleSchema, ...problemResponses },
       },

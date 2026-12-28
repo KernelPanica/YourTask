@@ -1,3 +1,11 @@
+import { absenceCapacityFieldKeys } from "./absence.js";
+import { fieldValueSchema as fieldValue } from "../ticket-types/common.js";
+import { registerAbsenceBatches } from "./absence-batch-routes.js";
+import { registerTypeRetirement } from "./type-retirement.js";
+import { registerConditionalWorkflow } from "./conditional-workflow.js";
+import { registerCardLayouts } from "./card-layouts.js";
+import { transitionChangesSchema } from "./transition-schema.js";
+import { bulkOperationService } from "./bulk-operations.js";
 import { mapSeries } from "../db/series.js";
 import { notifier } from "../notifications/service.js";
 import type { FastifyPluginAsync } from "fastify";
@@ -12,6 +20,7 @@ import {
   type MoveInput,
   type TicketCreateInput,
   type TicketPatch,
+  type TicketTransition,
   type VisibilityInput,
   type WrapInput,
 } from "@yourtask/contracts";
@@ -33,14 +42,6 @@ const wipOverride = {
 } as const;
 const nullableString = { type: ["string", "null"] } as const;
 const date = { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" } as const;
-const fieldValue = {
-  anyOf: [
-    { type: "null" },
-    { type: "number" },
-    { type: "string", maxLength: 5000 },
-    { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
-  ],
-} as const;
 const checklistItem = {
   type: "object",
   additionalProperties: false,
@@ -71,6 +72,7 @@ const ticketSchema = {
   properties: {
     id: { type: "string" },
     key: { type: "string", description: "AOS-N: system-wide, never changes, never reused" },
+    reviewPolicy: { type: "string", enum: ["any", "all"] },
     historyIncomplete: { type: "boolean" },
     importedEstimateReview: { type: "boolean" },
     importedSize: { type: ["string", "null"], enum: ["S", "M", "L", null] },
@@ -105,6 +107,8 @@ const ticketSchema = {
     people: {
       type: "object",
       properties: {
+        customers: { type: "array", items: personRefSchema },
+        reviewers: { type: "array", items: personRefSchema },
         assignees: { type: "array", items: personRefSchema },
         customer: { anyOf: [personRefSchema, { type: "null" }] },
         tester: { anyOf: [personRefSchema, { type: "null" }] },
@@ -128,6 +132,8 @@ const ticketSchema = {
       },
     },
     permissions: { ...loose, description: "What the viewer may do: for buttons; the server decides anyway" },
+    documentBindings: { type: "object", additionalProperties: { type: "boolean" } },
+    descriptionSections: { type: "object", additionalProperties: { type: "string" } },
     masked: {
       type: "array",
       items: { type: "string" },
@@ -146,6 +152,12 @@ const summarySchema = {
     title: { type: "string" },
     typeId: { type: "string" },
     statusId: { type: "string" },
+    statusName: { type: "string" },
+    values: { type: "object", additionalProperties: true },
+    masked: { type: "array", items: { type: "string" } },
+    startDate: nullableString,
+    endDate: nullableString,
+    permissions: { type: "object", additionalProperties: { type: "boolean" } },
     outcome: nullableString,
     priority: { type: "string" },
     assignees: { type: "array", items: personRefSchema },
@@ -177,6 +189,10 @@ const withVersion = (properties: Record<string, unknown>, required: string[] = [
  * Каждое изменение несёт `version`; устаревшая версия → 409 version_conflict с актуальным тикетом в `current`.
  */
 export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string }> = async (app, { db, keyPrefix }) => {
+  registerCardLayouts(app, db);
+  registerConditionalWorkflow(app, db);
+  registerTypeRetirement(app, db);
+  registerAbsenceBatches(app, db, keyPrefix);
   const tickets = ticketService(db, keyPrefix);
   const tql = tqlService(db, tickets);
   const hierarchy = hierarchyService(db, tickets);
@@ -265,6 +281,11 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     },
     async (request) => ({ items: await tickets.absencePeople(requireAuth(request).user) }),
   );
+
+  app.get("/api/v1/absence/capacity-fields", async (request) => {
+    requireAuth(request);
+    return { keys: absenceCapacityFieldKeys(db) };
+  });
 
   const one = { 200: ticketSchema, ...problemResponses };
   const operations = operationService(db, tickets);
@@ -379,7 +400,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
             spaceId: { type: "string", maxLength: 64 },
             archived: { type: "string", enum: ["exclude", "include", "only"], default: "exclude" },
             q: { type: "string", maxLength: 4000, description: "TQL or plain words (full text)" },
-            sort: { type: "string", enum: ["number", "coverage", "flow"], default: "number" },
+            sort: { type: "string", enum: ["number", "coverage", "flow", "tql"], default: "number" },
             minCoverage: { type: "integer", minimum: 0, maximum: 1000 },
           },
         },
@@ -395,7 +416,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         spaceId: string;
         archived: "exclude" | "include" | "only";
         q?: string;
-        sort?: "number" | "coverage" | "flow";
+        sort?: "number" | "coverage" | "flow" | "tql";
         minCoverage?: number;
       };
       const { q, ...rest } = query;
@@ -470,6 +491,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         summary: "Change title, description, checklist, fields, people, priority, tags, dates, blocked flag",
         params: keyParams,
         body: withVersion({
+          reviewPolicy: { type: "string", enum: ["any", "all"] },
           wipOverride,
           title: { ...nameSchema, maxLength: 500 },
           description: { type: "string", maxLength: 100_000 },
@@ -487,6 +509,8 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
             properties: {
               assigneeIds: { type: "array", maxItems: 50, items: { type: "string", maxLength: 64 } },
               customerId: { type: ["string", "null"], maxLength: 64 },
+              customerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
+              reviewerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
               testerId: { type: ["string", "null"], maxLength: 64 },
               watcherIds: { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
             },
@@ -536,6 +560,43 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
       await tickets.assignMe(requireAuth(request).user, keyOf(request), (request.body as { version: number }).version),
   );
 
+  app.get(
+    "/api/v1/tickets/:key/transition-readiness",
+    {
+      schema: {
+        tags,
+        summary: "Preview workflow entry checks without changing the ticket",
+        params: keyParams,
+        response: {
+          200: {
+            type: "object",
+            required: ["version", "statusId", "choices"],
+            properties: {
+              version,
+              statusId: { type: "string" },
+              choices: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["statusId", "blockers"],
+                  properties: {
+                    statusId: { type: "string" },
+                    outcome: { type: "string" },
+                    blockers: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      return tickets.transitionReadiness(requireAuth(request).user, keyOf(request));
+    },
+  );
   app.post(
     "/api/v1/tickets/:key/transition",
     {
@@ -547,18 +608,19 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           "A done status needs an outcome; cancelling has its own action.",
         params: keyParams,
         body: withVersion(
-          { wipOverride, statusId: { type: "string", maxLength: 64 }, outcome: { type: "string", maxLength: 40 } },
+          {
+            wipOverride,
+            statusId: { type: "string", maxLength: 64 },
+            outcome: { type: "string", maxLength: 40 },
+            changes: transitionChangesSchema,
+          },
           ["statusId"],
         ),
         response: one,
       },
     },
     async (request) =>
-      await tickets.transition(
-        requireAuth(request).user,
-        keyOf(request),
-        request.body as { version: number; statusId: string; outcome?: string; wipOverride?: { reason: string } },
-      ),
+      await tickets.transition(requireAuth(request).user, keyOf(request), request.body as TicketTransition),
   );
 
   app.post(
@@ -728,7 +790,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     {
       schema: {
         tags,
-        summary: "Preview commands independently, discarding changes and notifications",
+        summary: "Preview each command and validate the complete atomic batch without persisting changes",
         body: {
           type: "object",
           additionalProperties: false,
@@ -749,7 +811,12 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         response: {
           200: {
             type: "object",
-            properties: { items: { type: "array", items: { type: "object", additionalProperties: true } } },
+            properties: {
+              items: { type: "array", items: { type: "object", additionalProperties: true } },
+              ready: { type: "boolean" },
+              count: { type: "integer" },
+              error: { type: "string" },
+            },
           },
           ...problemResponses,
         },
@@ -770,38 +837,61 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         )?.name,
       });
       const rollback = new Error("preview rollback");
-      return {
-        items: await mapSeries(keys, async (key) => {
-          let result: unknown;
-          try {
-            // Isolate notifications because the outer HTTP request succeeds even on rollback.
-            await notifier(db).scope(
-              async () =>
-                await db.transaction(async () => {
-                  const before = await tickets.get(viewer, key);
-                  const [after] = await tickets.bulk(viewer, {
-                    ...patch,
-                    keys: [before.key],
-                    versions: { [before.key]: before.version },
-                  });
-                  if (!after) throw new Error("Missing preview");
-                  result = {
-                    key: before.key,
-                    version: before.version,
-                    before: await describe(before),
-                    after: await describe(after),
-                  };
-                  throw rollback;
-                })(),
-            );
-          } catch (error) {
-            if (error === rollback) return result;
-            if (error instanceof AppError && error.status < 500) return { key, error: error.code };
-            throw error;
-          }
-          throw new Error("Preview must roll back");
-        }),
-      };
+      const items = await mapSeries(keys, async (key) => {
+        let result: unknown;
+        try {
+          // Isolate notifications because the outer HTTP request succeeds even on rollback.
+          await notifier(db).scope(
+            async () =>
+              await db.transaction(async () => {
+                const before = await tickets.get(viewer, key);
+                const [after] = await tickets.bulk(viewer, {
+                  ...patch,
+                  keys: [before.key],
+                  versions: { [before.key]: before.version },
+                });
+                if (!after) throw new Error("Missing preview");
+                result = {
+                  key: before.key,
+                  version: before.version,
+                  before: await describe(before),
+                  after: await describe(after),
+                };
+                throw rollback;
+              })(),
+          );
+        } catch (error) {
+          if (error === rollback) return result;
+          if (error instanceof AppError && error.status < 500) return { key, error: error.code };
+          throw error;
+        }
+        throw new Error("Preview must roll back");
+      });
+      if (items.some((item) => item && typeof item === "object" && "error" in item))
+        return { items, count: keys.length, ready: false };
+      // Independent previews cannot detect collective WIP limits or interactions between tickets.
+      // Validate the exact confirmed selection in a single transaction, then discard every side effect.
+      try {
+        await notifier(db).scope(
+          async () =>
+            await db.transaction(async () => {
+              const versions = Object.fromEntries(
+                items.map((item) => {
+                  const row = item as { key: string; version: number };
+                  return [row.key, row.version];
+                }),
+              );
+              await tickets.bulk(viewer, { ...patch, keys, versions });
+              throw rollback;
+            })(),
+        );
+      } catch (error) {
+        if (error === rollback) return { items, count: keys.length, ready: true };
+        if (error instanceof AppError && error.status < 500)
+          return { items, count: keys.length, ready: false, error: error.code };
+        throw error;
+      }
+      throw new Error("Preview must roll back");
     },
   );
 
@@ -818,6 +908,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           additionalProperties: false,
           required: ["keys"],
           properties: {
+            requestId: { type: "string", format: "uuid" },
             keys: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", maxLength: 40 } },
             versions: {
               type: "object",
@@ -833,16 +924,62 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
           },
         },
         response: {
-          200: { type: "object", required: ["items"], properties: { items: { type: "array", items: ticketSchema } } },
+          200: {
+            type: "object",
+            required: ["items"],
+            properties: {
+              items: { type: "array", items: ticketSchema },
+              operationId: { type: "string" },
+              undoAvailable: { type: "boolean" },
+              packageResult: { type: "object", additionalProperties: true },
+            },
+          },
           ...problemResponses,
         },
       },
     },
-    async (request) => ({
-      items: await notifier(db).batch(
-        async () => await tickets.bulk(requireAuth(request).user, request.body as BulkEditInput),
+    async (request) => {
+      const { requestId, ...input } = request.body as BulkEditInput & { requestId?: string };
+      const viewer = requireAuth(request).user;
+      return await notifier(db).batch(async () =>
+        requestId
+          ? await bulkOperationService(db, tickets).apply(viewer, requestId, input)
+          : { items: await tickets.bulk(viewer, input) },
+      );
+    },
+  );
+
+  app.post(
+    "/api/v1/tickets/bulk/:requestId/undo",
+    {
+      schema: {
+        tags,
+        summary: "Undo an own priority/assignee batch atomically if every ticket is unchanged and still editable",
+        params: {
+          type: "object",
+          required: ["requestId"],
+          properties: { requestId: { type: "string", format: "uuid" } },
+        },
+        response: {
+          200: {
+            type: "object",
+            properties: {
+              items: { type: "array", items: ticketSchema },
+              packageResult: { type: "object", additionalProperties: true },
+            },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request) =>
+      await notifier(db).batch(
+        async () =>
+          await bulkOperationService(db, tickets).undo(
+            requireAuth(request).user,
+            (request.params as { requestId: string }).requestId,
+          ),
       ),
-    }),
   );
 
   app.post(
@@ -906,7 +1043,12 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         querystring: {
           type: "object",
           additionalProperties: false,
-          properties: { spaceId: { type: "string", maxLength: 64 }, rootKey: { type: "string", maxLength: 40 } },
+          properties: {
+            spaceId: { type: "string", maxLength: 64 },
+            rootKey: { type: "string", maxLength: 40 },
+            q: { type: "string", maxLength: 4000 },
+            queryScope: { type: "string", enum: ["filter"] },
+          },
         },
         response: {
           200: {
@@ -922,7 +1064,30 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         },
       },
     },
-    async (request) =>
-      await hierarchy.tree(requireAuth(request).user, request.query as { spaceId?: string; rootKey?: string }),
+    async (request) => {
+      const viewer = requireAuth(request).user;
+      const { q, queryScope, ...query } = request.query as {
+        spaceId?: string;
+        rootKey?: string;
+        q?: string;
+        queryScope?: "filter";
+      };
+      const parsed = q?.trim() ? await tql.parse(q) : undefined;
+      // A server snapshot carries the exact board selection, which may span spaces.
+      // The compiler verifies its origin board and match rechecks every ticket ACL.
+      const boardSnapshot = parsed?.where?.kind === "pred" && parsed.where.name === "boardSelection";
+      const only = parsed
+        ? new Set(
+            (
+              await tql.match(
+                viewer,
+                parsed,
+                boardSnapshot || queryScope === "filter" ? {} : { spaceId: query.spaceId },
+              )
+            ).ids,
+          )
+        : undefined;
+      return await hierarchy.tree(viewer, { ...query, ...(only ? { only } : {}) });
+    },
   );
 };

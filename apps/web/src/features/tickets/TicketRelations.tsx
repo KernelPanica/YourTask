@@ -1,8 +1,11 @@
+import { wikiReturnHref } from "./wiki-return";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
+import { ErrorState } from "../../app/states";
 import { TicketTypeSelect } from "./TicketTypeSelect";
 import { LinkBreak, LockSimple, Plus, Target, Trash, Warning } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { RelationList } from "./RelationList";
 import {
   type Progress,
   type Space,
@@ -19,7 +22,6 @@ import {
   useLinkTypes,
   useRemoveLink,
   useRemoveWebLink,
-  useRequestDocAccess,
   useWebLinks,
   useGroups,
   usePeople,
@@ -36,6 +38,7 @@ import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
 import { ParentTraces } from "../trash/Trash";
 import "./ticket-detail.css";
+import { WikiDocumentPicker } from "./WikiDocumentPicker";
 import { EmptyTicketSection } from "./TicketDetailControls";
 
 /** Полоса прогресса: дети и пункты чеклиста, общие считаются один раз (R-2.12). Число рядом — не только цвет. */
@@ -106,6 +109,7 @@ function RelatedRow({
 }) {
   const { t } = useI18n();
   const types = useTicketTypes();
+  const location = useLocation();
   if (!item.available) {
     return (
       <li className="relation relation--unavailable">
@@ -118,7 +122,10 @@ function RelatedRow({
   return (
     <li className="relation">
       <span className="relation__main">
-        <Link to={`/tickets/${item.key}`}>{item.key}</Link> <span>{item.title}</span>
+        <Link to={`/tickets/${item.key}`} state={location.state}>
+          {item.key}
+        </Link>{" "}
+        <span>{item.title}</span>
       </span>
       <span className="relation__meta">
         {[
@@ -141,6 +148,11 @@ function RelatedRow({
     </li>
   );
 }
+
+const relationSearch = (item: RelatedTicket) =>
+  item.available
+    ? [item.key, item.title, item.statusName, item.spaceName, ...item.assignees.map((person) => person.name)].join(" ")
+    : "";
 
 /**
  * «+ ребёнок» и «+ родитель» одной строкой (R-2.17): название и тип, Enter — создан и связан.
@@ -336,8 +348,11 @@ export function RelationsCard({
       />
       <h3 className="ui-eyebrow">{t("relations.parents", { count: parents.length })}</h3>
       {parents.length ? (
-        <ul className="relation-list">
-          {parents.map((item, index) => (
+        <RelationList
+          items={parents}
+          label={t("relations.parents", { count: parents.length })}
+          searchText={relationSearch}
+          render={(item, index) => (
             <RelatedRow
               item={item}
               key={item.available ? item.key : `hidden-${index}`}
@@ -345,18 +360,19 @@ export function RelationsCard({
               removeLabel={item.available ? t("relations.removeParent", { key: item.key }) : undefined}
               removing={removeParent.isPending && item.available && removeParent.variables === item.key}
             />
-          ))}
-        </ul>
+          )}
+        />
       ) : (
         <p className="ui-field__hint">{t("relations.noParents")}</p>
       )}
       <h3 className="ui-eyebrow">{t("relations.children", { count: children.length })}</h3>
       {children.length ? (
-        <ul className="relation-list">
-          {children.map((item, index) => (
-            <RelatedRow item={item} key={item.available ? item.key : `hidden-${index}`} />
-          ))}
-        </ul>
+        <RelationList
+          items={children}
+          label={t("relations.children", { count: children.length })}
+          searchText={relationSearch}
+          render={(item, index) => <RelatedRow item={item} key={item.available ? item.key : `hidden-${index}`} />}
+        />
       ) : (
         <p className="ui-field__hint">{t("relations.noChildren")}</p>
       )}
@@ -368,8 +384,11 @@ export function RelationsCard({
               {optionLabel(group, first.label)} · {items.length}
               {first.typeKey === "causes" && first.direction === "out" ? ` · ${t("links.causesHint")}` : ""}
             </h3>
-            <ul className="relation-list">
-              {items.map((link) => (
+            <RelationList
+              items={items}
+              label={optionLabel(group, first.label)}
+              searchText={(link) => relationSearch(link.ticket)}
+              render={(link) => (
                 <li className="relation-link" key={link.id}>
                   <ul className="relation-list relation-list--inline">
                     <RelatedRow
@@ -397,8 +416,8 @@ export function RelationsCard({
                     </select>
                   ) : null}
                 </li>
-              ))}
-            </ul>
+              )}
+            />
           </section>
         );
       })}
@@ -470,25 +489,32 @@ export function RelationsCard({
 
 /**
  * Блок «Ссылки» (R-2.24, R-2.40): любой адрес с заголовком страницы; документ YourWiki — живое название,
- * доступ этого человека, состояние, «Открыть оригинал» при доступе в источнике, «Запросить» без доступа.
+ * доступ этого человека, состояние, «Открыть оригинал» при доступе в источнике.
  */
-export function WebLinksCard({ ticket }: { ticket: Ticket }) {
+export function WebLinksCard({
+  ticket,
+  purpose = "",
+  purposeNames = {},
+}: {
+  ticket: Ticket;
+  purpose?: string;
+  purposeNames?: Record<string, string>;
+}) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const links = useWebLinks(ticket.key);
   const add = useAddWebLink(ticket.key);
   const remove = useRemoveWebLink(ticket.key);
-  const request = useRequestDocAccess(ticket.key);
   const [url, setUrl] = useState("");
-  const failed = [add, remove, request].find((mutation) => mutation.isError);
-  const items = links.data?.items ?? [];
+  const failed = [add, remove].find((mutation) => mutation.isError);
+  const items = links.isError ? [] : (links.data?.items ?? []);
   return (
     <EmptyTicketSection empty={!items.length && !links.isPending && !links.isError} label={t("weblinks.title")}>
-      <Card className="ticket-section">
-        <h2>{t("weblinks.title")}</h2>
+      <section className="ticket-document-links" aria-label={t("weblinks.title")}>
+        {items.length > 0 && <h3>{t("weblinks.title")}</h3>}
         <Notice
           error={failed ? errorText(failed.error) : null}
-          onDismiss={() => [add, remove, request].forEach((m) => m.reset())}
+          onDismiss={() => [add, remove].forEach((m) => m.reset())}
         />
         {items.length ? (
           <ul className="relation-list">
@@ -499,8 +525,16 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
               return (
                 <li className="relation weblink" key={link.id}>
                   <span className="relation__main">
+                    {link.purpose && (
+                      <span className="document-purpose">{purposeNames[link.purpose] ?? link.purpose}</span>
+                    )}
                     {href ? (
-                      <a className="link-row" href={href} rel="noopener noreferrer nofollow" target="_blank">
+                      <a
+                        className="link-row"
+                        href={link.kind === "yourwiki" ? wikiReturnHref(href, ticket.key) : href}
+                        rel="noopener noreferrer nofollow"
+                        target="_blank"
+                      >
                         {title}
                       </a>
                     ) : (
@@ -540,19 +574,6 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
                           {t("weblinks.openOriginal")}
                         </a>
                       ) : null}
-                      {doc?.state === "unavailable" && doc.canRequestAccess ? (
-                        doc.requested ? (
-                          <span className="ui-field__hint">{t("weblinks.requested")}</span>
-                        ) : (
-                          <Button
-                            loading={request.isPending && request.variables === link.id}
-                            onClick={() => request.mutate(link.id)}
-                            variant="secondary"
-                          >
-                            {t("weblinks.request")}
-                          </Button>
-                        )
-                      ) : null}
                     </span>
                   ) : null}
                   {link.warning ? (
@@ -574,7 +595,9 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
               );
             })}
           </ul>
-        ) : links.isPending ? null : (
+        ) : links.isPending ? null : links.isError ? (
+          <ErrorState error={links.error} onRetry={() => void links.refetch()} />
+        ) : (
           <p className="ui-field__hint">{t("weblinks.empty")}</p>
         )}
         {ticket.permissions.edit ? (
@@ -582,7 +605,8 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
             className="ticket-inline-form"
             onSubmit={(event) => {
               event.preventDefault();
-              if (url.trim()) add.mutate({ url: url.trim() }, { onSuccess: () => setUrl("") });
+              if (url.trim())
+                add.mutate({ url: url.trim(), ...(purpose ? { purpose } : {}) }, { onSuccess: () => setUrl("") });
             }}
           >
             <Input
@@ -598,7 +622,14 @@ export function WebLinksCard({ ticket }: { ticket: Ticket }) {
             </Button>
           </form>
         ) : null}
-      </Card>
+        {ticket.permissions.edit && (
+          <WikiDocumentPicker
+            ticketKey={ticket.key}
+            busy={add.isPending}
+            choose={(url) => add.mutate({ url, ...(purpose ? { purpose } : {}) })}
+          />
+        )}
+      </section>
     </EmptyTicketSection>
   );
 }

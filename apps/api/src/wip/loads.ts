@@ -48,8 +48,9 @@ export async function allLoads(
         .prepare(
           `SELECT DISTINCT ap.user_id FROM tickets a
     JOIN ticket_people ap ON ap.ticket_id=a.id AND ap.role='assignee'
-    JOIN scheme_statuses ast ON ast.id=a.status_id WHERE a.type_id=? AND a.deleted_at IS NULL
-    AND ast.category<>'done' AND a.start_date<=? AND a.end_date>=? AND (? = 1 OR a.is_test=0)`,
+    WHERE a.type_id=? AND a.deleted_at IS NULL AND a.archived_at IS NULL
+    AND a.cancel_reason IS NULL AND (a.outcome IS NULL OR a.outcome<>'cancelled')
+    AND a.start_date<=? AND a.end_date>=? AND (? = 1 OR a.is_test=0)`,
         )
         .all(ABSENCE_TYPE_ID, day, day, +isTest)) as { user_id: string }[]
     ).map((x) => x.user_id),

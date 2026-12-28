@@ -24,14 +24,20 @@ export async function involvedTeamIds(db: Database, ticketId: string): Promise<s
   return [...new Set([...manual, ...children.flatMap(({ team }) => (team ? [team] : []))])];
 }
 
-export async function sharedTeams(db: Database, viewer: UserRow, ticketId: string): Promise<SharedTeam[]> {
+export async function sharedTeams(
+  db: Database,
+  viewer: UserRow,
+  ticketId: string,
+  source: "all" | "children" = "all",
+): Promise<SharedTeam[]> {
   const row = (await db.prepare("SELECT field_values FROM tickets WHERE id = ?").get(ticketId)) as
     | { field_values: string }
     | undefined;
   const values = json<Record<string, unknown>>(row?.field_values ?? "{}", {});
-  const manual = Array.isArray(values.involvedTeams)
-    ? values.involvedTeams.filter((id): id is string => typeof id === "string")
-    : [];
+  const manual =
+    source !== "children" && Array.isArray(values.involvedTeams)
+      ? values.involvedTeams.filter((id): id is string => typeof id === "string")
+      : [];
   const children = (await db
     .prepare(
       `SELECT t.id, ${jsonExtract(db)}(t.field_values, '$.team') AS team FROM ticket_parents p JOIN tickets t ON t.id = p.child_id
@@ -75,6 +81,7 @@ export async function notifyShared(
   if (!row) return;
   const values = json<Record<string, unknown>>(row.field_values, {});
   if (values.team) return;
+  if (!values.coordinator && (!Array.isArray(values.involvedTeams) || values.involvedTeams.length === 0)) return;
   const ids = await involvedTeamIds(db, ticketId);
   if (!ids.length) return;
   const recipients = (

@@ -65,24 +65,19 @@ export function FirstVisitTour({ me }: { me: Me }) {
       steps.push({ target, title, text, prepare: () => go(path) });
     }
     step(
-      "/",
-      space ? `.space-grid a.space-card[href="/spaces/${encodeURIComponent(space.slug)}"]` : ".space-group-directory a",
+      "/boards?mode=spaces&slice=available",
+      board ? `[data-directory-board="${board.id}"] a` : ".board-directory",
       t("Добро пожаловать в YourTask", "Welcome to YourTask"),
-      space
-        ? t(
-            "Это ваше пространство. Откройте его, чтобы увидеть доски и карточки команды.",
-            "Open a space to see its boards and team tickets.",
-          )
-        : t(
-            "Здесь можно найти команды. Когда вас добавят в пространство, оно появится на этой странице.",
-            "Find teams here. Spaces appear on this page as you join them.",
-          ),
+      t(
+        "Это единый каталог доступных досок. Рабочая доска открывается прямо отсюда в один клик.",
+        "This is your available board catalog. Open a work board directly in one click.",
+      ),
     );
     if (space) {
       const base = "/spaces/" + encodeURIComponent(space.slug);
       step(
-        base,
-        '.space-overview__action[href*="tab=tickets"]',
+        base + "?tab=tickets",
+        ".tickets-panel__head",
         t("Карточки пространства", "Space tickets"),
         t(
           "Здесь собраны все доступные карточки пространства, даже если они не попали на доску.",
@@ -138,7 +133,7 @@ export function FirstVisitTour({ me }: { me: Me }) {
     }
     step(
       "/boards",
-      board ? `.boards-list a[href="/boards/${encodeURIComponent(board.id)}"]` : ".board-settings__form input",
+      board ? `[data-directory-board="${board.id}"] a` : ".board-settings__form input",
       t("Ваши доски", "Your boards"),
       board
         ? t(
@@ -163,7 +158,7 @@ export function FirstVisitTour({ me }: { me: Me }) {
     const search = "/search?q=assignee%20%3D%20me%28%29";
     step(
       search,
-      ".query-editor__modes button:last-of-type",
+      ".search-page .query-editor__modes button:last-of-type",
       t("Мои задачи", "My tickets"),
       t(
         "Мы открыли поиск с условием assignee = me(). Здесь можно переключаться между конструктором и текстом TQL.",

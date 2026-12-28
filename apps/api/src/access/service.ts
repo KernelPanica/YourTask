@@ -1,3 +1,4 @@
+import { deletedSpaceIds } from "../spaces/lifecycle-state.js";
 import { maskedFieldsFor } from "./field-masks.js";
 import { sqlReadScope } from "./sql-read-scope.js";
 import type { PermissionExplanation } from "@yourtask/contracts";
@@ -37,6 +38,7 @@ import { json, placeholders } from "../ticket-types/common.js";
  */
 
 export interface ViewerContext {
+  deletedSpaces?: ReadonlySet<string>;
   userId: string;
   isTest: boolean;
   superadmin: boolean;
@@ -61,6 +63,7 @@ export interface TicketFacts {
 }
 
 export interface TicketAccess {
+  archiveAdmin?: boolean;
   level: AccessLevel;
   rights: Set<Right>;
   /** Профили зрителя у этого тикета (для маски полей). */
@@ -126,6 +129,7 @@ export function accessService(db: Database) {
     const membership = (await memberships(db, viewer.id))(viewer.id);
     const grants = subjectGrants(await assignments(db, viewer.isTest, viewer.id), viewer.id, membership);
     return {
+      deletedSpaces: await deletedSpaceIds(db),
       userId: viewer.id,
       isTest: viewer.isTest,
       superadmin: viewer.role === "superadmin",
@@ -141,6 +145,7 @@ export function accessService(db: Database) {
   }
 
   function management(ctx: ViewerContext, spaceId: string) {
+    if (ctx.deletedSpaces?.has(spaceId)) return managementFor([], false, spaceId);
     return managementFor(ctx.grants, ctx.superadmin, spaceId, ctx.policies.get(spaceId));
   }
 
@@ -230,9 +235,19 @@ export function accessService(db: Database) {
     const targets = new Set<string>();
     let anyTeam = false;
     let editTeam = false;
+    let archiveAdmin = false;
     for (const grant of ctx.grants) {
       if (!placeMatches(ctx, grant, ticket)) continue;
       profiles.add(grant.profileId);
+      // Never combine partial grants or branch permissions into space administration.
+      if (
+        isApplicationAdministrator(grant) ||
+        (grant.spaceId === ticket.spaceId &&
+          wholeSpace(grant, ticket.spaceId, ctx.policies.get(ticket.spaceId)) &&
+          grant.rights.grant?.includes("all") &&
+          grant.rights.manage_roles?.includes("all"))
+      )
+        archiveAdmin = true;
       // Editing text alone must never reassign a card, including for a PM who is also a member.
       if (
         rightAllows(grant.rights, "edit", grant.scope, ticket.scope) &&
@@ -265,16 +280,17 @@ export function accessService(db: Database) {
       }
     }
     const firstTeam = anyTeam ? ("all" as const) : targets.size ? [...targets] : undefined;
-    return { rights, profiles, firstTeam, editTeam };
+    return { rights, profiles, firstTeam, editTeam, archiveAdmin };
   }
 
   async function evaluateMany(viewer: UserRow, ticketIds: readonly string[], provided?: ViewerContext) {
     const ctx = provided ?? (await context(viewer));
     const result = new Map<string, TicketAccess>();
     const all = await facts(ticketIds);
+    for (const [id, fact] of all) if (ctx.deletedSpaces?.has(fact.spaceId)) all.delete(id);
     if (ctx.superadmin) {
       for (const id of all.keys())
-        result.set(id, { level: "full", rights: ALL_RIGHTS, profiles: new Set(), editTeam: true });
+        result.set(id, { level: "full", rights: ALL_RIGHTS, archiveAdmin: true, profiles: new Set(), editTeam: true });
       return result;
     }
     // Источники ограничений: допуск по списку или по праву «менять видимость» в источнике.
@@ -305,7 +321,7 @@ export function accessService(db: Database) {
       return value;
     };
     for (const [id, item] of all) {
-      const { rights, profiles, firstTeam, editTeam } = grantRights(ctx, item);
+      const { rights, profiles, firstTeam, editTeam, archiveAdmin } = grantRights(ctx, item);
       if (!rights.has("view")) {
         result.set(id, NONE);
         continue;
@@ -334,6 +350,7 @@ export function accessService(db: Database) {
               level,
               rights,
               profiles,
+              archiveAdmin,
               editTeam: editTeam && item.absentPerson === undefined,
               ...(firstTeam ? { firstTeam } : {}),
             }
@@ -419,6 +436,7 @@ export function accessService(db: Database) {
       return result;
     },
     canPlan(ctx: ViewerContext, spaceId?: string): boolean {
+      if (spaceId && ctx.deletedSpaces?.has(spaceId)) return false;
       return (
         ctx.superadmin ||
         ctx.grants.some(
@@ -487,6 +505,7 @@ export function accessService(db: Database) {
     },
     /** A null result means an independent role permits ordinary creation in the space. */
     creationTeams(ctx: ViewerContext, spaceId: string): string[] | null {
+      if (ctx.deletedSpaces?.has(spaceId)) return [];
       if (ctx.superadmin) return null;
       const managed = new Set<string>();
       for (const grant of ctx.grants) {
@@ -498,6 +517,7 @@ export function accessService(db: Database) {
     },
     async spaceRights(viewer: UserRow, spaceId: string, provided?: ViewerContext): Promise<Set<Right>> {
       const ctx = provided ?? (await context(viewer));
+      if (ctx.deletedSpaces?.has(spaceId)) return new Set<Right>();
       const rights = effectiveSpaceRights(ctx.grants, ctx.superadmin, spaceId, ctx.policies.get(spaceId));
       if (rights.create?.includes("managed_team") && service.creationTeams(ctx, spaceId)?.length === 0)
         delete rights.create;
@@ -513,12 +533,17 @@ export function accessService(db: Database) {
     /** Пространства, где зритель видит хотя бы часть тикетов. */
     async visibleSpaceIds(viewer: UserRow, provided?: ViewerContext): Promise<Set<string> | "all"> {
       const ctx = provided ?? (await context(viewer));
-      if (ctx.superadmin) return "all";
+      if (ctx.superadmin)
+        return ctx.deletedSpaces?.size
+          ? await ids(
+              "SELECT s.id FROM spaces s WHERE NOT EXISTS(SELECT 1 FROM space_lifecycle sl WHERE sl.space_id=s.id AND sl.deleted_at IS NOT NULL)",
+            )
+          : "all";
       const result = new Set<string>();
       for (const grant of ctx.grants) {
         if (!grant.rights.view?.length) continue;
         if (!grant.spaceId && !grant.branchId) {
-          if (!ctx.policies.size) return "all";
+          if (!ctx.policies.size && !ctx.deletedSpaces?.size) return "all";
           for (const id of await ids("SELECT id FROM spaces")) if (!ctx.policies.has(id)) result.add(id);
           continue;
         }
@@ -532,6 +557,7 @@ export function accessService(db: Database) {
       }
       for (const id of ctx.policies.keys())
         if (!ctx.grants.some((g) => applies(g, id, ctx.policies.get(id)) && g.rights.view?.length)) result.delete(id);
+      for (const id of ctx.deletedSpaces ?? []) result.delete(id);
       return result;
     },
 

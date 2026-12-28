@@ -222,6 +222,19 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
 
     await wikiEdit("gdd-combat", { title: "ГДД: боевая система", state: "trashed", open: "on" });
     expect((await items(admin, story.key))[0]?.document).toMatchObject({ state: "trashed", originalUrl: null });
+    const storedBefore = await app.db
+      .prepare("SELECT id,document_id,url FROM ticket_web_links WHERE ticket_id = ?")
+      .all(story.id);
+    await wikiEdit("gdd-combat", { title: "Restored and renamed", state: "active", open: "on" });
+    const restored = await items(admin, story.key);
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({
+      title: "Restored and renamed",
+      document: { state: "available", wikiUrl: wikiUrl("gdd-combat") },
+    });
+    expect(
+      await app.db.prepare("SELECT id,document_id,url FROM ticket_web_links WHERE ticket_id = ?").all(story.id),
+    ).toEqual(storedBefore);
     await wikiEdit("gdd-combat", { title: "ГДД: боевая система", state: "deleted", open: "on" });
     expect((await items(admin, story.key))[0]).toMatchObject({
       title: null,
@@ -229,7 +242,7 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     });
   });
 
-  test("a user without access sees «no access» without the title and asks for access; YourWiki gets the request", async () => {
+  test("a user without access sees «no access» without the title and has no access request action", async () => {
     const { create } = await kit();
     const story = await create("Стори");
     await send(admin, "POST", `/api/v1/tickets/${story.key}/web-links`, { url: wikiUrl("tech-camera") });
@@ -242,16 +255,14 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     const before = (await items(anna, story.key))[0] as WebLink;
     expect(before).toMatchObject({
       title: null,
-      document: { state: "unavailable", access: "none", canRequestAccess: true, requested: false, wikiUrl: null },
+      document: { state: "unavailable", access: "none", canRequestAccess: false, requested: false, wikiUrl: null },
     });
     expect(JSON.stringify(before)).not.toContain("ТехГДД");
-    const asked = await send<{ items: WebLink[] }>(anna, "POST", `/api/v1/web-links/${before.id}/request-access`);
-    expect(asked.body.items[0]?.document).toMatchObject({ requested: true });
-    const page = await app.inject({ method: "GET", url: "/dev/yourwiki" });
-    expect(page.body).toContain("ys-test-anna");
+    expect((await send(anna, "POST", `/api/v1/web-links/${before.id}/request-access`)).status).toBe(404);
+    expect(await app.db.prepare("SELECT count(*) AS n FROM dev_yourwiki_requests").get()).toEqual({ n: 0 });
   });
 
-  test("Wiki metadata and access requests are scoped to the signed-in user", async () => {
+  test("Wiki metadata is scoped to the signed-in user without writing request state", async () => {
     const { create } = await kit();
     const story = await create("Wiki privacy");
     const added = await send<{ items: WebLink[] }>(admin, "POST", `/api/v1/tickets/${story.key}/web-links`, {
@@ -263,9 +274,9 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     const seen = await items(anna, story.key);
     expect(seen[0]).toMatchObject({ title: null, document: { access: "none", state: "unavailable" } });
     expect(JSON.stringify(seen)).not.toContain("ТехГДД");
-    expect((await send(anna, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBe(200);
+    expect((await send(anna, "POST", `/api/v1/web-links/${linkId}/request-access`)).status).toBe(404);
     expect((await items(admin, story.key))[0]?.title).toBe("ТехГДД: камера");
-    expect(await app.db.prepare("SELECT count(*) AS n FROM yourwiki_access_requests").get()).toEqual({ n: 1 });
+    expect(await app.db.prepare("SELECT count(*) AS n FROM yourwiki_access_requests").get()).toEqual({ n: 0 });
   });
 
   test("a link to an outside site shows the page title", async () => {
@@ -329,10 +340,11 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
     expect(await client.resolve(wikiUrl("tech-camera"), who)).toMatchObject({
       title: "ТехГДД: камера",
     });
-    await client.requestAccess(wikiUrl("team-mechanics"), "", who);
-    await expect(client.document("gdd-combat", { token: "x".repeat(43), subject: null })).rejects.toThrow(
-      SignInAgainError,
-    );
+    expect((await client.document("team-mechanics", who)).canRequestAccess).toBe(false);
+    await expect(client.document("gdd-combat", { token: "x".repeat(43), subject: null })).rejects.toMatchObject({
+      status: 502,
+      code: "integration_unavailable",
+    });
     await expect(client.document("gdd-combat", { token: null, subject: "ys-test-admin" })).rejects.toThrow(
       SignInAgainError,
     );

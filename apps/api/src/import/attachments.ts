@@ -14,7 +14,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { checkUpload, FILE_KINDS, isBuiltInFileKind, kindFromName, type AttachmentSettings } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { safeName } from "../attachments/names.js";
-import { sniff } from "../attachments/sniff.js";
+import { isTextAttachment, sniff, validTextBytes } from "../attachments/sniff.js";
 import { historyService } from "../tickets/history.js";
 import type { ImportEntry, ReportImport, TaigaAttachment } from "./model.js";
 
@@ -219,7 +219,8 @@ export async function writeTaigaAttachments(
           const head = bytes.subarray(0, 4096);
           if (
             isBuiltInFileKind(kind)
-              ? !sniff(head).includes(kind)
+              ? !sniff(head, head.length === bytes.length).includes(kind) ||
+                (isTextAttachment(kind) && !validTextBytes(bytes))
               : /<\s*(?:!doctype\s+html|script|html|svg|iframe)\b/i.test(head.toString("utf8"))
           ) {
             loss(attachment.sourceKey, "Attachment content does not match an allowed file type");

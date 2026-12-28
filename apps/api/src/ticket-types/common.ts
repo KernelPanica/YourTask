@@ -5,6 +5,14 @@ import type { Database } from "../db/index.js";
 import { AppError } from "../errors.js";
 import { slugify } from "../directory/common.js";
 
+// Keep zero and numeric text intact in both template defaults and ticket edits.
+export const fieldValueSchema = {
+  type: ["array", "null", "number", "string"],
+  maxLength: 5000,
+  maxItems: 200,
+  items: { type: "string", maxLength: 64 },
+} as const;
+
 /** Убирает пустые и повторы (без учёта регистра), сохраняя порядок. */
 export function normalizeLabels(labels: readonly string[]) {
   const seen = new Set<string>();

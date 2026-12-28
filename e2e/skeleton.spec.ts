@@ -31,7 +31,8 @@ test("clean install → YourSpace sign-in → space → RU ↔ EN", async ({ pag
   await expect(page.getByRole("heading", { name: "Вход в YourTask" })).toBeVisible();
 
   await signInWithPassword(page, "anna");
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Начать работу" })).toBeVisible();
+  await page.goto("/spaces");
   await page.getByRole("link", { name: /Тестовое пространство/ }).click();
   await page
     .getByRole("navigation", { name: "Разделы пространства" })
@@ -58,14 +59,14 @@ test("sign-in with the linked Google account", async ({ page }) => {
   // The method belongs to YourSpace; YourTask's UI exposes only its unified entry.
   await page.goto("/api/v1/auth/login?method=google");
   await page.getByRole("button", { name: "anna.test@gmail.test" }).click();
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Начать работу" })).toBeVisible();
   await page.getByRole("link", { name: "Сессии" }).click();
   await expect(page.getByText("Google", { exact: false }).first()).toBeVisible();
 });
 
 test("administrator signs in with a second check", async ({ page }) => {
   await signInWithPassword(page, "admin", "123456");
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Начать работу" })).toBeVisible();
   await expect(page.getByRole("group", { name: "Настройка тикетов", exact: true })).toBeVisible();
   const current = await (await page.request.get("/api/v1/me")).json();
   expect(current).toMatchObject({ user: { role: "superadmin" }, session: { mfa: true } });

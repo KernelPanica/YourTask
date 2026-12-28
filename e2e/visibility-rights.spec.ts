@@ -12,6 +12,8 @@ async function signIn(page: Page, login: string, otp?: string) {
     await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
   }
   // Язык интерфейса — из профиля человека: у Бена английский.
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await page.goto("/spaces");
   await expect(page.getByRole("heading", { name: /^(Пространства|Spaces)$/ })).toBeVisible();
 }
 
@@ -110,10 +112,10 @@ test("a member sees only the epic title, while an editor changes the description
   await member.goto("/spaces/production?tab=tickets");
   await expect(member.getByRole("link", { name: "Секретный эпик" })).toBeVisible();
   await expect(member.getByRole("link", { name: "Сцена с боссом" })).toHaveCount(0);
-  await member.goto("/");
+  await member.goto("/spaces");
   await expect(member.getByRole("link", { name: /Дирекция/ })).toHaveCount(0);
   await member.close();
-  await page.goto("/");
+  await page.goto("/spaces");
   await expect(page.getByRole("link", { name: /Дирекция/ })).toBeVisible();
 
   // Лид ГД правит описание тикета своего стрима в команде Хрюшки, но не исполнителя.
@@ -121,9 +123,13 @@ test("a member sees only the epic title, while an editor changes the description
   await lead.goto(`/tickets/${scenario.key}`);
   await expect(lead.getByRole("heading", { level: 1, name: "Сценарий боя" })).toBeVisible();
   // У Бена интерфейс на английском (язык — из профиля).
-  await lead.getByRole("button", { name: "Edit" }).last().click();
-  await lead.getByRole("textbox", { name: "Description" }).fill("Босс меняет фазу на 50% здоровья");
-  await lead.getByRole("button", { name: "Save" }).first().click();
+  const description = lead.locator(".ticket-section__head").filter({
+    has: lead.getByRole("heading", { name: "Description", exact: true }),
+  });
+  await description.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = lead.locator("form").filter({ has: lead.getByRole("textbox", { name: "Description", exact: true }) });
+  await editor.getByRole("textbox", { name: "Description", exact: true }).fill("Босс меняет фазу на 50% здоровья");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
   // Сохранено: редактор закрылся, в описании — новый текст.
   await expect(lead.getByRole("textbox", { name: "Description" })).toHaveCount(0);
   await expect(lead.getByText("Босс меняет фазу на 50% здоровья")).toBeVisible();

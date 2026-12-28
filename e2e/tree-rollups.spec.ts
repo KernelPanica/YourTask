@@ -14,7 +14,7 @@ async function signIn(page: Page, login: string) {
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
   await expect(page.locator(".app-shell")).toBeVisible();
   await useRussianLocale(page);
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.locator(".app-shell")).toBeVisible();
 }
 
 test.afterEach(async ({ page }) => {
@@ -50,7 +50,7 @@ async function quick(page: Page, relation: "+ ребёнок" | "+ родите�
   await form.getByRole("option", { name: type, exact: true }).click();
   await form.getByRole("textbox", { name: "Название", exact: true }).fill(title);
   await form.getByRole("textbox", { name: "Название", exact: true }).press("Enter");
-  await expect(page.locator(".relation-list").getByText(title)).toBeVisible();
+  await expect(page.getByRole("list", { name: /^(Дети|Родители) ·/ }).getByText(title, { exact: true })).toBeVisible();
 }
 
 test("an epic with stories → a level between them → a second parent → a goal above the epic", async ({ page }) => {

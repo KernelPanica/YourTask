@@ -15,6 +15,8 @@ async function signIn(page: Page, login: string, otp?: string) {
     await page.getByLabel("Код / Code").fill(otp);
     await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
   }
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await page.goto("/spaces");
   await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
 }
 

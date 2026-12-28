@@ -1,0 +1,26 @@
+.board-zone-preview {
+  margin-block: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.board-zone-preview > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.board-zone-preview p {
+  margin-block: var(--space-2);
+  color: var(--color-text-secondary);
+}
+.board-zone-preview ol {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline-start: var(--space-5);
+}
+.board-zone-preview li {
+  overflow-wrap: anywhere;
+}
+.board-zone-preview li small {
+  display: block;
+  color: var(--color-text-secondary);
+}

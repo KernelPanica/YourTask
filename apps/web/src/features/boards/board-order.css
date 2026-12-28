@@ -114,3 +114,63 @@
     min-height: 44px;
   }
 }
+
+/* Temporary destination notes overlay the cell, preserving card positions during a drag. */
+.board-page .board-cell:has(> .board-cell__readiness) {
+  position: relative;
+}
+.board-page .board-cell__readiness {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline: 4px;
+  z-index: 3;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--yw-line);
+  border-radius: 7px;
+  background: var(--yw-face);
+  color: var(--yw-ink);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.board-page .board-cell--required > .board-cell__readiness {
+  border-inline-start: 3px solid var(--yw-hard);
+}
+.board-page .board-cell--ready > .board-cell__readiness {
+  border-inline-start: 3px solid var(--yw-tint);
+}
+.board-chooser__reason {
+  display: block;
+  color: var(--yw-muted);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.board-chooser__item:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.board-chooser {
+  display: flex;
+  flex-direction: column;
+}
+.board-chooser > ul {
+  min-height: 0;
+  overflow-y: auto;
+}
+.board-chooser > .board-chooser__title,
+.board-chooser > .board-chooser__reorder,
+.board-chooser > button {
+  flex-shrink: 0;
+}
+.board-chooser__reason {
+  padding: 0 var(--space-3) 8px;
+}
+.board-chooser__group {
+  letter-spacing: normal;
+  text-transform: none;
+}

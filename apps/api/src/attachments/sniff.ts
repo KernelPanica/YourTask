@@ -7,17 +7,41 @@ import type { FileKind } from "@yourtask/contracts";
 const starts = (head: Buffer, bytes: number[], at = 0) => bytes.every((byte, index) => head[at + index] === byte);
 const ascii = (head: Buffer, text: string, at = 0) => head.subarray(at, at + text.length).toString("latin1") === text;
 
-/** Похоже на текст: валидный UTF-8, без нулевых байт и управляющих символов (кроме переводов строк и табуляции). */
-function looksLikeText(head: Buffer) {
-  if (head.includes(0)) return false;
-  // Последний символ мог быть обрезан на границе блока — проверяем без него.
-  const text = new TextDecoder("utf-8", { fatal: false }).decode(head.subarray(0, Math.max(0, head.length - 4)));
-  if (text.includes("�")) return false;
-  return !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text);
+export function isTextAttachment(kind: string) {
+  return kind === "txt" || kind === "md" || kind === "csv";
+}
+
+/** Не обрезаем данные вслепую. Декодер переносит незавершённый символ
+ * в следующий блок и отклоняет его, если байтов не хватило в конце файла. */
+export function textInspector() {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let suffix = "";
+  return (bytes?: Buffer): boolean => {
+    let text: string;
+    try {
+      text = decoder.decode(bytes, { stream: bytes !== undefined });
+    } catch {
+      return false;
+    }
+    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text)) return false;
+    // Keep a possible tag prefix across the read boundary without buffering the file.
+    const normalized = (suffix + text).replace(/<\s+/g, "<");
+    if (/<(?:script|html|svg|iframe)/i.test(normalized)) return false;
+    suffix = normalized.slice(-7);
+    return true;
+  };
+}
+
+export function validTextBytes(bytes: Buffer): boolean {
+  const valid = textInspector();
+  for (let at = 0; at < bytes.length; at += 65536) {
+    if (!valid(bytes.subarray(at, at + 65536))) return false;
+  }
+  return valid();
 }
 
 /** Какие типы подходят под содержимое (у текста и zip-контейнеров их несколько). */
-export function sniff(head: Buffer): FileKind[] {
+export function sniff(head: Buffer, isComplete = true): FileKind[] {
   if (starts(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return ["png"];
   if (starts(head, [0xff, 0xd8, 0xff])) return ["jpg"];
   if (ascii(head, "GIF87a") || ascii(head, "GIF89a")) return ["gif"];
@@ -29,6 +53,7 @@ export function sniff(head: Buffer): FileKind[] {
   if (starts(head, [0x50, 0x4b, 0x03, 0x04]) || starts(head, [0x50, 0x4b, 0x05, 0x06]))
     return ["docx", "xlsx", "pptx", "zip"];
   // Текст, в котором есть разметка HTML, текстом не считаем: браузер мог бы его исполнить.
-  if (looksLikeText(head) && !/<\s*(script|html|svg|iframe)/i.test(head.toString("utf8"))) return ["txt", "md", "csv"];
+  const valid = textInspector();
+  if (valid(head) && (!isComplete || valid())) return ["txt", "md", "csv"];
   return [];
 }

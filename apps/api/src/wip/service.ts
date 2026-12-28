@@ -12,7 +12,10 @@ import { ACTIVE_WIP, allLoads } from "./loads.js";
 export { ACTIVE_WIP, LOAD_WIP, allLoads, overloadedPersonIds, workload } from "./loads.js";
 
 const participants = (ticket: Ticket) =>
-  new Set([...ticket.people.assignees.map((x) => x.id), ...(ticket.people.tester ? [ticket.people.tester.id] : [])]);
+  new Set([
+    ...ticket.people.assignees.map((x) => x.id),
+    ...(ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : [])).map((person) => person.id),
+  ]);
 
 /** Called inside the ticket write transaction so a rejected change also rolls back people/history. */
 export async function enforceWip(

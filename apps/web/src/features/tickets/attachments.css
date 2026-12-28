@@ -161,3 +161,140 @@
     min-height: 44px;
   }
 }
+
+.ticket-documents,
+.ticket-document-links,
+.wiki-document-browser,
+.document-slot,
+.legacy-document {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.ticket-documents > .ticket-empty-section {
+  margin: 0;
+}
+.ticket-documents > .ticket-empty-section + .ticket-empty-section,
+.ticket-documents > .ticket-document-links {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+.document-slot {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.document-slot input {
+  min-width: 0;
+  max-width: 100%;
+}
+.document-slot legend,
+.document-purpose {
+  font-weight: 600;
+}
+.document-source-actions,
+.document-inline-url {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.document-inline-url input {
+  flex: 1 1 8rem;
+}
+.document-inline-url > button {
+  flex: 1 0 auto;
+}
+.document-source-actions > .wiki-document-picker:has(.wiki-document-browser) {
+  flex-basis: 100%;
+}
+.document-purpose {
+  display: block;
+  font-size: 0.81rem;
+  color: var(--color-text-secondary);
+}
+.wiki-document-picker {
+  min-width: 0;
+}
+.wiki-document-browser {
+  margin-top: var(--space-2);
+}
+.wiki-document-browser ul,
+.attachment-versions ol {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0;
+}
+.wiki-document-browser li .ui-button {
+  display: flex;
+  text-align: start;
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+  width: 100%;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+}
+.ticket-document-links h3 {
+  margin: 0;
+}
+.attachment-versions,
+.attachment-open,
+.attachment-text {
+  grid-column: 1/-1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.attachment-text summary,
+.attachment-open {
+  cursor: pointer;
+  padding-block: var(--space-1);
+  font-size: 0.83rem;
+  color: var(--color-text-secondary);
+}
+.attachment-text pre {
+  max-height: 16rem;
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--color-surface);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  color: inherit;
+  font-family: inherit;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: 0.875rem;
+  margin: var(--space-2) 0;
+}
+.attachment-versions li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+}
+@container ticket-main (max-width: 32rem) {
+  .attachment-versions li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.attachment-versions summary {
+  cursor: pointer;
+  font-size: 0.83rem;
+  color: var(--color-text-secondary);
+  padding-block: var(--space-1);
+}
+.attachment-versions li {
+  display: grid;
+  font-size: 0.8rem;
+  gap: var(--space-1);
+}
+.attachment-versions li span {
+  color: var(--color-text-secondary);
+}
+.attachment-versions[open] > * + * {
+  margin-top: var(--space-2);
+}

@@ -14,6 +14,7 @@ const site = (id: string, name: string, url: string) => ({
 function api(products: unknown) {
   return mockApi({
     "GET /api/v1/me": () => ({ status: 200, body: meFixture("ru") }),
+    "GET /api/v1/boards": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/spaces": () => ({ status: 200, body: { items: [] } }),
     "GET /api/v1/notifications": () => ({ status: 200, body: { items: [], unread: 0 } }),
     "GET /api/v1/products": () => (products ? { status: 200, body: { products } } : problem(503, "internal_error")),

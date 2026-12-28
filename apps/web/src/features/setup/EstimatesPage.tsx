@@ -62,7 +62,7 @@ function ScaleCard({ scale }: { scale: EstimateScale }) {
   const toForm = () => ({
     name: scale.name,
     unit: scale.unit ?? "",
-    values: scale.values.map((value) => value.label).join("\n"),
+    values: scale.values.map((value) => ({ id: value.id as string | undefined, label: value.label })),
   });
   const [form, setForm] = useState(toForm);
   const [confirming, setConfirming] = useState(false);
@@ -113,7 +113,9 @@ function ScaleCard({ scale }: { scale: EstimateScale }) {
               id: scale.id,
               body: {
                 name: form.name,
-                ...(scale.kind === "numeric" ? { unit: form.unit || null } : { values: lines(form.values) }),
+                ...(scale.kind === "numeric"
+                  ? { unit: form.unit || null }
+                  : { valueEntries: form.values.map((v) => ({ ...(v.id ? { id: v.id } : {}), label: v.label })) }),
               },
             });
           }}
@@ -132,13 +134,62 @@ function ScaleCard({ scale }: { scale: EstimateScale }) {
               value={form.unit}
             />
           ) : (
-            <Textarea
-              hint={t("estimates.valuesHint")}
-              label={t("estimates.values")}
-              onChange={(e) => setForm({ ...form, values: e.target.value })}
-              rows={5}
-              value={form.values}
-            />
+            <fieldset className="form-stack">
+              <legend>{t("estimates.values")}</legend>
+              {form.values.map((value, index) => (
+                <div className="page-actions" key={value.id ?? "new-" + index}>
+                  <Input
+                    label={t("common.name")}
+                    value={value.label}
+                    required
+                    maxLength={40}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        values: form.values.map((v, i) => (i === index ? { ...v, label: e.target.value } : v)),
+                      })
+                    }
+                  />
+                  <Button
+                    type="button"
+                    disabled={index === 0}
+                    aria-label={t("types.moveUp", { name: value.label })}
+                    onClick={() => {
+                      const values = [...form.values];
+                      [values[index - 1], values[index]] = [values[index]!, values[index - 1]!];
+                      setForm({ ...form, values });
+                    }}
+                  >
+                    ↑
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={index === form.values.length - 1}
+                    aria-label={t("types.moveDown", { name: value.label })}
+                    onClick={() => {
+                      const values = [...form.values];
+                      [values[index + 1], values[index]] = [values[index]!, values[index + 1]!];
+                      setForm({ ...form, values });
+                    }}
+                  >
+                    ↓
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={form.values.length <= 2}
+                    onClick={() => setForm({ ...form, values: form.values.filter((_, i) => i !== index) })}
+                  >
+                    {t("common.delete")}
+                  </Button>
+                </div>
+              ))}
+              <Button
+                type="button"
+                onClick={() => setForm({ ...form, values: [...form.values, { id: undefined, label: "" }] })}
+              >
+                {t("estimates.addValue")}
+              </Button>
+            </fieldset>
           )}
           <div className="page-actions">
             <Button loading={update.isPending} type="submit" variant="secondary">

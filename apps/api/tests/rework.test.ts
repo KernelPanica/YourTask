@@ -1,5 +1,5 @@
 import { grantScenarioRights } from "./scenario-rights.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { AppNotification, Me, SearchResult, Ticket, TicketSummary } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
@@ -15,7 +15,10 @@ beforeEach(async () => {
     ["admin", "anna", "ben"].map(async (login) => (await signIn(app, { login })).user),
   )) as [Client, Client, Client];
 });
-afterEach(async () => app?.close());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await app?.close();
+});
 
 const url = (key: string) => `/api/v1/tickets/${key}`;
 async function get<T>(user: Client, path: string): Promise<T> {
@@ -206,7 +209,25 @@ test("YT-23 reports, decides, rejects in Test, verifies and finishes without mov
     },
     200,
   );
+  const deniedClose = async (actor: Client, outcome: string, reason: string) => {
+    const blocked = await send(
+      actor,
+      "POST",
+      `${url(bug.key)}/transition`,
+      {
+        version: current.version,
+        statusId: "status-bug-done",
+        outcome,
+      },
+      403,
+    );
+    expect(blocked).toMatchObject({ code: "forbidden", errors: [{ field: reason }] });
+    expect(await ticket(bug.key)).toMatchObject({ version: current.version, statusId: "status-bug-test" });
+  };
+  await deniedClose(qa, "fixed", "rework_submission");
+  await deniedClose(qa, "cancelled", "rework_owner");
   current = await send<Ticket>(coder, "POST", `${url(bug.key)}/rework/fix`, { version: current.version }, 200);
+  await deniedClose(coder, "fixed", "rework_tester");
   await send(qa, "POST", `${url(bug.key)}/rework/reject`, { version: current.version, comment: "" }, 400);
   const redo = { version: current.version, comment: "Рывок остался в прыжке." };
   current = await send<Ticket>(qa, "POST", `${url(bug.key)}/rework/reject`, redo, 200);
@@ -356,4 +377,194 @@ test("bugs reported from a hidden story inherit its visibility even if it change
     200,
   );
   expect((await ticket(bug.key, coder)).title).toBe("Скрытый баг");
+});
+
+test("two reviewers retain all-review policy and must reconfirm each submitted fix without moving Test backwards", async () => {
+  const { story, team, assignee } = await createStory(true);
+  const second = (await signIn(app, { login: "olga" })).user;
+  const secondId = (await get<Me>(second, "/api/v1/me")).user.id;
+  const qaId = (await get<Me>(qa, "/api/v1/me")).user.id;
+  await send(admin, "PATCH", `/api/v1/feature-teams/${team.id}`, { memberIds: [qaId, secondId, assignee] }, 200);
+  const assigned = await send<Ticket>(
+    admin,
+    "PATCH",
+    url(story.key),
+    {
+      version: story.version,
+      reviewPolicy: "all",
+      people: { reviewerIds: [qaId, secondId] },
+    },
+    200,
+  );
+  const { ticket: bug } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    `${url(story.key)}/test-bugs`,
+    {
+      version: assigned.version,
+      title: "Two-reviewer repeated fix",
+      evidence: "Synthetic repeated verification",
+    },
+    200,
+  );
+  expect(bug.reviewPolicy).toBe("all");
+  expect(bug.people.reviewers?.map((person) => person.id)).toEqual([qaId, secondId]);
+  await send(
+    admin,
+    "POST",
+    `${url(bug.key)}/rework/decision`,
+    {
+      version: bug.version,
+      decision: "before_acceptance",
+    },
+    200,
+  );
+  let current = await ticket(bug.key);
+  // Every old/new comment and fix shares one millisecond: ordering must still be correct.
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+  for (let round = 1; round <= 2; round++) {
+    current = await send<Ticket>(coder, "POST", `${url(bug.key)}/rework/fix`, { version: current.version }, 200);
+    expect(current.statusId).toBe("status-bug-test");
+    for (const reviewer of [qa, second]) {
+      expect(
+        (await notes(reviewer)).items.some(
+          (note) => note.kind === "rework_ready" && note.tickets.some((t) => t.key === bug.key),
+        ),
+      ).toBe(true);
+      await send(reviewer, "POST", `${url(bug.key)}/comments`, { body: `Reviewed old attempt ${round}` }, 201);
+    }
+    current = await send<Ticket>(
+      round === 1 ? qa : second,
+      "POST",
+      `${url(bug.key)}/rework/reject`,
+      {
+        version: current.version,
+        comment: `Still failing attempt ${round}`,
+      },
+      200,
+    );
+    expect(current.statusId).toBe("status-bug-test");
+  }
+  current = await send<Ticket>(coder, "POST", `${url(bug.key)}/rework/fix`, { version: current.version }, 200);
+  const close = (actor: Client, status: number) =>
+    send<Ticket>(
+      actor,
+      "POST",
+      `${url(bug.key)}/rework/close`,
+      {
+        version: current.version,
+        comment: "Verified the latest submitted fix",
+      },
+      status,
+    );
+  await close(qa, 422); // Previous attempts and one fresh reviewer cannot approve an all-review fix.
+  await send(second, "POST", `${url(bug.key)}/comments`, { body: "Second reviewer accepts latest fix" }, 201);
+  await close(qa, 200);
+  expect(
+    (await get<{ bugs: { reworkRounds: number }[] }>(admin, `${url(story.key)}/rework`)).bugs[0]?.reworkRounds,
+  ).toBe(2);
+});
+
+test("ordinary owner changes bug decisions twice without losing masked historical values", async () => {
+  const { story, tester } = await createStory(true);
+  await send(admin, "PUT", `${url(story.key)}/owner`, { version: story.version, ownerId: tester }, 200);
+  const { ticket: bug } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    `${url(story.key)}/test-bugs`,
+    {
+      version: (await ticket(story.key)).version,
+      title: "Retained masked severity",
+      evidence: "Synthetic retained value",
+      severity: "field-severity-critical",
+    },
+    200,
+  );
+  // Synthetic historical data and masks; no global role or real grant changes.
+  await app.db
+    .prepare(
+      "INSERT INTO field_masks(field_id,profile_id) SELECT 'field-severity',id FROM access_profiles WHERE id NOT IN (SELECT profile_id FROM field_masks WHERE field_id='field-severity')",
+    )
+    .run();
+  expect((await ticket(bug.key, qa)).masked).toContain("severity");
+  let current = await ticket(bug.key, qa);
+  for (const decision of ["before_acceptance", "later", "before_acceptance", "later"] as const) {
+    await send(coder, "POST", `${url(bug.key)}/rework/decision`, { version: current.version, decision }, 403);
+    current = await send<Ticket>(
+      qa,
+      "POST",
+      `${url(bug.key)}/rework/decision`,
+      { version: current.version, decision },
+      200,
+    );
+    expect(current.values.severity).toBeUndefined();
+    expect((await ticket(bug.key)).values.severity).toBe("field-severity-critical");
+    expect((await ticket(story.key)).statusId).toBe("status-story-test");
+  }
+  const history = await get<{ items: { field: string }[] }>(admin, `${url(bug.key)}/history`);
+  expect(history.items.filter((entry) => entry.field === "values.bug_decision")).toHaveLength(4);
+});
+
+test("historical rework without a submission record uses its last fix boundary and retains previous comments", async () => {
+  const { story, tester } = await createStory(true);
+  const { ticket: bug } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    `${url(story.key)}/test-bugs`,
+    {
+      version: story.version,
+      title: "Historical submitted fix",
+      evidence: "Synthetic old-format card",
+    },
+    200,
+  );
+  const decided = await send<Ticket>(
+    admin,
+    "POST",
+    `${url(bug.key)}/rework/decision`,
+    {
+      version: bug.version,
+      decision: "before_acceptance",
+    },
+    200,
+  );
+  await app.db.prepare("UPDATE tickets SET status_id='status-bug-test',status_changed_at=100 WHERE id=?").run(bug.id);
+  await app.db.prepare("UPDATE ticket_rework SET fix_state='waiting_review' WHERE ticket_id=?").run(bug.id);
+  const { historyService } = await import("../src/tickets/history.js");
+  await historyService(app.db).record(
+    bug.id,
+    { id: null, name: null, source: "system" },
+    [
+      {
+        field: "fixState",
+        from: { raw: "waiting_fix", text: "waiting_fix" },
+        to: { raw: "waiting_review", text: "waiting_review" },
+      },
+    ],
+    200,
+  );
+  const add = async (id: string, at: number) =>
+    app.db
+      .prepare("INSERT INTO ticket_comments(id,ticket_id,author_id,author_name,body,created_at) VALUES (?,?,?,?,?,?)")
+      .run(id, bug.id, tester, "Historical reviewer", "Retained historical review", at);
+  await add("historical-review-before-fix", 199);
+  const finish = (status: number) =>
+    send(
+      qa,
+      "POST",
+      `${url(bug.key)}/transition`,
+      {
+        version: decided.version,
+        statusId: "status-bug-done",
+        outcome: "fixed",
+      },
+      status,
+    );
+  await finish(422);
+  await add("historical-review-after-fix", 201);
+  await finish(200);
+  expect(await app.db.prepare("SELECT id FROM ticket_comments WHERE ticket_id=? ORDER BY id").all(bug.id)).toEqual([
+    { id: "historical-review-after-fix" },
+    { id: "historical-review-before-fix" },
+  ]);
 });

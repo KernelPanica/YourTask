@@ -1,0 +1,61 @@
+.space-lifecycle {
+  margin-block-start: 1.5rem;
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: 1.25rem;
+  min-width: 0;
+}
+.space-lifecycle h3 {
+  margin-block: 0 0.75rem;
+}
+.space-lifecycle__review {
+  margin-block-start: 1.25rem;
+}
+.space-lifecycle__dependencies {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+.space-lifecycle__dependencies legend {
+  padding-inline: 0.25rem;
+}
+.space-lifecycle .checkbox-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  line-height: 1.5;
+}
+.space-lifecycle .checkbox-inline input {
+  margin-top: 0.25rem;
+  flex-shrink: 0;
+}
+.space-lifecycle__actions {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.space-lifecycle__confirmation {
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+}
+.space-lifecycle p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .space-lifecycle__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .space-lifecycle__actions .ui-button {
+    width: 100%;
+  }
+  .space-lifecycle__confirmation {
+    padding: 0.75rem;
+  }
+}

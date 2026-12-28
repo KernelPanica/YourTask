@@ -23,20 +23,22 @@ test("workspace breadcrumbs keep router links, labels and native modified clicks
       <MemoryRouter initialEntries={["/spaces/core"]}>
         <Routes>
           <Route path="/spaces/:slug" element={<SpaceWorkspaceNav space={space} activeTab="overview" />} />
-          <Route path="/" element={<h1>Workspace index</h1>} />
+          <Route path="/boards" element={<h1>Board catalog</h1>} />
         </Routes>
       </MemoryRouter>
     </I18nProvider>,
   );
   const nav = screen.getByRole("navigation", { name: "Spaces" }),
     home = within(nav).getByRole("link", { name: "Spaces" });
-  expect(home).toHaveAttribute("href", "/");
-  const native = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true });
-  fireEvent(home, native);
-  expect(native.defaultPrevented).toBe(false);
+  expect(home).toHaveAttribute("href", "/boards?mode=spaces");
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    const native = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...modifier });
+    fireEvent(home, native);
+    expect(native.defaultPrevented).toBe(false);
+  }
   expect(screen.getByRole("heading", { name: "Core workspace" })).toBeVisible();
   await userEvent.click(home);
-  expect(await screen.findByRole("heading", { name: "Workspace index" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Board catalog" })).toBeVisible();
 });
 
 test("mobile board workspace disclosure controls the existing navigation", async () => {

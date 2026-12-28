@@ -1,6 +1,7 @@
+import { DescriptionSections } from "./DescriptionSections";
 import { Trash } from "@phosphor-icons/react";
 import { type ChecklistItem, type Ticket, type WorkflowStatus } from "@yourtask/contracts";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { useAttachments, useDescriptionMentions, useTicketAction, useUpdateTicket, useWebLinks } from "../../api/hooks";
@@ -15,6 +16,8 @@ import { TicketMarkdownEditor, type MentionExtra } from "./TicketMarkdownEditor"
 import type { OnError } from "./ticket-editor-types";
 
 /** Название правится явной кнопкой. */
+const ImportedDescription = lazy(() => import("./ImportedDescription"));
+
 export function TitleEditor({ ticket, onError }: { ticket: Ticket; onError: OnError }) {
   const { t } = useI18n();
   const update = useUpdateTicket(ticket.key);
@@ -106,7 +109,16 @@ export function DescriptionEditor({
   const [text, setText] = useState(ticket.description);
   const mentions = useDescriptionMentions(ticket.key, ticket.description);
   const webLinks = useWebLinks(ticket.key);
-  const documents = (webLinks.data?.items ?? [])
+  // Browsers can focus the opener without a document visibility change (two windows).
+  const hasWiki = webLinks.data?.items.some((link) => link.kind === "yourwiki");
+  const refreshDocuments = webLinks.refetch;
+  useEffect(() => {
+    if (!hasWiki) return;
+    const refresh = () => void refreshDocuments({ cancelRefetch: false });
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [hasWiki, refreshDocuments]);
+  const documents = (webLinks.isError ? [] : (webLinks.data?.items ?? []))
     .filter((link) => link.kind === "yourwiki")
     .map((link) => ({ url: link.url, title: link.title }));
   const related = [
@@ -273,11 +285,16 @@ export function DescriptionEditor({
             </Button>
           </div>
         </form>
+      ) : ticket.legacyNumber && /<[a-z][^>]*>/i.test(ticket.description) ? (
+        <Suspense fallback={<div className="md-preview">{ticket.description}</div>}>
+          <ImportedDescription mentions={preview} source={ticket.description} />
+        </Suspense>
       ) : ticket.description.trim() ? (
         <MarkdownPreview mentions={preview} source={ticket.description} />
       ) : (
         <p className="ui-field__hint">{t("ticket.descriptionEmpty")}</p>
       )}
+      <DescriptionSections ticket={ticket} frozen={Boolean(status?.freezeRequirements)} onError={onError} />
     </Card>
   );
 }

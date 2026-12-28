@@ -10,7 +10,7 @@ test("assignment-first WIP preserves role deduplication, exclusions and scoped t
     CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,email TEXT,deactivated_at INTEGER,wip_limit INTEGER,is_test INTEGER);
     CREATE TABLE wip_settings(id INTEGER,default_norm INTEGER);
     CREATE TABLE tickets(id TEXT PRIMARY KEY,status_id TEXT,type_id TEXT,field_values TEXT,
-      deleted_at INTEGER,archived_at INTEGER,outcome TEXT,is_test INTEGER,start_date TEXT,end_date TEXT);
+      deleted_at INTEGER,archived_at INTEGER,outcome TEXT,cancel_reason TEXT,is_test INTEGER,start_date TEXT,end_date TEXT);
     CREATE TABLE ticket_people(ticket_id TEXT,user_id TEXT,role TEXT);
     CREATE INDEX ticket_people_user_idx ON ticket_people(user_id,role);
     CREATE TABLE scheme_statuses(id TEXT PRIMARY KEY,name TEXT,category TEXT,waiting INTEGER);

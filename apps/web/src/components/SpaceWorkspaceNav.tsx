@@ -1,7 +1,7 @@
 import { Breadcrumbs } from "@yourworkspace/ui";
 import { StudioIcon } from "./StudioIcon";
 import { useEffect, useRef, useState, useId } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import type { Space } from "@yourtask/contracts";
 import { Badge } from "./ui";
 import { useI18n } from "../i18n";
@@ -28,6 +28,7 @@ export function SpaceWorkspaceNav({
   compact?: boolean;
 }) {
   const { t } = useI18n();
+  const [params] = useSearchParams();
   const [expanded, setExpanded] = useState(false);
   const tabsId = useId();
   const tabs = useRef<HTMLElement>(null);
@@ -49,7 +50,13 @@ export function SpaceWorkspaceNav({
     return () => observer.disconnect();
   }, [activeTab, space.id]);
   const base = `/spaces/${encodeURIComponent(space.slug)}`;
-  const href = (tab: SpaceTab) => (tab === "overview" ? base : tab === "tree" ? `${base}/tree` : `${base}?tab=${tab}`);
+  const href = (tab: SpaceTab) => {
+    const destination = tab === "overview" ? base : tab === "tree" ? `${base}/tree` : `${base}?tab=${tab}`;
+    const q = params.get("q");
+    return q && (tab === "tree" || tab === "tickets")
+      ? `${destination}${destination.includes("?") ? "&" : "?"}q=${encodeURIComponent(q)}`
+      : destination;
+  };
 
   return (
     <section
@@ -72,7 +79,7 @@ export function SpaceWorkspaceNav({
           className="space-workspace__crumbs"
           label={t("spaces.title")}
           trailingSeparator
-          items={[{ id: "spaces", label: t("spaces.title"), href: "/" }]}
+          items={[{ id: "spaces", label: t("spaces.title"), href: "/boards?mode=spaces" }]}
           renderLink={(item) => <Link to={item.href}>{item.label}</Link>}
         />
         <div className="space-workspace__title">

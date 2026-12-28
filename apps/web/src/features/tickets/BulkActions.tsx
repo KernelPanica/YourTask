@@ -1,7 +1,17 @@
-import { useState, type FormEvent } from "react";
+import { ConsolidationActions } from "../consolidation/ConsolidationActions";
+import { PackageResult } from "../consolidation/PackageResult";
+import { BulkUndo } from "./BulkUndo";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { BulkEditInput, FieldValue, Right, Ticket } from "@yourtask/contracts";
+import type {
+  ConsolidationPackageResult,
+  ConsolidationCommand,
+  BulkEditInput,
+  FieldValue,
+  Right,
+  Ticket,
+} from "@yourtask/contracts";
 import { api } from "../../api/client";
 import { ticketKeys, useFields, usePeople, useTicketTypes, useVocabulary } from "../../api/hooks";
 import { Button, Input, Select } from "../../components/ui";
@@ -40,9 +50,26 @@ export function useBulkSelection(keys: string[]) {
 }
 
 /** Shared atomic edits for board/tree selections. Full tickets supply exact action permissions. */
-export function BulkActions({ keys, onClear, parent = false }: { keys: string[]; onClear(): void; parent?: boolean }) {
+export function BulkActions({
+  keys,
+  onClear,
+  parent = false,
+  query,
+  selectionOverride,
+}: {
+  keys: string[];
+  onClear(): void;
+  parent?: boolean;
+  query?: string | undefined;
+  selectionOverride?: ConsolidationCommand["selection"] | undefined;
+}) {
   const { t, locale } = useI18n();
   const [report, setReport] = useState("");
+  const [packageReport, setPackageReport] = useState<ConsolidationPackageResult>();
+  useEffect(() => {
+    if (keys.length) setPackageReport(undefined);
+  }, [JSON.stringify(keys)]);
+  const [undoOperationId, setUndoOperationId] = useState<string>();
   const errorText = useErrorText();
   const client = useQueryClient();
   const fields = useFields();
@@ -51,7 +78,11 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
   const vocabulary = useVocabulary();
   const trash = useTrashFlow();
   const [action, setAction] = useState("status");
+  const [reviewAction, setReviewAction] = useState<ConsolidationCommand["action"]>();
   const [value, setValue] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [tags, setTags] = useState("");
   const [fieldId, setFieldId] = useState("");
   const [fieldValue, setFieldValue] = useState<FieldValue>(null);
   const [children, setChildren] = useState(false);
@@ -63,8 +94,31 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
     links: boolean;
   }>(`bulk-clone:${JSON.stringify([...keys].sort())}`);
   const { tickets, items, can } = useBulkSelection(keys);
+  useEffect(
+    () => setReviewAction(undefined),
+    [
+      action,
+      value,
+      fieldId,
+      JSON.stringify(fieldValue),
+      children,
+      links,
+      startDate,
+      endDate,
+      tags,
+      JSON.stringify(keys),
+    ],
+  );
   const right =
-    action === "status" ? "status" : action === "assignee" ? "assign" : action === "parent" ? "move" : "edit";
+    action === "dates"
+      ? "dates"
+      : action === "status"
+        ? "status"
+        : action === "assignee"
+          ? "assign"
+          : action === "parent"
+            ? "move"
+            : "edit";
   const availableFields = (fields.data?.items ?? []).filter((item) =>
     items.every(
       (ticket) =>
@@ -77,7 +131,13 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
     can("create") && can("edit") && items.length <= 200 && items.every((item) => !item.masked.length);
   const valid =
     can(right) &&
-    (action === "clone" ? cloneAllowed : action === "field" ? Boolean(field) : action === "parent" || Boolean(value));
+    (action === "clone"
+      ? cloneAllowed
+      : action === "field"
+        ? Boolean(field)
+        : action === "dates"
+          ? Boolean(startDate || endDate)
+          : action === "tags" || action === "parent" || Boolean(value));
   const mutation = useMutation({
     mutationFn: async (recover: boolean) => {
       if (action === "clone" || recover) {
@@ -121,19 +181,70 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
       </ul>
     </div>
   ) : null;
+  const undoReport = undoOperationId ? (
+    <BulkUndo
+      key={undoOperationId}
+      operationId={undoOperationId}
+      onResult={setPackageReport}
+      dismissed={() => {
+        setUndoOperationId(undefined);
+        setPackageReport(undefined);
+      }}
+    />
+  ) : null;
   if (!keys.length)
     return (
       <>
+        <ConsolidationActions
+          keys={keys}
+          query={query}
+          selectionOverride={selectionOverride}
+          initialAction="edit"
+          onComplete={onClear}
+        />
+        <PackageResult result={packageReport} />
+        {undoReport}
         {cloneReport}
         {report && <Notice message={report} onDismiss={() => setReport("")} />}
       </>
     );
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (valid) mutation.mutate(false);
+    if (!valid) return;
+    if (action === "clone") setReviewAction({ kind: "clone", children, links });
+    else if (action === "parent")
+      setReviewAction({ kind: "parents", mode: "replace", parentKey: value.trim().toUpperCase() || null });
+    else {
+      const patch: Omit<BulkEditInput, "keys" | "versions"> = {};
+      if (action === "status") patch.status = value;
+      if (action === "priority") patch.priority = value as BulkEditInput["priority"] & string;
+      if (action === "assignee") patch.assigneeIds = value === "none" ? [] : [value];
+      if (action === "field" && field) patch.values = { [field.key]: fieldValue };
+      setReviewAction({
+        kind: "edit",
+        patch,
+        ...(action === "dates"
+          ? { dates: { ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}) } }
+          : {}),
+        ...(action === "tags"
+          ? {
+              tags: [
+                ...new Set(
+                  tags
+                    .split(",")
+                    .map((tag) => tag.trim())
+                    .filter(Boolean),
+                ),
+              ],
+            }
+          : {}),
+      });
+    }
   };
   return (
     <div className="form-stack">
+      <PackageResult result={packageReport} />
+      {undoReport}
       {cloneRetry.pending ? (
         <Button variant="secondary" loading={mutation.isPending} onClick={() => mutation.mutate(true)}>
           {t("bulk.recoverClone")}
@@ -156,6 +267,8 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
           <option value="priority">{t("bulk.priority")}</option>
           <option value="assignee">{t("bulk.assignee")}</option>
           <option value="field">{t("ticket.fields")}</option>
+          <option value="dates">{locale === "ru" ? "Даты начала и окончания" : "Start and end dates"}</option>
+          <option value="tags">{locale === "ru" ? "Заменить метки" : "Replace tags"}</option>
           <option value="clone">{t("clone.title")}</option>
           {parent ? <option value="parent">{t("bulk.parent")}</option> : null}
         </Select>
@@ -189,6 +302,29 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
                 value={value}
                 onChange={(event) => setValue(event.target.value)}
                 maxLength={40}
+              />
+            ) : action === "dates" ? (
+              <>
+                <Input
+                  type="date"
+                  label={locale === "ru" ? "Начало (пусто — без изменения)" : "Start (blank keeps current value)"}
+                  value={startDate}
+                  onChange={(event) => setStartDate(event.target.value)}
+                />
+                <Input
+                  type="date"
+                  label={locale === "ru" ? "Окончание (пусто — без изменения)" : "End (blank keeps current value)"}
+                  value={endDate}
+                  onChange={(event) => setEndDate(event.target.value)}
+                />
+              </>
+            ) : action === "tags" ? (
+              <Input
+                label={
+                  locale === "ru" ? "Метки через запятую, пусто — снять все" : "Comma-separated tags; blank clears all"
+                }
+                value={tags}
+                onChange={(event) => setTags(event.target.value)}
               />
             ) : action === "field" ? (
               <>
@@ -262,11 +398,21 @@ export function BulkActions({ keys, onClear, parent = false }: { keys: string[];
           {t("tree.clear")}
         </Button>
       </form>
+      <ConsolidationActions
+        key={JSON.stringify(reviewAction ?? null)}
+        keys={keys}
+        query={query}
+        actionOverride={reviewAction}
+        selectionOverride={selectionOverride}
+        onComplete={onClear}
+      />
       {action === "command" && can("bulk") && (
         <BulkCommand
           key={JSON.stringify([...keys].sort())}
           keys={keys}
-          done={(updated) => {
+          done={(updated, operationId, result) => {
+            setPackageReport(result);
+            setUndoOperationId(operationId);
             setReport(
               (locale === "ru" ? "Изменены карточки " : "Updated issues ") +
                 updated.join(", ") +

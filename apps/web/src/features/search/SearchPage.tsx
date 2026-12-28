@@ -1,21 +1,22 @@
+import { usePackageSelection } from "../consolidation/package-selection";
+import { PackageSelectionBar } from "../consolidation/PackageSelectionBar";
+import { TicketResultTable } from "../tickets/TicketResultTable";
+import { boardSelectionQuery } from "../boards/selection-query";
+import { ConsolidationActions } from "../consolidation/ConsolidationActions";
+import { BulkEpicLink } from "./BulkEpicLink";
+import "./bulk-epic.css";
 import { FilterTemplates } from "./FilterTemplates";
 import { MechanicHint } from "../onboarding/MechanicHint";
 import { Bell, BellSlash, FloppyDisk, MagnifyingGlass, ShareNetwork, Trash, UserCircle } from "@phosphor-icons/react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type {
-  BulkEditInput,
-  SavedFilter,
-  SavedFilterSubscription,
-  TicketSummary,
-  TqlProblem,
-} from "@yourtask/contracts";
+import { checkTql } from "@yourtask/contracts";
+import type { SavedFilter, SavedFilterSubscription, TicketSummary, TqlProblem } from "@yourtask/contracts";
 import { api, ApiError } from "../../api/client";
 import {
   useDeleteFilter,
   useFilters,
-  usePeople,
   useSaveFilter,
   useSearch,
   useSpaces,
@@ -72,7 +73,7 @@ const SEARCH_PRESETS: { title: MessageKey; description: MessageKey; query: strin
  * Результат и счётчик всегда в пределах прав пользователя — это решает сервер.
  */
 export function SearchPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const errorText = useErrorText();
   const [params, setParams] = useSearchParams();
   const spaces = useSpaces();
@@ -82,7 +83,30 @@ export function SearchPage() {
   const applied = params.get("q") ?? "";
   const [draft, setDraft] = useState(applied);
   useEffect(() => setDraft(applied), [applied]);
-  const result = useSearch(applied, space?.id ?? "");
+  const resultLimit = [20, 100, 500].includes(Number(params.get("limit"))) ? Number(params.get("limit")) : 100;
+  const resultOffset = Math.max(0, Math.floor(Number(params.get("offset")) || 0));
+  const result = useSearch(applied, space?.id ?? "", resultLimit, resultOffset);
+  // Reordering the same cohort must preserve table state and pending URL writes.
+  const checkedSelection = checkTql(applied, {
+    customFields: vocabulary.data?.customFields.map((field) => field.key) ?? [],
+  });
+  const selectionKey = JSON.stringify([space?.id ?? "", checkedSelection.ok ? checkedSelection.query.where : applied]);
+  const treeSpace = space ?? spaces.data?.items.find((item) => item.id === result.data?.items[0]?.spaceId);
+  const returnTo = params.get("returnTo") ?? "";
+  const boardReturn = /^\/boards\/[A-Za-z0-9_-]+(?:\?.*)?$/.test(returnTo) ? returnTo : null;
+  const packageQuery = (() => {
+    try {
+      return space
+        ? boardSelectionQuery(
+            `space = ${JSON.stringify(space.id)}`,
+            applied,
+            vocabulary.data?.customFields.map((field) => field.key) ?? [],
+          )
+        : applied;
+    } catch {
+      return undefined;
+    }
+  })();
   const filters = useFilters(space?.id ?? "");
   const save = useSaveFilter();
   const remove = useDeleteFilter();
@@ -92,9 +116,12 @@ export function SearchPage() {
   const canShare = Boolean(space?.rights.includes("boards_space"));
 
   const run = (q: string, slug = spaceSlug) => {
-    const next = new URLSearchParams();
+    const next = new URLSearchParams(params);
+    next.delete("offset");
     if (q.trim()) next.set("q", q.trim());
+    else next.delete("q");
     if (slug) next.set("space", slug);
+    else next.delete("space");
     setParams(next);
   };
   const serverProblem =
@@ -112,6 +139,7 @@ export function SearchPage() {
         </h1>
         <p className="ui-field__hint">{t("search.lead")}</p>
       </header>
+      {boardReturn && <Link to={boardReturn}>{t("common.back")}</Link>}
       <div className="search-layout">
         <div className="search-main">
           <Card className="form-stack">
@@ -206,7 +234,80 @@ export function SearchPage() {
                   ? ` · ${t("search.shown", { count: result.data.items.length })}`
                   : ""}
               </p>
-              {result.data.items.length ? <BulkResults items={result.data.items} /> : null}
+              <div className="page-actions">
+                <Select
+                  label={t("table.title")}
+                  value={params.get("view") === "table" ? "table" : "list"}
+                  onChange={(event) => {
+                    const next = new URLSearchParams(params);
+                    next.set("view", event.target.value);
+                    setParams(next, { replace: true });
+                  }}
+                >
+                  <option value="list">{t("search.results")}</option>
+                  <option value="table">{t("table.title")}</option>
+                </Select>
+                <Select
+                  label={t("table.rows")}
+                  value={String(resultLimit)}
+                  onChange={(event) => {
+                    const next = new URLSearchParams(params);
+                    next.set("limit", event.target.value);
+                    next.delete("offset");
+                    setParams(next, { replace: true });
+                  }}
+                >
+                  <option value="20">20</option>
+                  <option value="100">100</option>
+                  <option value="500">500</option>
+                </Select>
+                {boardReturn && <Link to={boardReturn}>{t("table.board")}</Link>}
+                {treeSpace && (
+                  <Link
+                    to={`/spaces/${treeSpace.slug}/tree?q=${encodeURIComponent(packageQuery ?? applied)}&queryScope=filter`}
+                  >
+                    {t("table.tree")}
+                  </Link>
+                )}
+              </div>
+              <nav className="page-actions" aria-label={t("search.results")}>
+                <Button
+                  variant="secondary"
+                  disabled={!resultOffset || result.isFetching}
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.set("offset", String(Math.max(0, resultOffset - resultLimit)));
+                    setParams(next);
+                  }}
+                  aria-label={locale === "ru" ? "Предыдущая страница" : "Previous page"}
+                >
+                  {locale === "ru" ? "Назад" : "Previous"}
+                </Button>
+                <span>
+                  {result.data.total ? resultOffset + 1 : 0}–
+                  {Math.min(resultOffset + result.data.items.length, result.data.total)} / {result.data.total}
+                </span>
+                <Button
+                  variant="secondary"
+                  disabled={result.isFetching || resultOffset + resultLimit >= result.data.total}
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.set("offset", String(resultOffset + resultLimit));
+                    setParams(next);
+                  }}
+                  aria-label={locale === "ru" ? "Следующая страница" : "Next page"}
+                >
+                  {locale === "ru" ? "Далее" : "Next"}
+                </Button>
+              </nav>
+              <BulkResults
+                key={selectionKey}
+                items={result.data.items}
+                query={packageQuery}
+                context={selectionKey}
+                total={result.data.total}
+                busy={result.isFetching}
+              />
             </section>
           ) : null}
           {!applied ? (
@@ -350,89 +451,63 @@ type Found = TicketSummary & { spaceId: string };
  * Массовая правка найденного (R-3.1, YT-18): выбрать тикеты → статус, приоритет или исполнитель для всех сразу.
  * Всё или ничего; уведомления — одно сообщение на получателя за всю операцию (R-2.27).
  */
-function BulkResults({ items }: { items: Found[] }) {
-  const { t } = useI18n();
-  const errorText = useErrorText();
-  const client = useQueryClient();
-  const vocabulary = useVocabulary();
-  const people = usePeople();
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [status, setStatus] = useState("");
-  const [priority, setPriority] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const editable = items.filter((item) => !item.titleOnly);
-  const bulk = useMutation({
-    mutationFn: (body: BulkEditInput) =>
-      api<{ items: unknown[] }>("/api/v1/tickets/bulk", { method: "POST", body: JSON.stringify(body) }),
-    onSuccess: () => {
-      setSelected(new Set());
-      return client.invalidateQueries();
-    },
-  });
-  const toggle = (key: string) =>
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  const apply = (event: FormEvent) => {
-    event.preventDefault();
-    if (!selected.size || (!status && !priority && !assignee)) return;
-    bulk.mutate({
-      keys: [...selected],
-      ...(status ? { status } : {}),
-      ...(priority ? { priority: priority as NonNullable<BulkEditInput["priority"]> } : {}),
-      ...(assignee ? { assigneeIds: [assignee] } : {}),
-    });
-  };
+function BulkResults({
+  items,
+  query,
+  context,
+  total,
+  busy,
+}: {
+  items: Found[];
+  query?: string | undefined;
+  context: string;
+  total: number;
+  busy: boolean;
+}) {
+  const selection = usePackageSelection(context, query);
+  const selected = new Set(
+    selection.all ? items.filter((item) => selection.selected(item.key)).map((item) => item.key) : selection.keys,
+  );
+  const editable = items.filter((item) => !item.titleOnly && item.permissions?.bulk !== false);
   return (
     <>
-      <form aria-label={t("bulk.title")} className="bulk-bar" onSubmit={apply}>
-        <label className="bulk-bar__all">
-          <input
-            checked={editable.length > 0 && selected.size === editable.length}
-            onChange={(event) =>
-              setSelected(event.target.checked ? new Set(editable.map((item) => item.key)) : new Set())
-            }
-            type="checkbox"
-          />
-          {t("bulk.selected", { count: selected.size })}
-        </label>
-        <Select label={t("bulk.status")} onChange={(event) => setStatus(event.target.value)} value={status}>
-          <option value="">—</option>
-          {(vocabulary.data?.values.status ?? []).map((item) => (
-            <option key={item.name} value={item.name}>
-              {item.label}
-            </option>
-          ))}
-        </Select>
-        <Select label={t("bulk.priority")} onChange={(event) => setPriority(event.target.value)} value={priority}>
-          <option value="">—</option>
-          {["highest", "high", "normal", "low", "lowest"].map((item) => (
-            <option key={item} value={item}>
-              {t(`ticket.priority.${item}` as MessageKey)}
-            </option>
-          ))}
-        </Select>
-        <Select label={t("bulk.assignee")} onChange={(event) => setAssignee(event.target.value)} value={assignee}>
-          <option value="">—</option>
-          {(people.data?.items ?? []).map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </Select>
-        <Button disabled={!selected.size} loading={bulk.isPending} type="submit">
-          {t("bulk.apply", { count: selected.size })}
-        </Button>
-      </form>
-      {bulk.isError ? <Notice error={errorText(bulk.error)} onDismiss={() => bulk.reset()} /> : null}
-      {bulk.isSuccess ? (
-        <Notice message={t("bulk.done", { count: bulk.data.items.length })} onDismiss={() => bulk.reset()} />
-      ) : null}
-      <ResultList items={items} onToggle={toggle} selected={selected} />
+      <PackageSelectionBar
+        selection={selection}
+        pageKeys={busy ? [] : editable.map((item) => item.key)}
+        total={total}
+        queryAvailable={query !== undefined}
+      />
+      <ConsolidationActions
+        keys={selection.keys}
+        query={query}
+        selectionOverride={selection.selection}
+        initialAction="edit"
+        onComplete={selection.clear}
+      />
+      <BulkEpicLink keys={selection.keys} onComplete={selection.clear} />
+      <div inert={busy} aria-busy={busy}>
+        <SearchResultPresentation items={items} onToggle={selection.toggle} selected={selected} query={query} />
+      </div>
     </>
+  );
+}
+
+function SearchResultPresentation({
+  items,
+  selected,
+  onToggle,
+  query,
+}: {
+  items: Found[];
+  selected: Set<string>;
+  onToggle(key: string): void;
+  query?: string | undefined;
+}) {
+  const [params] = useSearchParams();
+  return params.get("view") === "table" ? (
+    <TicketResultTable items={items} selected={selected} onToggle={onToggle} query={params.get("q") ?? query ?? ""} />
+  ) : (
+    <ResultList items={items} onToggle={onToggle} selected={selected} />
   );
 }
 

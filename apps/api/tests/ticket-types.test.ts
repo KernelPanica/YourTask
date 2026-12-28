@@ -2,7 +2,16 @@ import { makeReader } from "./scenario-rights.js";
 import { grantManagement, revokeManagement } from "./role-fixtures.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { Converter, EstimateScale, Space, TicketField, TicketTemplate, TicketType } from "@yourtask/contracts";
+import type {
+  StatusScheme,
+  ZoneStatusList,
+  Converter,
+  EstimateScale,
+  Space,
+  TicketField,
+  TicketTemplate,
+  TicketType,
+} from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 
 /** YT-04: конструктор типов, полей, шаблонов и оценок (R-2.5, R-2.7, R-2.26; docs/adr/0010). */
@@ -23,6 +32,41 @@ async function send<T>(user: Client, method: string, url: string, body?: unknown
 }
 const get = async <T>(user: Client, url: string) => (await user.request("GET", url)).json() as T;
 const items = async <T>(user: Client, url: string) => (await get<{ items: T[] }>(user, url)).items;
+
+test("zone status names cover visible types even with no cards, respecting overrides and space access", async () => {
+  const path = "/api/v1/ticket-types/schemes/status-names";
+  const user = (await signIn(app, { login: "vera" })).user;
+  const scheme = await get<StatusScheme>(admin, "/api/v1/ticket-types/type-task/scheme");
+  const statuses = scheme.statuses.map((item, index) => (index ? item : { ...item, name: "Custom queue" }));
+  const changed = await send<StatusScheme>(admin, "PUT", "/api/v1/ticket-types/type-task/scheme", {
+    spaceId: "space-production",
+    strictOrder: scheme.strictOrder,
+    statuses,
+  });
+  expect(changed.status).toBe(200);
+  const added = await send<TicketType>(admin, "POST", "/api/v1/ticket-types", {
+    name: "Synthetic draft",
+    color: "#534434",
+    icon: "flag",
+  });
+  expect(added.status).toBe(201);
+  expect((await app.inject({ url: path })).statusCode).toBe(401);
+  expect([403, 404]).toContain((await user.request("GET", path + "?spaceId=space-production")).statusCode);
+  const visible = await items<ZoneStatusList>(admin, path + "?spaceId=space-production");
+  const defaults = await items<ZoneStatusList>(admin, path);
+  const other = await items<ZoneStatusList>(admin, path + "?spaceId=space-infrastructure");
+  const names = (list: ZoneStatusList[]) => list.find((t) => t.typeId === "type-task")?.statuses;
+  expect(names(visible)).toEqual(statuses.map((s) => s.name));
+  expect(names(defaults)).toEqual(scheme.statuses.map((s) => s.name));
+  expect(names(other)).toEqual(names(defaults));
+  expect(visible.some((t) => t.typeId === "type-absence")).toBe(true);
+  expect(visible.filter((t) => t.typeId === added.body.id)).toHaveLength(1);
+  await makeReader(app, user);
+  expect((await items<ZoneStatusList>(user, path)).some((t) => t.typeId === added.body.id)).toBe(false);
+  expect((await items<ZoneStatusList>(user, path)).map((t) => t.typeId).sort()).toEqual(
+    (await items<TicketType>(user, "/api/v1/ticket-types")).map((t) => t.id).sort(),
+  );
+});
 
 async function catalog() {
   const types = await items<TicketType>(admin, "/api/v1/ticket-types");

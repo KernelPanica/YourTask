@@ -62,7 +62,7 @@ test("a space admin delegates and revokes an ordinary profile without becoming g
     await local.reload();
     await expect(button(local, "Выдать права")).toBeVisible();
     await expect(row).toHaveCount(0);
-    await local.goto("/");
+    await local.goto("/spaces");
     await expect(local.getByRole("link", { name: space.name })).toBeVisible();
     await expect(button(local, "Создать пространство")).toHaveCount(0);
     await page
@@ -103,12 +103,12 @@ test("a real unassigned user has an empty workspace while an administrator keeps
   }
 });
 
-async function openBoard(page: Page) {
+async function openBoard(page: Page, query = "") {
   await login(page);
   const board = await post(page, "boards", {
     name: "Аудит " + randomUUID().slice(0, 8),
     spaceId: "space-production",
-    query: "",
+    query,
   });
   await page.goto("/boards/" + board.id);
   return board.id;
@@ -122,7 +122,7 @@ test("absence dates survive board creation and a fresh ticket read", async ({ pa
   const d = page.getByRole("dialog");
   await d.getByLabel("Название", { exact: true }).fill("Отпуск");
   await d.getByRole("combobox", { name: "Тип", exact: true }).click();
-  await page.getByRole("option", { name: "Отсутствие", exact: true }).click();
+  await page.getByRole("listbox", { name: "Тип" }).getByRole("option", { name: "Отсутствие", exact: true }).click();
   await d.getByLabel("Первый день отсутствия").fill("2030-07-10");
   await d.getByLabel("Последний день отсутствия").fill("2030-07-09");
   const submit = d.getByRole("button", { name: "Создать", exact: true });
@@ -196,11 +196,33 @@ test("scheme editor locks until server confirms and persists changes", async ({ 
 });
 
 test("third-level columns can be reordered inside a zone and survive reload", async ({ page }) => {
-  const id = await openBoard(page);
+  // A filtered board containing only absences must still offer the space's task statuses.
+  const id = await openBoard(page, "type = Absence");
+  const absence = await post(page, "tickets", {
+    title: "Тестовое отсутствие",
+    typeId: "type-absence",
+    spaceId: "space-production",
+    startDate: "2030-07-14",
+    endDate: "2030-07-15",
+  });
+  await page.reload();
+  await expect(page.locator(`[data-board-key="${absence.key}"]`)).toBeVisible();
+  const catalogRequests: string[] = [];
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (
+      url.pathname.startsWith("/api/v1/ticket-types/") &&
+      (url.pathname.endsWith("/scheme") || url.pathname.endsWith("/status-names"))
+    )
+      catalogRequests.push(url.pathname + url.search);
+  });
   const openZone = async () => {
     await button(page, "Настроить").click();
     await page.getByRole("tab", { name: "Зоны", exact: true }).click();
     await page.locator(".board-settings__zone-summary").filter({ hasText: "Производство" }).click();
+    await expect(page.getByText("Загрузка статусов…", { exact: true })).toHaveCount(0);
+    await expect.poll(() => catalogRequests.length).toBe(1);
+    expect(catalogRequests.pop()).toBe("/api/v1/ticket-types/schemes/status-names?spaceId=space-production");
   };
   await openZone();
   const order = page.locator(".board-status-order");
@@ -226,4 +248,15 @@ test("third-level columns can be reordered inside a zone and survive reload", as
   await page.reload();
   await openZone();
   await expect(names).toHaveText(after);
+  if (process.env.AOS_REVIEW_DIR) {
+    for (const width of [1366, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await order.scrollIntoViewIfNeeded();
+      expect(await order.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+      await page.screenshot({
+        path: process.env.AOS_REVIEW_DIR + "/task-zone-order-" + width + ".png",
+        animations: "disabled",
+      });
+    }
+  }
 });

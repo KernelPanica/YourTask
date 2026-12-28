@@ -257,6 +257,7 @@ test("bulk command rolls back preview, separates missing cards and rejects repla
   const path = "/api/v1/tickets/bulk";
   const preview = await send(admin, path + "/preview", { keys: [...keys, "AOS-99999"], ...patch });
   expect(preview.statusCode, preview.body).toBe(200);
+  expect(preview.json()).toMatchObject({ ready: false, count: 6 });
   const items = preview.json().items;
   expect(items[0]).toMatchObject({
     key: keys[0],
@@ -264,6 +265,9 @@ test("bulk command rolls back preview, separates missing cards and rejects repla
     after: { priority: "high" },
   });
   expect(items[5]).toMatchObject({ error: "not_found" });
+  expect(await count()).toEqual(before);
+  const agreed = await send(admin, path + "/preview", { keys, ...patch });
+  expect(agreed.json()).toMatchObject({ ready: true, count: 5 });
   expect(await count()).toEqual(before);
   const payload = { keys, versions: Object.fromEntries(cards.map((c) => [c.key, c.version])), ...patch };
   const applied = await send(admin, path, payload);

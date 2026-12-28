@@ -11,6 +11,7 @@ import { MaintenanceGate } from "../features/maintenance/MaintenanceGate";
 
 const LoginPage = lazy(() => import("../features/auth/LoginPage").then((m) => ({ default: m.LoginPage })));
 const AppShell = lazy(() => import("../components/AppShell").then((m) => ({ default: m.AppShell })));
+const HomePage = lazy(() => import("../features/navigation/HomePage").then((m) => ({ default: m.HomePage })));
 const SpacesPage = lazy(() => import("../features/spaces/SpacesPage").then((m) => ({ default: m.SpacesPage })));
 const SpacePage = lazy(() => import("../features/spaces/SpacePage").then((m) => ({ default: m.SpacePage })));
 const PeoplePage = lazy(() => import("../features/directory/PeoplePage").then((m) => ({ default: m.PeoplePage })));
@@ -49,6 +50,7 @@ const LinkTypesPage = lazy(() => import("../features/setup/LinkTypesPage").then(
 const AttachmentSettingsPage = lazy(() =>
   import("../features/setup/AttachmentSettingsPage").then((m) => ({ default: m.AttachmentSettingsPage })),
 );
+const ProductPage = lazy(() => import("../features/progress/ProductRoute"));
 const BoardsPage = lazy(() => import("../features/boards/BoardsPage").then((m) => ({ default: m.BoardsPage })));
 const BoardPage = lazy(() => import("../features/boards/BoardPage").then((m) => ({ default: m.BoardPage })));
 const NotificationSettingsPage = lazy(() =>
@@ -127,7 +129,8 @@ function ProductRoutes() {
   const navigation = useNavigationType();
   // Only new full-page navigation starts at the top. Keep native Back, anchors and the board under a drawer.
   useLayoutEffect(() => {
-    if (path !== previous.current && navigation !== "POP" && !location.hash) {
+    const restoringBoard = /^\/boards\/[^/]+$/.test(path) && location.state?.boardScroll;
+    if (path !== previous.current && navigation !== "POP" && !location.hash && !restoringBoard) {
       document.documentElement.scrollTop = 0;
     }
     previous.current = path;
@@ -137,10 +140,13 @@ function ProductRoutes() {
       <Routes location={background ?? location}>
         <Route element={<PublicOnly />} path="/login" />
         <Route element={<Protected />}>
-          <Route element={<SpacesPage />} path="/" />
+          <Route element={<HomePage />} path="/" />
+          <Route element={<SpacesPage />} path="/spaces" />
           <Route element={<SpacePage />} path="/spaces/:slug" />
           <Route element={<TreePage />} path="/spaces/:slug/tree" />
           <Route element={<BoardsPage />} path="/boards" />
+          <Route element={<ProductPage />} path="/products" />
+          <Route element={<ProductPage />} path="/products/:id" />
           <Route element={<BoardPage />} path="/boards/:id" />
           <Route element={<TrashPage />} path="/trash" />
           <Route element={<SearchPage />} path="/search" />

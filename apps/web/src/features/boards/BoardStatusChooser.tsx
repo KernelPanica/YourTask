@@ -1,6 +1,6 @@
 import { Button } from "@yourworkspace/ui";
 import { ArrowDown, ArrowUp } from "@phosphor-icons/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { useI18n } from "../../i18n";
 
 import type { Choice, Chooser } from "./board-screen-types";
@@ -13,6 +13,7 @@ export function StatusChooser({
   onClose,
   outcomeLabel,
   waitingLabel,
+  feedback,
 }: {
   chooser: Chooser;
   onChoose(choice: Choice): void;
@@ -20,8 +21,10 @@ export function StatusChooser({
   onClose(): void;
   outcomeLabel(key: string): string;
   waitingLabel: string;
+  feedback(choice: Choice): string;
 }) {
   const { t } = useI18n();
+  const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -29,7 +32,10 @@ export function StatusChooser({
     const node = ref.current;
     // Закрыли выбор — фокус возвращается туда, откуда его открыли (кнопка «Переместить»).
     const previous = document.activeElement;
-    node?.querySelector<HTMLButtonElement>("button[data-choice]:enabled")?.focus();
+    (
+      node?.querySelector<HTMLButtonElement>("button[data-choice]:enabled") ??
+      node?.querySelector<HTMLButtonElement>("button:enabled")
+    )?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -76,17 +82,28 @@ export function StatusChooser({
       {chooser.choices.length === 0 && !chooser.adjacent ? <p className="board-hint">{t("board.nowhere")}</p> : null}
       <ul>
         {chooser.choices.map((choice) => {
+          const reasonId = `${id}-${choice.status.id}-${choice.outcome ?? "none"}`;
           const heading = choice.column.status ? choice.column.zoneId : choice.column.id;
           const showHeading = chooser.choices.some((item) => item.column.id !== choice.column.id) && heading !== group;
           group = heading;
           return (
             <li key={`${choice.column.id}:${choice.status.id}:${choice.outcome ?? ""}`}>
               {showHeading ? <span className="board-chooser__group">{choice.column.name}</span> : null}
-              <button data-choice className="board-chooser__item" onClick={() => onChoose(choice)} type="button">
+              <button
+                aria-describedby={reasonId}
+                data-choice
+                className="board-chooser__item"
+                disabled={chooser.card.unavailableStatusIds?.includes(choice.status.id)}
+                onClick={() => onChoose(choice)}
+                type="button"
+              >
                 <span>{choice.status.name}</span>
                 {choice.outcome ? <span className="board-chooser__sub">{outcomeLabel(choice.outcome)}</span> : null}
                 {choice.status.waiting ? <span className="board-chooser__sub">{waitingLabel}</span> : null}
               </button>
+              <span id={reasonId} className="board-chooser__reason">
+                {feedback(choice)}
+              </span>
             </li>
           );
         })}

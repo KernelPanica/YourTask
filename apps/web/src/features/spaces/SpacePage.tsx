@@ -1,7 +1,9 @@
+import { AbsenceBatchPanel } from "../tickets/AbsenceBatchPanel";
+import { SpaceDeletionInventory } from "./SpaceDeletionInventory";
 import { SpaceAutomations } from "./SpaceAutomations";
-import { DownloadSimple, Kanban, ListBullets, TreeStructure } from "@phosphor-icons/react";
+import { DownloadSimple } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import type { Space } from "@yourtask/contracts";
 import { useBoards } from "../../api/boards";
 import { useRenameSpace, useSpace, useTicketTypes } from "../../api/hooks";
@@ -34,7 +36,16 @@ export function SpacePage() {
         <>
           {tab === "overview" ? <SpaceOverview space={space.data} /> : null}
           {tab === "boards" ? <SpaceBoards space={space.data} /> : null}
-          {tab === "tickets" ? <TicketsPanel space={space.data} /> : null}
+          {tab === "tickets" ? (
+            <>
+              <AbsenceBatchPanel
+                key={space.data.id}
+                spaceId={space.data.id}
+                canBatch={space.data.rights.includes("bulk")}
+              />
+              <TicketsPanel space={space.data} />
+            </>
+          ) : null}
           {tab === "milestones" ? <MilestonesPanel spaceId={space.data.id} /> : null}
           {tab === "links" ? (
             <PinnedLinks
@@ -46,6 +57,9 @@ export function SpacePage() {
           {tab === "settings" ? (
             <section className="space-settings-page">
               <RenameSpace space={space.data} />
+              {isSuperadmin || (space.data.rights.includes("grant") && space.data.rights.includes("manage_roles")) ? (
+                <SpaceDeletionInventory spaceId={space.data.id} />
+              ) : null}
               <SpaceSettings space={space.data} />
               {isSuperadmin || space.data.rights.includes("grant") || space.data.canDelegate ? (
                 <Grants key={space.data.id} spaceId={space.data.id} />
@@ -92,64 +106,32 @@ function SpaceSchemes({ spaceId }: { spaceId: string }) {
 }
 
 function SpaceOverview({ space }: { space: Space }) {
-  const { t } = useI18n();
+  const { locale } = useI18n(),
+    boards = useBoards();
+  if (boards.isPending) return <Loading />;
+  if (boards.isError) return <ErrorState error={boards.error} onRetry={() => void boards.refetch()} />;
+  const primary = boards.data.items.find((board) => board.owner.kind === "space" && board.owner.spaceId === space.id);
+  if (primary) return <Navigate replace to={`/boards/${primary.id}`} />;
   return (
-    <div className="space-overview">
-      <div className="space-overview__actions">
-        <Link className="ui-card space-overview__action" to={`/spaces/${encodeURIComponent(space.slug)}?tab=boards`}>
-          <Kanban aria-hidden="true" size={22} />
-          <strong>{t("spaceNav.boards")}</strong>
-          <span>{t("spaces.overviewBoards")}</span>
+    <Card>
+      <p>{locale === "ru" ? "В пространстве пока нет рабочей доски." : "This space has no work board yet."}</p>
+      <div className="page-actions">
+        <Link to={`/boards?mode=spaces&space=${encodeURIComponent(space.id)}`}>
+          {locale === "ru" ? "Открыть каталог и создать доску" : "Open catalog and create a board"}
         </Link>
-        <Link className="ui-card space-overview__action" to={`/spaces/${encodeURIComponent(space.slug)}?tab=tickets`}>
-          <ListBullets aria-hidden="true" size={22} />
-          <strong>{t("spaceNav.tickets")}</strong>
-          <span>{t("spaces.overviewTickets")}</span>
+        <Link to={`/spaces/${encodeURIComponent(space.slug)}?tab=tickets`}>
+          {locale === "ru" ? "Карточки пространства" : "Space tickets"}
         </Link>
-        <Link className="ui-card space-overview__action" to={`/spaces/${encodeURIComponent(space.slug)}/tree`}>
-          <TreeStructure aria-hidden="true" size={22} />
-          <strong>{t("spaceNav.tree")}</strong>
-          <span>{t("spaces.overviewTree")}</span>
+        <Link to={`/spaces/${encodeURIComponent(space.slug)}?tab=settings`}>
+          {locale === "ru" ? "Настройки пространства" : "Space settings"}
         </Link>
       </div>
-    </div>
+    </Card>
   );
 }
 
 function SpaceBoards({ space }: { space: Space }) {
-  const { t } = useI18n();
-  const boards = useBoards();
-  if (boards.isPending) return <Loading />;
-  if (boards.isError) return <ErrorState error={boards.error} onRetry={() => void boards.refetch()} />;
-  const items = boards.data.items.filter((board) => board.owner.kind === "space" && board.owner.spaceId === space.id);
-  return (
-    <section aria-labelledby="space-boards-title" className="space-boards">
-      <header className="page-heading">
-        <h2 id="space-boards-title">{t("spaceNav.boards")}</h2>
-        <Link className="nav-link" to="/boards">
-          {t("spaces.allBoards")}
-        </Link>
-      </header>
-      {items.length ? (
-        <ul className="space-boards__list">
-          {items.map((board) => (
-            <li key={board.id}>
-              <Link className="ui-card space-boards__card" to={`/boards/${board.id}`}>
-                <Kanban aria-hidden="true" size={20} />
-                <strong>{board.name}</strong>
-                <code>{board.query}</code>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Card className="empty-state">
-          <Kanban aria-hidden="true" size={30} />
-          <p>{t("boards.noSpaceBoards")}</p>
-        </Card>
-      )}
-    </section>
-  );
+  return <Navigate replace to={`/boards?mode=spaces&space=${encodeURIComponent(space.id)}`} />;
 }
 
 function RenameSpace({ space }: { space: Space }) {

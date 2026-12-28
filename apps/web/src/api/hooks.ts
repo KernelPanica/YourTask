@@ -362,10 +362,13 @@ export const useScales = () => useList<EstimateScale>(directoryKeys.scales, "/ap
 export const useCreateScale = () =>
   useDirectoryMutation<EstimateScaleInput, EstimateScale>("POST", () => "/api/v1/estimate-scales");
 export const useUpdateScale = () =>
-  useDirectoryMutation<{ id: string; body: { name?: string; unit?: string | null; values?: string[] } }, EstimateScale>(
-    "PATCH",
-    ({ id }) => `/api/v1/estimate-scales/${id}`,
-  );
+  useDirectoryMutation<
+    {
+      id: string;
+      body: { name?: string; unit?: string | null; values?: string[]; valueEntries?: { id?: string; label: string }[] };
+    },
+    EstimateScale
+  >("PATCH", ({ id }) => `/api/v1/estimate-scales/${id}`);
 export const useDeleteScale = () =>
   useDirectoryMutation<string, void>("DELETE", (id) => `/api/v1/estimate-scales/${id}`, false);
 
@@ -423,7 +426,7 @@ export const ticketKeys = {
 export const useTickets = (
   spaceId: string,
   archived: "exclude" | "only" | "include" = "exclude",
-  sort: "number" | "coverage" | "flow" = "number",
+  sort: "number" | "coverage" | "flow" | "tql" = "number",
   q = "",
 ) =>
   useQuery({
@@ -527,12 +530,19 @@ export function useCommentAction<TInput, TResult = TicketComment>(
 
 // ---- Иерархия и дерево (YT-09) ----
 
-export const useTree = (query: { spaceId?: string; rootKey?: string }) =>
+export const useTree = (query: { spaceId?: string; rootKey?: string; q?: string; queryScope?: "filter" | undefined }) =>
   useQuery({
-    queryKey: [...ticketKeys.all, "tree", query.spaceId ?? "", query.rootKey ?? ""],
+    queryKey: [
+      ...ticketKeys.all,
+      "tree",
+      query.spaceId ?? "",
+      query.rootKey ?? "",
+      query.q ?? "",
+      query.queryScope ?? "",
+    ],
     queryFn: ({ signal }) =>
       api<TicketTree>(
-        `/api/v1/tree?${query.rootKey ? `rootKey=${encodeURIComponent(query.rootKey)}` : `spaceId=${query.spaceId}`}`,
+        `/api/v1/tree?${query.rootKey ? `rootKey=${encodeURIComponent(query.rootKey)}` : `spaceId=${query.spaceId}`}${query.q ? `&q=${encodeURIComponent(query.q)}` : ""}${query.queryScope ? "&queryScope=filter" : ""}`,
         { signal },
       ),
     enabled: Boolean(query.spaceId || query.rootKey),
@@ -697,8 +707,11 @@ export const useRemoveLink = (key: string) =>
 
 /** Блок ссылок: документы YourWiki с живым названием и доступом для зрителя. */
 export const useWebLinks = (key: string) =>
-  useQuery({
+  useQuery<Page<WebLink>>({
     queryKey: linkKeys.web(key),
+    // A linked document can be renamed, trashed or restricted in the other tab.
+    refetchOnWindowFocus: (query) => query.state.data?.items.some((link) => link.kind === "yourwiki") ?? false,
+    gcTime: 0,
     queryFn: ({ signal }) => api<Page<WebLink>>(`/api/v1/tickets/${encodeURIComponent(key)}/web-links`, { signal }),
   });
 
@@ -711,7 +724,10 @@ function useWebLinkMutation<TInput>(key: string, request: (input: TInput) => [st
     },
     onSuccess: (page) => {
       client.setQueryData(linkKeys.web(key), page);
-      return client.invalidateQueries({ queryKey: ticketKeys.history(key) });
+      return Promise.all([
+        client.invalidateQueries({ queryKey: ticketKeys.one(key) }),
+        client.invalidateQueries({ queryKey: ticketKeys.history(key) }),
+      ]);
     },
   });
 }
@@ -723,8 +739,6 @@ export const useAddWebLink = (key: string) =>
   ]);
 export const useRemoveWebLink = (key: string) =>
   useWebLinkMutation<string>(key, (id) => ["DELETE", `/api/v1/web-links/${id}`]);
-export const useRequestDocAccess = (key: string) =>
-  useWebLinkMutation<string>(key, (id) => ["POST", `/api/v1/web-links/${id}/request-access`]);
 
 /** Упоминания в описании, разобранные сервером для зрителя. */
 export const useDescriptionMentions = (key: string, description: string) =>
@@ -770,6 +784,7 @@ export function useDeleteAttachment(key: string) {
     onSuccess: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: attachmentKeys.list(key) }),
+        client.invalidateQueries({ queryKey: ticketKeys.one(key) }),
         client.invalidateQueries({ queryKey: ticketKeys.history(key) }),
       ]),
   });
@@ -840,12 +855,12 @@ export const searchKeys = {
   filters: (spaceId: string) => ["search", "filters", spaceId] as const,
 };
 
-export const useSearch = (q: string, spaceId = "", limit = 100) =>
+export const useSearch = (q: string, spaceId = "", limit = 100, offset = 0) =>
   useQuery({
-    queryKey: [...searchKeys.run(q, spaceId), limit],
+    queryKey: [...searchKeys.run(q, spaceId), limit, offset],
     queryFn: ({ signal }) =>
       api<SearchResult<TicketSummary & { spaceId: string }>>(
-        `/api/v1/search?q=${encodeURIComponent(q)}&limit=${limit}${spaceId ? `&spaceId=${encodeURIComponent(spaceId)}` : ""}`,
+        `/api/v1/search?q=${encodeURIComponent(q)}&limit=${limit}${offset ? `&offset=${offset}` : ""}${spaceId ? `&spaceId=${encodeURIComponent(spaceId)}` : ""}`,
         { signal },
       ),
     enabled: Boolean(q.trim()),

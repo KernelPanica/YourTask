@@ -1,6 +1,13 @@
 import { FLUENT_TYPE_ICONS, type FluentTypeIcon } from "./fluent-type-icons.js";
 import type { Outcome } from "./workflow.js";
 
+/** Only the effective column choices for a board. Transition rules stay on the full scheme endpoint. */
+export interface ZoneStatusList {
+  typeId: string;
+  typeName: string;
+  statuses: string[];
+}
+
 /**
  * Конструктор типов тикетов, полей, шаблонов и шкал оценки (R-2.5, R-2.7, R-2.26; YT-04, docs/adr/0010).
  */
@@ -148,6 +155,7 @@ export interface TemplateSummary {
 export type TicketActivityCategory = "task" | "story" | "bug" | "excluded";
 
 export interface TicketType {
+  creationEnabled?: boolean;
   /** Custom types only. Absent for older servers and fixed system types. */
   activityCategory?: TicketActivityCategory;
   id: string;
@@ -159,6 +167,7 @@ export interface TicketType {
   iconColor: string | null;
   /** Поля в порядке показа в карточке. */
   fieldIds: string[];
+  documentFieldIds?: string[];
   rollups: RollupSettings;
   /**
    * Ограничитель подчинения: какие типы могут быть родителем. Пусто — любой.
@@ -180,6 +189,7 @@ export interface TicketTypeInput {
   /** Omit on create or pass null to restore automatic foreground contrast. */
   iconColor?: string | null;
   fieldIds?: string[];
+  documentFieldIds?: string[];
   rollups?: Partial<RollupSettings>;
   allowedParentTypeIds?: string[];
   outcomes?: Outcome[];
@@ -189,6 +199,9 @@ export interface TicketTypeInput {
 export type FieldValue = string | number | string[] | null;
 
 export interface TicketTemplate {
+  /** Text fields projected into Markdown sections on new tickets, by stable field ID. */
+  descriptionFieldIds?: string[];
+  tags?: string[];
   id: string;
   typeId: string;
   name: string;
@@ -200,6 +213,8 @@ export interface TicketTemplate {
 }
 
 export interface TicketTemplateInput {
+  descriptionFieldIds?: string[];
+  tags?: string[];
   name: string;
   description?: string;
   checklist?: string[];

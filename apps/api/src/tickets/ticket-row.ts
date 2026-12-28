@@ -1,6 +1,8 @@
 import type { ArchiveReason, Priority, Progress, Visibility } from "@yourtask/contracts";
 
 export interface TicketRow {
+  review_policy: "any" | "all";
+  description_sections: string;
   id: string;
   number: number;
   key: string;
@@ -50,6 +52,9 @@ export interface TicketRow {
 // Board and search pages do not need the full description, checklist or
 // rollup payload of every ticket. Keep the SELECT and the row type in sync.
 const summaryFields = [
+  "field_values",
+  "start_date",
+  "end_date",
   "id",
   "key",
   "title",

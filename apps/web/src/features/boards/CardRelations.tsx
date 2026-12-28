@@ -1,3 +1,4 @@
+import { RelationList } from "../tickets/RelationList";
 import { useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { BoardCard } from "@yourtask/contracts";
@@ -108,15 +109,21 @@ export function CardRelations({ card, hierarchy, links }: { card: BoardCard; hie
         );
       })}
       {active && (
-        <ul id={listId} className="board-relation-list" aria-label={active.plural}>
-          {active.items.map(({ key, title, label }, index) => (
-            <li key={`${key}:${index}`}>
-              <Link {...destination(key)}>
-                {label && <span>{label}</span>} <strong>{key}</strong> {title}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <div id={listId} className="board-relation-list">
+          <RelationList
+            key={active.kind}
+            items={active.items}
+            label={active.plural}
+            searchText={(item) => [item.key, item.title, item.label].join(" ")}
+            render={({ key, title, label }, index) => (
+              <li key={`${key}:${index}`}>
+                <Link {...destination(key)}>
+                  {label && <span>{label}</span>} <strong>{key}</strong> {title}
+                </Link>
+              </li>
+            )}
+          />
+        </div>
       )}
     </div>
   );

@@ -11,6 +11,8 @@ async function signIn(page: Page, login: "admin" | "anna") {
     await page.getByLabel("Код / Code").fill("123456");
     await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
   }
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await page.goto("/spaces");
   await expect(page.getByRole("heading", { name: "Пространства", exact: true })).toBeVisible();
   return (await (await page.request.get("/api/v1/me")).json()) as Me;
 }
@@ -64,7 +66,7 @@ for (const width of [390, 1440]) {
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: plainName })).toBeVisible();
 
-    await page.goto("/");
+    await page.goto("/spaces");
     await add.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");

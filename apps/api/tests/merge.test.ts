@@ -141,7 +141,7 @@ test("bulk merge stale member rolls back all changes; ancestor merges are reject
   expect(cycle.status).toBe(422);
 });
 
-test("bulk permission is enforced and replay rechecks master rights", async () => {
+test("bulk and archive administration are enforced and replay rechecks master rights", async () => {
   const master = await create("Master");
   const a = await create("A");
   const b = await create("B");
@@ -172,6 +172,10 @@ test("bulk permission is enforced and replay rechecks master rights", async () =
   expect(refused.statusCode).toBe(403);
   expect(await app.db.prepare("SELECT count(*) AS n FROM ticket_redirects").get()).toEqual({ n: 0 });
   const single = { ...input, duplicates: [input.duplicates[0]] };
+  expect((await anna.request("POST", `/api/v1/tickets/${master.key}/merge`, single, await csrf(anna))).statusCode).toBe(
+    403,
+  );
+  await app.db.prepare("UPDATE access_grants SET profile_id='profile-space-admin' WHERE id='merge-grant'").run();
   expect((await anna.request("POST", `/api/v1/tickets/${master.key}/merge`, single, await csrf(anna))).statusCode).toBe(
     200,
   );

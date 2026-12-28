@@ -20,7 +20,8 @@ const FALLBACK: SiteProduct[] = ["yourspace", CURRENT_SITE].map((id) => ({
 export function useSites() {
   return useQuery({
     queryKey: ["products"],
-    queryFn: ({ signal }) => api<{ products: SiteProduct[] }>("/api/v1/products", { signal }),
+    queryFn: ({ signal }) =>
+      api<{ products: SiteProduct[]; productWorkspace?: string }>("/api/v1/products", { signal }),
     staleTime: 5 * 60 * 1000,
     retry: false,
   });

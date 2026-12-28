@@ -17,7 +17,7 @@ interface Props {
   grid: CSSProperties;
   moves: Pick<
     ReturnType<typeof useBoardMoves>,
-    "drag" | "over" | "setOver" | "canDrop" | "columnName" | "onCellDrop" | "onCellOver"
+    "drag" | "over" | "setOver" | "canDrop" | "columnName" | "columnFeedback" | "onCellDrop" | "onCellOver"
   >;
   createButton: ((column: BoardColumn, target: CreationTarget) => ReactNode) | undefined;
   renderCard(entry: Lane["cards"][number], column: BoardColumn): ReactNode;
@@ -73,10 +73,11 @@ export function BoardLane({
             const entries = lane.cards.filter((entry) => columnIndex.get(entry.card.statusName) === index);
             const cards = entries.map(({ card }) => card);
             const allowed = canDrop(column, cards);
+            const feedback = moves.columnFeedback(column, cards);
             return (
               <div
                 aria-label={columnName(column) || t("board.unmapped")}
-                className={`board-cell ${drag ? (allowed ? "board-cell--can" : "board-cell--cannot") : ""} ${over?.column === column.id && over.lane === lane.id ? "board-cell--over" : ""}`}
+                className={`board-cell ${drag ? (allowed ? "board-cell--can" : "board-cell--cannot") : ""} ${feedback ? `board-cell--${feedback.kind}` : ""} ${over?.column === column.id && over.lane === lane.id ? "board-cell--over" : ""}`}
                 key={column.id}
                 onDragLeave={(event) => {
                   if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null);
@@ -85,6 +86,11 @@ export function BoardLane({
                 onDrop={(event) => onCellDrop(event, column, lane.id, cards)}
                 role="group"
               >
+                {feedback ? (
+                  <p className="board-cell__readiness" role="status">
+                    {feedback.text}
+                  </p>
+                ) : null}
                 {entries.map((entry) => renderCard(entry, column))}
                 {createButton && target && column.id !== UNMAPPED_ZONE ? createButton(column, target) : null}
               </div>

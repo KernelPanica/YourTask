@@ -1,5 +1,6 @@
+import { canonicalTags } from "../tags/service.js";
 import { workCategories, type WorkCategory } from "@yourworkspace/client/activity";
-import { forEachSeries, mapSeries } from "../db/series.js";
+import { forEachSeries } from "../db/series.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { canEditTicketTypes } from "../access/type-editor.js";
 import { rowIdentity } from "../db/product-sql.js";
@@ -11,6 +12,7 @@ import {
   DEFAULT_OUTCOMES,
   type Outcome,
   DEFAULT_ROLLUPS,
+  eligibleDescriptionFields,
   PROGRESS_SOURCES,
   TYPE_ICONS,
   type FieldValue,
@@ -37,7 +39,7 @@ import { requireVisibleSpace } from "../spaces/service.js";
 import { historyService } from "../tickets/history.js";
 import { rollupService } from "../tickets/rollups.js";
 import { treeStore } from "../tickets/tree.js";
-import { json, placeholders, systemKey } from "./common.js";
+import { fieldValueSchema, json, placeholders, systemKey } from "./common.js";
 import { fieldService } from "./fields.js";
 import { scaleService } from "./scales.js";
 
@@ -61,6 +63,8 @@ interface TypeRow {
 }
 
 interface TemplateRow {
+  description_field_ids: string | null;
+  tags: string;
   id: string;
   type_id: string;
   name: string;
@@ -112,6 +116,7 @@ const typeSchema = {
   ],
   properties: {
     id: { type: "string" },
+    creationEnabled: { type: "boolean" },
     key: { type: "string" },
     name: { type: "string" },
     color: { type: "string" },
@@ -119,6 +124,7 @@ const typeSchema = {
     icon: { type: "string", enum: TYPE_ICONS },
     iconColor: { anyOf: [{ type: "null" }, { type: "string", pattern: COLOR_PATTERN }] },
     fieldIds: { type: "array", items: { type: "string" }, description: "Fields in card order" },
+    documentFieldIds: { type: "array", items: { type: "string" } },
     rollups: { ...rollupsSchema, required: ["status", "progress", "progressByEstimate", "dates", "estimates"] },
     allowedParentTypeIds: {
       type: "array",
@@ -138,25 +144,17 @@ const typeSchema = {
   },
 } as const;
 
-// Порядок важен: Ajv приводит типы (coerceTypes). null — первым (иначе станет 0), число — раньше строки, массив — после.
-const fieldValueSchema = {
-  anyOf: [
-    { type: "null" },
-    { type: "number" },
-    { type: "string", maxLength: 5000 },
-    { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
-  ],
-} as const;
-
 const templateSchema = {
   type: "object",
   required: ["id", "typeId", "name", "description", "checklist", "values", "system"],
   properties: {
+    descriptionFieldIds: idListSchema,
     id: { type: "string" },
     typeId: { type: "string" },
     name: { type: "string" },
     description: { type: "string", description: "Description structure, Markdown" },
     checklist: { type: "array", items: { type: "string" } },
+    tags: { type: "array", items: { type: "string" } },
     values: { type: "object", additionalProperties: fieldValueSchema, description: "Field values by system name" },
     system: { type: "boolean" },
   },
@@ -169,12 +167,15 @@ const typeInputProperties = {
   icon: { type: "string", enum: TYPE_ICONS },
   iconColor: { anyOf: [{ type: "null" }, { type: "string", pattern: COLOR_PATTERN }] },
   fieldIds: idListSchema,
+  documentFieldIds: idListSchema,
   rollups: rollupsSchema,
   allowedParentTypeIds: idListSchema,
   outcomes: { type: "array", minItems: 1, maxItems: 20, items: outcomeSchema },
 } as const;
 
 const templateInputProperties = {
+  descriptionFieldIds: { ...idListSchema, uniqueItems: true, maxItems: 100 },
+  tags: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 60 } },
   name: nameSchema,
   description: { type: "string", maxLength: 20_000 },
   checklist: { type: "array", maxItems: 100, items: { type: "string", minLength: 1, maxLength: 300, pattern: "\\S" } },
@@ -235,10 +236,10 @@ export function typeService(db: Database) {
     const marks = placeholders(ids);
     const typeFields = (await db
       .prepare(
-        `SELECT tf.type_id AS "typeId", tf.field_id AS "fieldId" FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
+        `SELECT tf.type_id AS "typeId", tf.field_id AS "fieldId", tf.document_purpose AS purpose FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
          WHERE tf.type_id IN (${marks}) AND ${visibleSql(viewer, "f.is_test")} ORDER BY tf.position`,
       )
-      .all(...ids)) as { typeId: string; fieldId: string }[];
+      .all(...ids)) as { typeId: string; fieldId: string; purpose: number }[];
     const parents = (await db
       .prepare(
         `SELECT p.type_id AS "typeId", p.parent_type_id AS "parentId" FROM ticket_type_parents p JOIN ticket_types t ON t.id = p.parent_type_id
@@ -251,14 +252,20 @@ export function typeService(db: Database) {
          ORDER BY position, lower(name)`,
       )
       .all(...ids)) as { id: string; typeId: string; name: string }[];
+    const retired = (await db
+      .prepare(`SELECT type_id FROM ticket_type_retirements WHERE creation_disabled=1 AND type_id IN (${marks})`)
+      .all(...ids)) as { type_id: string }[];
+    const disabled = new Set(retired.map((item) => item.type_id));
     return rows.map((row) => ({
       id: row.id,
+      creationEnabled: !disabled.has(row.id),
       key: row.key,
       name: row.name,
       color: row.color,
       icon: row.icon,
       iconColor: row.icon_color,
       ...(row.is_system ? {} : { activityCategory: row.activity_category ?? "task" }),
+      documentFieldIds: typeFields.filter((item) => item.typeId === row.id && item.purpose).map((item) => item.fieldId),
       fieldIds: typeFields.filter((item) => item.typeId === row.id).map((item) => item.fieldId),
       rollups: { ...DEFAULT_ROLLUPS, ...json<Partial<RollupSettings>>(row.rollups, {}) },
       outcomes: json<Outcome[]>(row.outcomes, DEFAULT_OUTCOMES),
@@ -282,11 +289,32 @@ export function typeService(db: Database) {
   }
 
   async function writeLinks(viewer: UserRow, typeId: string, input: Partial<TicketTypeInput>) {
-    if (input.fieldIds) {
-      const ids = await requireIds(viewer, "ticket_fields", input.fieldIds, "fieldIds");
+    if (input.fieldIds || input.documentFieldIds) {
+      const previous = (await db
+        .prepare("SELECT field_id, document_purpose FROM ticket_type_fields WHERE type_id = ? ORDER BY position")
+        .all(typeId)) as { field_id: string; document_purpose: number }[];
+      const ids = input.fieldIds
+        ? await requireIds(viewer, "ticket_fields", input.fieldIds, "fieldIds")
+        : previous.map((f) => f.field_id);
+      const purposes = new Set(
+        input.documentFieldIds ??
+          previous.filter((f) => f.document_purpose && ids.includes(f.field_id)).map((f) => f.field_id),
+      );
+      for (const id of purposes) {
+        const field = (await db.prepare("SELECT kind, is_system FROM ticket_fields WHERE id=?").get(id)) as
+          | { kind: string; is_system: number }
+          | undefined;
+        if (!ids.includes(id) || field?.kind !== "text" || field.is_system)
+          invalid("documentFieldIds", "Choose a non-system text field on this ticket type");
+      }
       await db.prepare("DELETE FROM ticket_type_fields WHERE type_id = ?").run(typeId);
-      const insert = db.prepare("INSERT INTO ticket_type_fields (type_id, field_id, position) VALUES (?, ?, ?)");
-      await forEachSeries(ids, async (fieldId, position) => await insert.run(typeId, fieldId, position));
+      const insert = db.prepare(
+        "INSERT INTO ticket_type_fields (type_id, field_id, position, document_purpose) VALUES (?, ?, ?, ?)",
+      );
+      await forEachSeries(
+        ids,
+        async (fieldId, position) => await insert.run(typeId, fieldId, position, purposes.has(fieldId) ? 1 : 0),
+      );
     }
     if (input.allowedParentTypeIds) {
       const ids = await requireIds(viewer, "ticket_types", input.allowedParentTypeIds, "allowedParentTypeIds");
@@ -377,27 +405,46 @@ export function typeService(db: Database) {
     return result;
   }
 
-  async function hydrateTemplate(row: TemplateRow): Promise<TicketTemplate> {
+  async function templateFields(typeId: string) {
+    return (await db
+      .prepare(
+        `SELECT f.id,f.key,f.name,f.kind,tf.document_purpose FROM ticket_type_fields tf
+       JOIN ticket_fields f ON f.id=tf.field_id WHERE tf.type_id=? ORDER BY tf.position`,
+      )
+      .all(typeId)) as { id: string; key: string; name: string; kind: string; document_purpose: number }[];
+  }
+  function eligibleSections(fields: Awaited<ReturnType<typeof templateFields>>) {
+    return eligibleDescriptionFields(
+      fields,
+      fields.filter((f) => f.document_purpose).map((f) => f.id),
+    );
+  }
+  async function checkedSections(typeId: string, ids: string[]) {
+    const available = new Set(eligibleSections(await templateFields(typeId)).map((f) => f.id));
+    if (ids.some((id) => !available.has(id)))
+      invalid("descriptionFieldIds", "choose unambiguous text fields of this type, excluding document bindings");
+    return JSON.stringify(ids);
+  }
+  function hydrateTemplate(row: TemplateRow, fields: Awaited<ReturnType<typeof templateFields>>) {
     // Значения полей, убранных из типа, скрываются, но не стираются (как у тикетов, R-2.7).
-    const keys = new Set(
-      (
-        (await db
-          .prepare(
-            "SELECT f.key FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id WHERE tf.type_id = ?",
-          )
-          .all(row.type_id)) as { key: string }[]
-      ).map((item) => item.key),
+    const keys = new Set(fields.map((f) => f.key));
+    const selected = row.description_field_ids === null ? null : new Set(json<string[]>(row.description_field_ids, []));
+    const sectionFields = eligibleSections(fields).filter((f) =>
+      selected ? selected.has(f.id) : ["feature_goal", "work_scope"].includes(f.key),
     );
     const values = json<Record<string, FieldValue>>(row.field_values, {});
-    return {
+    const template: TicketTemplate = {
       id: row.id,
       typeId: row.type_id,
       name: row.name,
       description: row.description,
+      descriptionFieldIds: sectionFields.map((f) => f.id),
       checklist: json<string[]>(row.checklist, []),
+      tags: json<string[]>(row.tags, []),
       values: Object.fromEntries(Object.entries(values).filter(([key]) => keys.has(key))),
       system: row.is_system === 1,
     };
+    return { template, sectionFields };
   }
 
   async function visibleType(viewer: UserRow, id: string) {
@@ -407,7 +454,7 @@ export function typeService(db: Database) {
   }
 
   const templateSelect =
-    "SELECT id, type_id, name, description, checklist, field_values, is_system FROM ticket_templates";
+    "SELECT id, type_id, name, description, description_field_ids, checklist, field_values, is_system, tags FROM ticket_templates";
 
   const service = {
     async list(viewer: UserRow) {
@@ -517,20 +564,22 @@ export function typeService(db: Database) {
 
     async templates(viewer: UserRow, typeId: string) {
       await service.get(viewer, typeId);
-      return await mapSeries(
-        (await db
-          .prepare(`${templateSelect} WHERE type_id = ? AND ${visibleSql(viewer)} ORDER BY position, lower(name)`)
-          .all(typeId)) as TemplateRow[],
-        async (row) => await hydrateTemplate(row),
-      );
+      const fields = await templateFields(typeId);
+      const rows = (await db
+        .prepare(`${templateSelect} WHERE type_id = ? AND ${visibleSql(viewer)} ORDER BY position, lower(name)`)
+        .all(typeId)) as TemplateRow[];
+      return rows.map((row) => hydrateTemplate(row, fields).template);
     },
-    async template(viewer: UserRow, id: string) {
+    async resolveTemplate(viewer: UserRow, id: string) {
       const row = (await db.prepare(`${templateSelect} WHERE id = ? AND ${visibleSql(viewer)}`).get(id)) as
         | TemplateRow
         | undefined;
       if (!row) throw new AppError(404, "not_found", "Template not found");
       await service.get(viewer, row.type_id);
-      return await hydrateTemplate(row);
+      return hydrateTemplate(row, await templateFields(row.type_id));
+    },
+    async template(viewer: UserRow, id: string) {
+      return (await service.resolveTemplate(viewer, id)).template;
     },
     async createTemplate(viewer: UserRow, typeId: string, input: TicketTemplateInput) {
       await service.get(viewer, typeId);
@@ -547,8 +596,8 @@ export function typeService(db: Database) {
       try {
         await db
           .prepare(
-            `INSERT INTO ticket_templates (id, type_id, name, description, checklist, field_values, position, is_system, is_test, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+            `INSERT INTO ticket_templates (id, type_id, name, description, checklist, field_values, position, is_system, is_test, created_at, updated_at, tags, description_field_ids)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -561,6 +610,8 @@ export function typeService(db: Database) {
             createdAsTest(viewer),
             now,
             now,
+            JSON.stringify(await canonicalTags(db, input.tags ?? [], viewer)),
+            input.descriptionFieldIds === undefined ? null : await checkedSections(typeId, input.descriptionFieldIds),
           );
       } catch (error) {
         if (isUniqueViolation(error))
@@ -575,7 +626,10 @@ export function typeService(db: Database) {
       try {
         const sets: [string, unknown][] = [];
         if (patch.name !== undefined) sets.push(["name", patch.name.trim()]);
+        if (patch.tags !== undefined) sets.push(["tags", JSON.stringify(await canonicalTags(db, patch.tags, viewer))]);
         if (patch.description !== undefined) sets.push(["description", patch.description]);
+        if (patch.descriptionFieldIds !== undefined)
+          sets.push(["description_field_ids", await checkedSections(current.typeId, patch.descriptionFieldIds)]);
         if (patch.checklist !== undefined)
           sets.push(["checklist", JSON.stringify(patch.checklist.map((item) => item.trim()))]);
         if (values !== undefined) sets.push(["field_values", JSON.stringify(values)]);

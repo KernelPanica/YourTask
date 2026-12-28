@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { BOARD_LANES, type BoardLanes } from "@yourtask/contracts";
 import { useBoards, useCreateBoard } from "../../api/boards";
 import { useMe, useSpaces } from "../../api/hooks";
@@ -10,59 +10,242 @@ import { Button, Input, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, PageHeader, useErrorText } from "../directory/shared";
 import { BoardQueryPresets, spaceBoardFilter } from "./BoardQueryPresets";
+import { NavigationSettings } from "../navigation/NavigationSettings";
+import { navigationBoards, selectedBoards, useNavigationPreferences } from "../navigation/preferences";
+import "./board-directory.css";
 import { groupBoards } from "./board-groups";
 
 /** Все доски зрителя: личные (с «Мои задачи») и доски пространств; новая доска — фильтр TQL и раскладка. */
-export function BoardsPage() {
-  const { t, locale } = useI18n();
-  const boards = useBoards();
-  const me = useMe();
-  const items = boards.data?.items ?? [];
-  const grouped = groupBoards(items, locale);
-  const label = (item: (typeof items)[number]) => (item.kind === "mine" ? t("boards.mine") : item.name);
-
+export function BoardsPage({ compactStart = false }: { compactStart?: boolean }) {
+  const { t, locale } = useI18n(),
+    ru = locale === "ru";
+  const boards = useBoards(),
+    me = useMe(),
+    spaces = useSpaces(),
+    teams = useGroups("feature-teams");
+  const [prefs, update] = useNavigationPreferences(me.data?.user.id ?? "anonymous");
+  const [params, setParams] = useSearchParams();
+  const mode = params.get("mode") === "flat" ? "flat" : params.get("mode") === "spaces" ? "spaces" : prefs.mode;
+  const slice = ["favorites", "recent"].includes(params.get("slice") ?? "") ? params.get("slice")! : "available";
+  const scope = params.get("space") ?? "";
+  const items = navigationBoards(
+    (boards.data?.items ?? []).filter(
+      (board) => !scope || (board.owner.kind === "space" && board.owner.spaceId === scope),
+    ),
+    prefs.order,
+  );
+  const visible =
+    slice === "favorites"
+      ? navigationBoards(selectedBoards(items, prefs.favorites), prefs.order)
+      : slice === "recent"
+        ? selectedBoards(items, prefs.recent)
+        : items;
+  const grouped = groupBoards(visible, locale);
+  const emptySpaces =
+    slice === "available" && !compactStart
+      ? (spaces.data?.items ?? []).filter(
+          (space) =>
+            (!scope || space.id === scope) &&
+            !items.some((board) => board.owner.kind === "space" && board.owner.spaceId === space.id),
+        )
+      : [];
+  const setView = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+    if (key === "mode") update({ mode: value as typeof mode });
+  };
+  const ownTeams =
+    teams.data?.items
+      .filter(
+        (team) =>
+          (team.members ?? []).some((person) => person.id === me.data?.user.id) ||
+          ("pm" in team && team.pm?.id === me.data?.user.id),
+      )
+      .map((team) => team.name) ?? [];
+  const renderBoard = (board: (typeof items)[number]) => {
+    const favorite = prefs.favorites.includes(board.id),
+      hidden = prefs.hidden.includes(board.id);
+    const label = board.kind === "mine" ? t("boards.mine") : board.name;
+    return (
+      <li key={board.id} data-directory-board={board.id} className="board-directory__item">
+        <div>
+          <Link to={`/boards/${board.id}`}>{label}</Link>
+          <span className="ui-field__hint">
+            {board.owner.kind === "space" ? board.owner.spaceName : ru ? "Личная доска" : "Personal board"}
+          </span>
+        </div>
+        {!compactStart && (
+          <div className="board-directory__actions">
+            <Button
+              type="button"
+              variant="ghost"
+              aria-pressed={favorite}
+              aria-label={`${favorite ? (ru ? "Убрать из избранного" : "Remove favorite") : ru ? "В избранное" : "Favorite"}: ${label}`}
+              onClick={() =>
+                update({
+                  favorites: favorite
+                    ? prefs.favorites.filter((id) => id !== board.id)
+                    : [...prefs.favorites, board.id],
+                })
+              }
+            >
+              {favorite ? "★" : "☆"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              aria-pressed={hidden}
+              aria-label={`${hidden ? (ru ? "Показать в меню" : "Show in sidebar") : ru ? "Скрыть из меню" : "Hide from sidebar"}: ${label}`}
+              onClick={() =>
+                update({ hidden: hidden ? prefs.hidden.filter((id) => id !== board.id) : [...prefs.hidden, board.id] })
+              }
+            >
+              {hidden ? (ru ? "Показать" : "Show") : ru ? "Скрыть" : "Hide"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              aria-label={`${ru ? "Выше в меню" : "Move up in sidebar"}: ${label}`}
+              disabled={items[0]?.id === board.id}
+              onClick={() => {
+                const ids = items.map((item) => item.id),
+                  index = ids.indexOf(board.id);
+                [ids[index - 1], ids[index]] = [ids[index]!, ids[index - 1]!];
+                update({ order: ids });
+              }}
+            >
+              ↑
+            </Button>
+          </div>
+        )}
+      </li>
+    );
+  };
   return (
-    <section className="page">
-      <PageHeader description={t("boards.lead")} title={t("boards.title")} />
-      {boards.isPending ? <Loading /> : null}
-      {boards.isError ? <ErrorState error={boards.error} /> : null}
-      <div className="boards-list">
-        <section>
-          <h2>{t("boards.personal")}</h2>
-          <ul>
-            {grouped.personal.map((item) => (
-              <li key={item.id}>
-                <Link to={`/boards/${item.id}`}>{label(item)}</Link>
-                <code>{item.query}</code>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <section>
-          <h2>{t("boards.spaceBoards")}</h2>
-          {grouped.spaces.length ? null : <p className="board-hint">{t("boards.noSpaceBoards")}</p>}
-          {grouped.spaces.map((group) => (
-            <section aria-labelledby={`board-space-${group.id}`} className="boards-list__space" key={group.id}>
-              <h3 id={`board-space-${group.id}`}>{group.name}</h3>
-              <ul>
-                {group.boards.map((item) => (
-                  <li key={item.id}>
-                    <Link to={`/boards/${item.id}`}>{item.name}</Link>
-                    <code>{item.query}</code>
-                  </li>
-                ))}
+    <section className="page board-directory">
+      <PageHeader
+        description={compactStart ? (me.data?.user.name ?? "") : t("boards.lead")}
+        title={compactStart ? (ru ? "Начать работу" : "Start working") : t("boards.title")}
+      />
+      {compactStart && (
+        <div className="board-directory__start">
+          <p>
+            {ru ? "Фичекоманды" : "Feature teams"}:{" "}
+            {ownTeams.join(", ") ||
+              (teams.isError
+                ? ru
+                  ? "Не удалось загрузить"
+                  : "Could not load"
+                : ru
+                  ? "Пока не назначены"
+                  : "Not assigned yet")}
+          </p>
+          <Link className="link-action" to="/help">
+            {ru ? "Инструкция" : "Guide"}
+          </Link>
+        </div>
+      )}
+      <div className="form-row">
+        <Select
+          label={ru ? "Режим каталога" : "Catalog mode"}
+          value={mode}
+          onChange={(event) => setView("mode", event.target.value)}
+        >
+          <option value="spaces">{ru ? "По пространствам" : "By space"}</option>
+          <option value="flat">{ru ? "Все доски" : "All boards"}</option>
+        </Select>
+        <Select
+          label={ru ? "Показывать" : "Show"}
+          value={slice}
+          onChange={(event) => setView("slice", event.target.value)}
+        >
+          <option value="available">{ru ? "Доступные мне" : "Available to me"}</option>
+          <option value="favorites">{ru ? "Избранное" : "Favorites"}</option>
+          <option value="recent">{ru ? "Недавние" : "Recent"}</option>
+        </Select>
+      </div>
+      {boards.isPending && <Loading />}
+      {boards.isError && <ErrorState error={boards.error} onRetry={() => void boards.refetch()} />}
+      {!boards.isPending && !boards.isError && !visible.length && (
+        <p>
+          {ru
+            ? "Нет досок в этом срезе. Выберите «Доступные мне»."
+            : "No boards in this slice. Choose Available to me."}
+        </p>
+      )}
+      {mode === "flat" ? (
+        <ul className="board-directory__list">{visible.map(renderBoard)}</ul>
+      ) : (
+        <div className="board-directory__groups">
+          {grouped.personal.length > 0 && (
+            <section>
+              <h2>{t("boards.personal")}</h2>
+              <ul className="board-directory__list">
+                {navigationBoards(grouped.personal, prefs.order).map(renderBoard)}
               </ul>
             </section>
+          )}
+          {grouped.spaces.map((group) => (
+            <section key={group.id} aria-label={group.name} data-directory-space={group.id}>
+              <header>
+                <h2>{group.name}</h2>
+                {!compactStart && (
+                  <Link
+                    to={`/spaces/${encodeURIComponent(group.boards[0]!.owner.kind === "space" ? group.boards[0]!.owner.spaceSlug : "")}?tab=settings`}
+                  >
+                    {ru ? "Настройки пространства" : "Space settings"}
+                  </Link>
+                )}
+              </header>
+              <ul className="board-directory__list">{navigationBoards(group.boards, prefs.order).map(renderBoard)}</ul>
+            </section>
           ))}
-        </section>
-      </div>
-      {me.data ? <BoardCreationForms /> : null}
+          {emptySpaces.map((space) => (
+            <section key={space.id} aria-label={space.name} data-directory-space={space.id}>
+              <header>
+                <h2>{space.name}</h2>
+                <Link to={`/spaces/${encodeURIComponent(space.slug)}?tab=settings`}>
+                  {ru ? "Настройки пространства" : "Space settings"}
+                </Link>
+              </header>
+              <p>{t("boards.noSpaceBoards")}</p>
+              {space.rights.includes("boards_space") && (
+                <Link
+                  className="link-action"
+                  to={`/boards?mode=spaces&space=${encodeURIComponent(space.id)}#create-board`}
+                >
+                  {t("boards.new")}
+                </Link>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+      {compactStart ? (
+        <Link className="link-action" to="/boards?mode=spaces">
+          {ru ? "Открыть каталог досок" : "Open board catalog"}
+        </Link>
+      ) : (
+        <>
+          <details className="board-directory__preferences">
+            <summary>{ru ? "Личная навигация" : "Personal navigation"}</summary>
+            <NavigationSettings />
+          </details>
+          <Link className="link-action" to="/spaces">
+            {ru ? "Управление пространствами" : "Manage spaces"}
+          </Link>
+        </>
+      )}
+      {!compactStart && me.data ? <BoardCreationForms key={scope || "all"} /> : null}
     </section>
   );
 }
 
 function BoardCreationForms() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const ru = locale === "ru";
   const errorText = useErrorText();
   const navigate = useNavigate();
   const spaces = useSpaces();
@@ -78,9 +261,10 @@ function BoardCreationForms() {
   const instantiate = useInstantiateBoardTemplate();
   const [name, setName] = useState("");
   const [customQuery, setQuery] = useState<string | null>(null);
-  const [spaceId, setSpaceId] = useState("");
+  const [creationParams] = useSearchParams();
+  const [spaceId, setSpaceId] = useState(creationParams.get("space") ?? "");
   const owner = spaces.data?.items.find((item) => item.id === spaceId);
-  const query = customQuery ?? spaceBoardFilter(owner?.slug);
+  const query = customQuery ?? (spaceId ? spaceBoardFilter(owner?.slug) : "assignee = me()");
   const [lanes, setLanes] = useState<BoardLanes>("none");
 
   const submit = (event: FormEvent) => {
@@ -92,7 +276,7 @@ function BoardCreationForms() {
   };
   return (
     <>
-      <form className="board-settings__form" onSubmit={submit}>
+      <form id="create-board" className="board-settings__form" onSubmit={submit}>
         <h2>{t("boards.new")}</h2>
         <Input label={t("board.name")} onChange={(event) => setName(event.target.value)} required value={name} />
         <Select label={t("boards.owner")} onChange={(event) => setSpaceId(event.target.value)} value={spaceId}>
@@ -107,7 +291,13 @@ function BoardCreationForms() {
         </Select>
         <Input
           error={create.isError ? errorText(create.error) : undefined}
-          hint={t(query.trim() ? "boards.queryExample" : "boards.allVisible")}
+          hint={
+            !spaceId
+              ? ru
+                ? "По умолчанию — задачи, где вы исполнитель. Другой непустой фильтр расширяет выборку в пределах ваших прав; пустое поле сохраняет личный контекст."
+                : "By default, only tasks assigned to you. A different nonempty filter expands the selection within your permissions; a blank field keeps the personal context."
+              : t(query.trim() ? "boards.queryExample" : "boards.allVisible")
+          }
           label={t("board.query")}
           onChange={(event) => setQuery(event.target.value)}
           value={query}

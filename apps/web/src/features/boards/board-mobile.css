@@ -275,3 +275,16 @@
     gap: 0.25rem;
   }
 }
+
+/* Let page-selection actions wrap by words rather than divide a phone into four narrow tracks. */
+@container task-board (max-width: 600px) {
+  .board-package-selection .page-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+  }
+  .board-package-selection .page-actions > button {
+    min-width: 0;
+    min-height: 44px;
+  }
+}

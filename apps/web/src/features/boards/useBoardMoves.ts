@@ -1,6 +1,14 @@
-import { transitionRequirementText } from "../tickets/transitionRequirements";
-import { dropOptions, UNMAPPED_ZONE, type BoardCard, type BoardColumn, type TicketType } from "@yourtask/contracts";
-import { useState, type DragEvent } from "react";
+import { useTransitionReadiness } from "../tickets/useTransitionReadiness";
+import { transitionRequirementText, isWorkflowDenial } from "../tickets/transitionRequirements";
+import {
+  dropOptions,
+  UNMAPPED_ZONE,
+  type BoardCard,
+  type BoardColumn,
+  type TicketType,
+  type TicketTransition,
+} from "@yourtask/contracts";
+import { useRef, useState, type DragEvent } from "react";
 import { useMoveCard, useReorder, type LoadedBoard } from "../../api/boards";
 import { ApiError } from "../../api/client";
 import { useFields } from "../../api/hooks";
@@ -31,24 +39,55 @@ export function useBoardMoves({
   const fields = useFields();
   const errorText = useErrorText();
   const move = useMoveCard(board.id);
+  const sending = useRef(false);
   const reorder = useReorder(board.id);
   const [drag, setDrag] = useState<BoardCard | null>(null);
   const [over, setOver] = useState<DropMark | null>(null);
   const [chooser, setChooser] = useState<Chooser | null>(null);
+  const [contextual, setContextual] = useState<{
+    card: BoardCard;
+    choice: Choice;
+    beforeKey: string | null;
+    blockers?: string[] | undefined;
+  } | null>(null);
   const [override, setOverride] = useState<{
     card: BoardCard;
     choice: Choice;
     beforeKey: string | null;
+    changes?: TicketTransition["changes"];
   } | null>(null);
+  const active = drag ?? chooser?.card ?? null;
+  const current = active && shown.find((card) => card.key === active.key);
+  const revisionMatches = !current || (current.version === active?.version && current.statusId === active?.statusId);
+  const readiness = useTransitionReadiness(revisionMatches ? active : null);
+  const blockersFor = (card: BoardCard, choice: Choice): string[] | undefined => {
+    if (card.unavailableStatusIds?.includes(choice.status.id)) return ["statusId"];
+    if (choice.status.id === card.statusId) return [];
+    if (!revisionMatches || !readiness.data || active?.key !== card.key || active.version !== card.version) return;
+    return (
+      readiness.data.choices.find((item) => item.statusId === choice.status.id && item.outcome === choice.outcome)
+        ?.blockers ?? ["unavailable"]
+    );
+  };
+  const blockerText = (field: string) =>
+    transitionRequirementText(
+      field,
+      "",
+      t,
+      (key) => fields.data?.items.find((field) => field.key === key)?.name ?? key,
+    );
+  const choiceFeedback = (card: BoardCard, choice: Choice) => {
+    const blockers = blockersFor(card, choice);
+    if (!blockers) return t(readiness.phase === "loading" ? "ticket.readiness.checking" : "ticket.readiness.unknown");
+    return blockers.length ? [...new Set(blockers.map(blockerText))].join(" ") : t("ticket.readiness.ready");
+  };
   /** Все статусы в зоне, что подходят типу; завершённые — с исходом (кроме отмены: она с причиной). */
   const choicesFor = (card: BoardCard, column: BoardColumn): Choice[] =>
-    dropOptions(column, schemes[card.scheme] ?? [])
-      .filter((status) => !card.unavailableStatusIds?.includes(status.id))
-      .flatMap((status) =>
-        status.category === "done"
-          ? status.outcomes.filter((outcome) => outcome !== "cancelled").map((outcome) => ({ column, status, outcome }))
-          : [{ column, status }],
-      );
+    dropOptions(column, schemes[card.scheme] ?? []).flatMap((status) =>
+      status.category === "done"
+        ? status.outcomes.filter((outcome) => outcome !== "cancelled").map((outcome) => ({ column, status, outcome }))
+        : [{ column, status }],
+    );
 
   const columnCards = (column: BoardColumn) => {
     const index = columns.indexOf(column);
@@ -82,16 +121,32 @@ export function useBoardMoves({
     );
   };
 
-  const runMove = (card: BoardCard, choice: Choice, beforeKey: string | null, reason?: string) => {
+  const runMove = (
+    card: BoardCard,
+    choice: Choice,
+    beforeKey: string | null,
+    reason?: string,
+    changes?: TicketTransition["changes"],
+  ) => {
+    if (sending.current || move.isPending) return;
+    const blockers = blockersFor(card, choice);
+    if (card.unavailableStatusIds?.includes(choice.status.id)) return;
+    if (changes === undefined && !reason && blockers?.length) {
+      setChooser(null);
+      setContextual({ card, choice, beforeKey, blockers });
+      return;
+    }
     setChooser(null);
     setOverride(null);
     setNotice(null);
     const order = board.sort === "manual" ? orderFor(card, choice.column, beforeKey) : undefined;
     if (choice.status.id === card.statusId && !order) return;
+    sending.current = true;
     move.mutate(
       {
         key: card.key,
         version: card.version,
+        ...(changes ? { changes } : {}),
         zoneId: choice.column.zoneId,
         statusId: choice.status.id,
         ...(choice.outcome ? { outcome: choice.outcome } : {}),
@@ -99,15 +154,20 @@ export function useBoardMoves({
         ...(reason ? { wipOverride: { reason } } : {}),
       },
       {
+        onSettled: () => {
+          sending.current = false;
+        },
+        onSuccess: () => setContextual(null),
         onError: (error) => {
           if (error instanceof ApiError && error.code === "wip_blocked") {
             const details = error.problem?.wip;
             if (details?.canOverride) {
-              setOverride({ card, choice, beforeKey });
+              setOverride({ card, choice, beforeKey, changes });
             } else {
               setNotice({ tone: "danger", text: t("board.wip.blocked") });
             }
-          } else if (error instanceof ApiError && error.code === "transition_blocked") {
+          } else if (error instanceof ApiError && isWorkflowDenial(error)) {
+            setContextual({ card, choice, beforeKey, blockers: error.problem?.errors?.map((item) => item.field) });
             setNotice({
               tone: "danger",
               text: t("board.blocked", { key: card.key, status: choice.status.name }),
@@ -123,6 +183,7 @@ export function useBoardMoves({
               link: `/tickets/${card.key}`,
             });
           } else if (error instanceof ApiError && error.code === "version_conflict") {
+            setContextual(null);
             setNotice({ tone: "danger", text: t("board.conflict", { key: card.key }) });
           } else {
             setNotice({ tone: "danger", text: errorText(error) });
@@ -144,8 +205,9 @@ export function useBoardMoves({
       return;
     }
     const choices = choicesFor(card, column);
+    const available = choices.filter((choice) => !card.unavailableStatusIds?.includes(choice.status.id));
     const typeName = typeOf(card.typeId)?.name ?? "";
-    if (!choices.length) {
+    if (!available.length) {
       const excluded = dropOptions(column, schemes[card.scheme] ?? []).some((s) =>
         card.unavailableStatusIds?.includes(s.id),
       );
@@ -214,7 +276,33 @@ export function useBoardMoves({
     !drag ||
     (inColumn(drag, column)
       ? board.sort === "manual" && (!laneCards || laneCards.some((item) => item.id === drag.id))
-      : column.id !== UNMAPPED_ZONE && choicesFor(drag, column).length > 0);
+      : column.id !== UNMAPPED_ZONE &&
+        choicesFor(drag, column).some((choice) => !drag.unavailableStatusIds?.includes(choice.status.id)));
+
+  const columnFeedback = (column: BoardColumn, laneCards: BoardCard[]) => {
+    if (!drag || inColumn(drag, column)) return null;
+    const choices = choicesFor(drag, column);
+    if (!canDrop(column, laneCards))
+      return {
+        kind: "unavailable",
+        text: choices.length
+          ? [...new Set(choices.map((choice) => choiceFeedback(drag, choice)))].join(" ")
+          : t("board.notForType", {
+              type: typeOf(drag.typeId)?.name ?? "",
+              zone: columnName(column),
+              statuses: column.statuses.join(", "),
+            }),
+      };
+    const requirements = choices.some((choice) => blockersFor(drag, choice)?.length);
+    const text = [
+      ...new Set(
+        choices.map(
+          (choice) => `${choices.length > 1 ? choice.status.name + ": " : ""}${choiceFeedback(drag, choice)}`,
+        ),
+      ),
+    ].join("\n");
+    return { kind: requirements ? "required" : readiness.data ? "ready" : "checking", text };
+  };
 
   /** Re-evaluate the exact hit at drop time, even if React has not painted the final dragover. */
   const targetFor = (event: DragEvent, column: BoardColumn, lane: string, cards: BoardCard[]): DropMark => {
@@ -286,6 +374,9 @@ export function useBoardMoves({
   };
 
   return {
+    contextual,
+    setContextual,
+    movePending: move.isPending,
     drag,
     setDrag,
     over,
@@ -301,5 +392,7 @@ export function useBoardMoves({
     onCellOver,
     onCellDrop,
     canDrop,
+    columnFeedback,
+    choiceFeedback,
   };
 }

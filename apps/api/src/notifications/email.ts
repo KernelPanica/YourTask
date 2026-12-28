@@ -292,6 +292,7 @@ function kindLabel(kind: string, locale: string): string {
     overload: ["Work overload", "Перегруз"],
     assigned: ["Assignment", "Назначение"],
     mentioned: ["Mention", "Упоминание"],
+    package_changed: ["Reviewed package applied", "Выполнен согласованный пакет"],
     status_changed: ["Status changed", "Изменение статуса"],
     commented: ["New comments", "Новые комментарии"],
     status_action_required: ["Action required", "Требуется действие"],

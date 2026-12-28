@@ -10,13 +10,14 @@ import {
   type EntryRequirement,
   type StatusScheme,
   type StatusSchemeInput,
+  type ZoneStatusList,
   type WorkflowStatus,
   type TicketType,
 } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, type UserRow } from "../auth/sessions.js";
-import { idParams } from "../directory/common.js";
+import { idParams, visibleSql } from "../directory/common.js";
 import { requireVisibleSpace } from "../spaces/service.js";
 import { json } from "./common.js";
 import { typeService } from "./types.js";
@@ -40,6 +41,12 @@ interface StatusRow {
 
 const requirementSchema = {
   type: "object",
+  allOf: [
+    {
+      if: { type: "object", properties: { kind: { const: "linked_complete" } } },
+      then: { required: ["linkTypeId", "direction"] },
+    },
+  ],
   required: ["kind"],
   additionalProperties: false,
   properties: {
@@ -56,9 +63,26 @@ const requirementSchema = {
         "bug_report",
         "tester_if_required",
         "comment",
+        "linked_complete",
       ],
     },
     fieldKey: { type: "string", maxLength: 40 },
+    linkTypeId: { type: "string", maxLength: 64 },
+    direction: { type: "string", enum: ["in", "out"] },
+    minCount: { type: "integer", minimum: 1, maximum: 10000 },
+    requiredFields: { type: "array", maxItems: 100, items: { type: "string", maxLength: 40 } },
+    fieldsEqual: {
+      type: "object",
+      maxProperties: 100,
+      additionalProperties: {
+        anyOf: [
+          { type: "null" },
+          { type: "number" },
+          { type: "string", maxLength: 5000 },
+          { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
+        ],
+      },
+    },
     role: { type: "string", enum: ["assignees", "customer", "tester"] },
     outcome: { type: "string", maxLength: 40 },
   },
@@ -182,6 +206,34 @@ export function schemeService(db: Database) {
   }
 
   const service = {
+    // Zone configuration must include types which have no cards in the current selection.
+    // Read names in a single query with the same space precedence and type visibility as get().
+    async zoneStatuses(viewer: UserRow, spaceId: string | null): Promise<ZoneStatusList[]> {
+      const rows = (await db
+        .prepare(
+          `
+        SELECT t.id AS type_id, t.name AS type_name, s.name AS status_name
+        FROM ticket_types t
+        LEFT JOIN status_schemes base ON base.type_id = t.id AND base.space_id IS NULL
+        LEFT JOIN status_schemes own ON own.type_id = t.id AND own.space_id = ?
+        JOIN scheme_statuses s ON s.scheme_id = COALESCE(own.id, base.id)
+        WHERE ${visibleSql(viewer, "t.is_test")}
+        ORDER BY t.is_system DESC, t.created_at, t.id, s.position
+      `,
+        )
+        .all(spaceId)) as { type_id: string; type_name: string; status_name: string }[];
+      const result = new Map<string, ZoneStatusList>();
+      for (const row of rows) {
+        const entry = result.get(row.type_id) ?? {
+          typeId: row.type_id,
+          typeName: row.type_name,
+          statuses: [] as string[],
+        };
+        entry.statuses.push(row.status_name);
+        result.set(row.type_id, entry);
+      }
+      return [...result.values()];
+    },
     /** Действующая схема: своя у пространства или по умолчанию. */
     async get(viewer: UserRow, typeId: string, spaceId: string | null): Promise<StatusScheme> {
       return service.forType(await types.visibleType(viewer, typeId), spaceId);
@@ -363,6 +415,44 @@ export const schemeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
     }
     return { user: auth.user, spaceId };
   }
+
+  app.get(
+    "/api/v1/ticket-types/schemes/status-names",
+    {
+      schema: {
+        tags,
+        summary: "Effective board column choices for all visible ticket types",
+        querystring: spaceQuery,
+        response: {
+          200: {
+            type: "object",
+            required: ["items"],
+            properties: {
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["typeId", "typeName", "statuses"],
+                  properties: {
+                    typeId: { type: "string" },
+                    typeName: { type: "string" },
+                    statuses: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
+          },
+          ...problemResponses,
+        },
+      },
+    },
+    async (request, reply) => {
+      const { user } = requireAuth(request);
+      const { spaceId } = request.query as { spaceId?: string };
+      reply.header("Cache-Control", "private, no-store");
+      return { items: await schemes.zoneStatuses(user, await spaceOf(user, spaceId)) };
+    },
+  );
 
   app.get(
     "/api/v1/ticket-types/:id/scheme",

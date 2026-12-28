@@ -5,6 +5,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { CURRENT_SITE, SITE_INFO, sortProducts, type SiteProduct } from "@yourtask/contracts";
 import { problemResponses } from "./errors.js";
 import { DEV_YOURSPACE_PATH } from "./auth/dev-yourspace.js";
+import { siteUrl } from "./config.js";
 
 /**
  * Переключатель сайтов (YourSpace docs/site-switcher.md): список подключённых сайтов берётся у YourSpace
@@ -182,6 +183,7 @@ export const productRoutes: FastifyPluginAsync<{
   yourspaceUrl: string;
   publicUrl: string;
   siteUrls: Record<string, string>;
+  dashDelegation: boolean;
   devStub: boolean;
   fetch?: Fetch;
   cache?: Cache;
@@ -193,7 +195,11 @@ export const productRoutes: FastifyPluginAsync<{
     if (!options.cache) await cache?.close().catch(() => {});
   });
   const response = {
-    200: { type: "object", required: ["products"], properties: { products: { type: "array", items: productSchema } } },
+    200: {
+      type: "object",
+      required: ["products"],
+      properties: { products: { type: "array", items: productSchema }, productWorkspace: { type: "string" } },
+    },
     ...problemResponses,
   };
 
@@ -203,7 +209,20 @@ export const productRoutes: FastifyPluginAsync<{
     {
       schema: { tags: ["system"], summary: "Sites of the YourSpace switcher: YourSpace first, the rest A→Z", response },
     },
-    async () => ({ products: await directory.list() }),
+    async () => {
+      const products = await directory.list();
+      // The switcher can list Dash even on installations without a delegated Task connection.
+      const dash = options.siteUrls.yourdash || products.find((item) => item.id === "yourdash")?.url;
+      if (options.dashDelegation && dash) {
+        try {
+          const target = new URL("/products", siteUrl(dash, "YourDash"));
+          if (target.origin !== new URL(options.publicUrl).origin) return { products, productWorkspace: target.href };
+        } catch {
+          // A malformed discovery record must not break navigation or the standalone editor.
+        }
+      }
+      return { products };
+    },
   );
 
   // Dev-заглушка YourSpace отдаёт тот же список, что настоящий YourSpace: адреса — из .env YourTask (YOURSPACE_*_URL).

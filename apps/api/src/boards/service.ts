@@ -337,7 +337,9 @@ export function boardService(db: Database, keyPrefix: string) {
           name,
           input.spaceId ?? null,
           input.spaceId ? null : viewer.id,
-          teamBoardQuery(await tql.parse(await canonical(input.query))),
+          teamBoardQuery(
+            await tql.parse(await canonical(!input.spaceId && !input.query.trim() ? "assignee = me()" : input.query)),
+          ),
           input.lanes ?? "none",
           input.sort ?? "manual",
           input.doneDays ?? 14,
@@ -393,6 +395,12 @@ export function boardService(db: Database, keyPrefix: string) {
       const row = await load(viewer, id);
       await requireEdit(viewer, row);
       if (row.kind === "mine") throw new AppError(409, "conflict", "«My tasks» is everyone's starting board");
+      if (await db.prepare("SELECT id FROM board_filter_catalog WHERE origin_board_id = ? LIMIT 1").get(id))
+        throw new AppError(
+          409,
+          "conflict",
+          "This board owns shared catalog filters; preserve or remove those filters before deleting it",
+        );
       await db.prepare("DELETE FROM boards WHERE id = ?").run(id);
     },
 
@@ -506,6 +514,7 @@ export function boardService(db: Database, keyPrefix: string) {
             : await tickets.transition(viewer, current.id, {
                 version: input.version,
                 statusId: chosen.id,
+                ...(input.changes ? { changes: input.changes } : {}),
                 ...(input.outcome ? { outcome: input.outcome } : {}),
                 ...(input.wipOverride ? { wipOverride: input.wipOverride } : {}),
               });

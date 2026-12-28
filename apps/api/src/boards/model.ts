@@ -20,8 +20,8 @@ export interface BoardRow {
 }
 
 export const MINE_QUERY = "assignee = me() and statusCategory != done";
-/** Больше карточек доска не рисует (R-3.4: доска до 500 карточек ≤ 2 с); остальное — счётчик и совет сузить фильтр. */
-export const CARD_LIMIT = 1000;
+/** Bounded projection supports large boards; overflow remains explicit beyond this limit. */
+export const CARD_LIMIT = 10000;
 
 export const both = (a: TqlExpr | null, b: TqlExpr | null): TqlExpr | null =>
   a && b

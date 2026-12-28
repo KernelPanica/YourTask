@@ -1,3 +1,4 @@
+import { dispatchScheduledEvent } from "./scheduled-events.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { folded as tagKey } from "../tags/service.js";
 import { PRIORITIES, type Priority } from "@yourtask/contracts";
@@ -256,6 +257,7 @@ export async function runAutomations(
 ) {
   if (active.getStore() === db) return;
   return active.run(db, async () => {
+    await dispatchScheduledEvent(db, ticketId, event, eventId);
     // Conditions see the same event state even if an earlier rule edits the
     // ticket. Spaces without matching rules read no ticket body or assignees.
     const rules = (await db
@@ -388,4 +390,9 @@ export async function runAutomations(
       for (const notification of notifications) await notifier(db).publish(notification);
     }
   });
+}
+
+/** Scheduled mutations form one rule execution; prevent recursive event-rule execution inside it. */
+export function inAutomationContext<T>(db: Database, run: () => T): T {
+  return active.run(db, run);
 }

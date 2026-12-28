@@ -1,3 +1,9 @@
+import { usePackageSelection } from "../consolidation/package-selection";
+import { PackageSelectionBar } from "../consolidation/PackageSelectionBar";
+import { BoardHierarchyViews } from "./BoardHierarchyViews";
+import { hierarchySelection, type HierarchyView } from "./hierarchy-selection";
+import { BoardSharedFilters } from "./BoardSharedFilters";
+import { BoardTransitionDialog } from "./BoardTransitionDialog";
 import { CaretDown, CaretRight, Warning, X } from "@phosphor-icons/react";
 import {
   BOARD_LANES,
@@ -12,11 +18,11 @@ import {
 import "@yourworkspace/tokens/styles.css";
 import { Button, Dialog, Disclosure } from "@yourworkspace/ui";
 import "@yourworkspace/ui/styles.css";
-import { useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useBoard, useBoardFilter, type LoadedBoard } from "../../api/boards";
-import { ApiError } from "../../api/client";
-import { useMe, useSpaces, useTicketTypes } from "../../api/hooks";
+import { api, ApiError } from "../../api/client";
+import { useFields, useMe, useSpaces, useTicketTypes } from "../../api/hooks";
 import { useMyRework } from "../../api/rework";
 import { ErrorState, Loading } from "../../app/states";
 import { StudioIcon } from "../../components/StudioIcon";
@@ -24,7 +30,7 @@ import { useI18n, type MessageKey } from "../../i18n";
 import { MechanicHint, useOnboardingCopy } from "../onboarding/MechanicHint";
 import { ProcessHints } from "../onboarding/ProcessHints";
 import { FilterTemplates } from "../search/FilterTemplates";
-import { TqlProblemView, useTqlProblemText } from "../search/QueryEditor";
+import { TqlReference, TqlProblemView, useTqlProblemText } from "../search/QueryEditor";
 import { useErrorText } from "../directory/shared";
 import { BulkActions } from "../tickets/BulkActions";
 import { creationSpaces } from "../tickets/creation-spaces";
@@ -57,6 +63,7 @@ import "./board-shared.css";
 import "./board-studio.css";
 import "./board-order.css";
 import "./board-wip.css";
+import { boardSelectionQuery } from "./selection-query";
 import { lanesFor, type CreationTarget } from "./lanes";
 import { useBoardMoves } from "./useBoardMoves";
 import { useBoardPan } from "./useBoardPan.js";
@@ -86,26 +93,26 @@ export function BoardPage() {
     );
   }
   if (board.isError) return <ErrorState error={board.error} onRetry={() => void board.refetch()} />;
-  return <BoardScreen data={board.data} />;
+  return <BoardScreen key={board.data.board.id} data={board.data} />;
 }
 
 function BoardScreen({ data }: { data: LoadedBoard }) {
   const onboardingText = useOnboardingCopy();
   const { t, locale } = useI18n();
   const types = useTicketTypes();
+  const selectionFields = useFields();
   const me = useMe().data;
   const { board, cards, schemes } = data;
   const [personal, setPersonal] = useBoardPersonal(me?.user.id ?? "anonymous", board.id);
-  const [sprintIds, setSprintIds] = useState<string[] | null>(null);
   const personalRework = useMyRework(board.kind === "mine");
   const spaces = useSpaces();
   const ownerSpaceId = board.owner.kind === "space" ? board.owner.spaceId : null;
   const allowed = creationSpaces(spaces.data?.items);
   const canCreateOnBoard = ownerSpaceId ? allowed.some((space) => space.id === ownerSpaceId) : allowed.length > 0;
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [hierarchy, setHierarchy] = useState<HierarchyView | null>(null);
   const selectable = (card: BoardCard) => Boolean(card.permissions?.bulk);
-  const selectedKeys = cards.filter((card) => selected.has(card.key) && selectable(card)).map((card) => card.key);
   const { params, setParams, prefs, setPrefs, toggleZone } = useBoardPreferences(board.id, data.prefs);
+  const [sprintIds, setSprintIds] = useState<string[] | null>(() => (params.get("sprint") ? [] : null));
   const [notice, setNotice] = useState<NoticeState>(null);
   const spaceWorkload = board.owner.kind === "space" ? data.wip : undefined;
   const overloaded = useMemo(
@@ -118,6 +125,20 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   const viewLabel = locale === "en" ? "Board view" : "Вид доски";
   const settingsClose = useRef<null | (() => void)>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
+  const returnLocation = useLocation();
+  useLayoutEffect(() => {
+    const scroll = returnLocation.state?.boardScroll;
+    if (!scroll || !scrollArea.current) return;
+    const position = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0);
+    scrollArea.current.scrollLeft = position(scroll.left);
+    scrollArea.current.scrollTop = position(scroll.top);
+    if (document.scrollingElement) document.scrollingElement.scrollTop = position(scroll.page);
+    const focus = returnLocation.state?.boardFocus;
+    if (typeof focus?.key === "string" && ["title", "key"].includes(focus.part)) {
+      const selector = `[data-board-key="${CSS.escape(focus.key)}"] [data-board-ticket-link="${focus.part}"]`;
+      boardArea.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    }
+  }, [returnLocation.key]);
   const boardPan = useBoardPan();
   const [createTarget, setCreateTarget] = useState<{ columnId: string; target?: CreationTarget } | null>(null);
 
@@ -155,8 +176,33 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   const fieldName = (key: string) => data.dimensions.find((item) => item.key === key)?.name ?? key;
   const tqlOn = prefs.tqlOn.filter((id) => board.tqlChips.some((chip) => chip.id === id));
   const filtered = useMemo(() => {
-    return filterBoardCards(cards, board, prefs.chipsOff, tqlOn, data.chipHits, sprintIds);
-  }, [cards, prefs.chipsOff, tqlOn.join(","), board.sort, board.chips, data.chipHits, sprintIds]);
+    const selected = filterBoardCards(cards, board, prefs.chipsOff, tqlOn, data.chipHits, sprintIds);
+    return hierarchy ? hierarchySelection(selected, hierarchy.typeIds, hierarchy.childDepth) : selected;
+  }, [cards, prefs.chipsOff, tqlOn.join(","), board.sort, board.chips, data.chipHits, sprintIds, hierarchy]);
+  const packageQuery = (() => {
+    try {
+      return boardSelectionQuery(
+        board.query,
+        data.refine ?? "",
+        selectionFields.data?.items.map((field) => field.key) ?? [],
+        {
+          queries: board.tqlChips.filter((chip) => tqlOn.includes(chip.id)).map((chip) => chip.query),
+          ...(prefs.chipsOff.length || sprintIds || hierarchy ? { keys: filtered.map((card) => card.key).sort() } : {}),
+        },
+      );
+    } catch {
+      return undefined;
+    }
+  })();
+  const packageSelection = usePackageSelection(JSON.stringify([board.id, packageQuery]), packageQuery);
+  const selectedKeys = packageSelection.keys;
+  const [packageOpen, setPackageOpen] = useState(false);
+  const selectionWasActive = useRef(false);
+  const selectionActive = selectedKeys.length > 0 || packageSelection.all;
+  useEffect(() => {
+    if (selectionActive && !selectionWasActive.current) setPackageOpen(true);
+    selectionWasActive.current = selectionActive;
+  }, [selectionActive]);
   const filteredIds = useMemo(() => new Set(filtered.map((card) => card.id)), [filtered]);
   const shown = useMemo(
     () =>
@@ -207,7 +253,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           cards: [],
         },
       ];
-  const [planning, setPlanning] = useState(personal.backlogOpen);
+  const [planning, setPlanning] = useState(personal.backlogOpen || Boolean(params.get("sprint")));
   const filter = useBoardFilter(board.id);
   const errorText = useErrorText();
   const problemText = useTqlProblemText();
@@ -322,7 +368,52 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           )}
         </div>
       </header>
+      <div className="board-view-presets">
+        <BoardHierarchyViews key={board.id} boardId={board.id} canEdit={board.canEdit} onChange={setHierarchy} />
+        <BoardSharedFilters
+          boardId={board.id}
+          canEdit={board.canEdit}
+          currentQuery={data.refine ?? ""}
+          onApply={(query) => {
+            filter.mutate(query, {
+              onSuccess: () => {
+                const next = new URLSearchParams(params);
+                if (query) next.set("q", query);
+                else next.delete("q");
+                setParams(next, { replace: true });
+                setRefine(query);
+              },
+            });
+          }}
+        />
+      </div>
       <BoardNavigation
+        resolveSelection={async () =>
+          (
+            await api<{ query: string }>(`/api/v1/boards/${encodeURIComponent(board.id)}/selection`, {
+              method: "POST",
+              body: JSON.stringify({ keys: shown.map((card) => card.key), refine: data.refine ?? "" }),
+            })
+          ).query
+        }
+        selectionQuery={(() => {
+          try {
+            return boardSelectionQuery(
+              board.query,
+              data.refine ?? "",
+              selectionFields.data?.items.map((field) => field.key) ?? [],
+              {
+                ...(sprintIds !== null ||
+                prefs.chipsOff.some((key) => board.chips.some((dim) => key.startsWith(`${dim}:`)))
+                  ? { keys: filtered.map((card) => card.key).sort() }
+                  : {}),
+                queries: board.tqlChips.filter((chip) => tqlOn.includes(chip.id)).map((chip) => chip.query),
+              },
+            );
+          } catch {
+            return null;
+          }
+        })()}
         slug={board.owner.kind === "space" ? board.owner.spaceSlug : undefined}
         panel={panel}
         show={setPanel}
@@ -391,6 +482,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                 </Button>
               ) : null}
             </form>
+            <TqlReference />
             <p className="board-hint">{t("board.chipsHint")}</p>
             <BoardFilterChips data={data} prefs={prefs} setPrefs={setPrefs} />
           </div>
@@ -496,7 +588,38 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           onMove={openMoveMenu}
         />
       </div>
-      <BulkActions keys={selectedKeys} parent onClear={() => setSelected(new Set())} />
+      <details
+        className="board-package-selection"
+        open={packageOpen}
+        onToggle={(event) => setPackageOpen(event.currentTarget.open)}
+      >
+        <summary>
+          {locale === "ru" ? "Выбор карточек" : "Select tickets"}
+          <span className="board-package-selection__count" aria-live="polite">
+            {packageSelection.all
+              ? locale === "ru"
+                ? `Все по фильтру · исключено ${packageSelection.excluded.length}`
+                : `All matching · ${packageSelection.excluded.length} excluded`
+              : `${selectedKeys.length}`}
+          </span>
+        </summary>
+        <div className="board-package-selection__body">
+          {filtered.some(selectable) || selectedKeys.length || packageSelection.all ? (
+            <PackageSelectionBar
+              selection={packageSelection}
+              pageKeys={shown.filter(selectable).map((card) => card.key)}
+              queryAvailable={packageQuery !== undefined}
+            />
+          ) : null}
+          <BulkActions
+            keys={selectedKeys}
+            query={packageQuery}
+            selectionOverride={packageSelection.selection}
+            parent
+            onClear={packageSelection.clear}
+          />
+        </div>
+      </details>
       {board.canEdit && panel === "settings" ? (
         <BoardDrawer
           title={t("board.settings")}
@@ -693,18 +816,8 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
             renderCard={({ card, repeat }, column) => (
               <CardView
                 card={card}
-                selected={selected.has(card.key)}
-                onSelect={
-                  selectable(card)
-                    ? () =>
-                        setSelected((current) => {
-                          const next = new Set(current);
-                          if (next.has(card.key)) next.delete(card.key);
-                          else next.add(card.key);
-                          return next;
-                        })
-                    : undefined
-                }
+                selected={packageSelection.selected(card.key)}
+                onSelect={selectable(card) ? () => packageSelection.toggle(card.key) : undefined}
                 personal={personal}
                 density={prefs.density}
                 dragging={drag?.id === card.id}
@@ -760,15 +873,29 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         ))}
       </div>
 
+      {moves.contextual ? (
+        <BoardTransitionDialog
+          key={`${moves.contextual.card.key}:${moves.contextual.choice.status.id}`}
+          card={moves.contextual.card}
+          choice={moves.contextual.choice}
+          pending={moves.movePending}
+          blockers={moves.contextual.blockers}
+          onClose={() => moves.setContextual(null)}
+          onSubmit={(card, changes) =>
+            runMove(card, moves.contextual!.choice, moves.contextual!.beforeKey, undefined, changes)
+          }
+        />
+      ) : null}
       {override ? (
         <WipExceptionDialog
           onClose={() => setOverride(null)}
-          onConfirm={(reason) => runMove(override.card, override.choice, override.beforeKey, reason)}
+          onConfirm={(reason) => runMove(override.card, override.choice, override.beforeKey, reason, override.changes)}
         />
       ) : null}
       {chooser ? (
         <StatusChooser
           chooser={chooser}
+          feedback={(choice) => moves.choiceFeedback(chooser.card, choice)}
           onShift={moves.moveAdjacent}
           onChoose={(choice) => runMove(chooser.card, choice, chooser.beforeKey)}
           onClose={() => setChooser(null)}

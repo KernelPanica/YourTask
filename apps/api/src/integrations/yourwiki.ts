@@ -1,5 +1,5 @@
+import { IdentityProviderError } from "../auth/provider.js";
 import { mapSeries } from "../db/series.js";
-import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import type { WikiDocument } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
@@ -12,7 +12,6 @@ import { AppError } from "../errors.js";
  * Контракт WK-02 (код — yourwiki, apps/server/src/integrations), Bearer — короткоживущий делегированный токен YourSpace:
  * - GET  {base}/api/internal/integrations/documents/{id}           → WikiDocument;
  * - GET  {base}/api/internal/integrations/documents/resolve?url=…  → WikiDocument (адрес YourWiki или исходника);
- * - POST {base}/api/internal/integrations/documents/access-requests { url, message? } → { id, status }.
  * Недоступный документ приходит как `unavailable` без названия: YourTask его и не раскрывает.
  */
 export interface WikiCredential {
@@ -21,13 +20,17 @@ export interface WikiCredential {
   subject: string | null;
 }
 
+export interface WikiMatches {
+  items: { id: string; title: string; url: string }[];
+  nextCursor: string | null;
+}
 export interface YourWiki {
+  search?(q: string, who: WikiCredential, after?: string): Promise<WikiMatches>;
   readonly baseUrl: string;
   /** Адрес ведёт в YourWiki (а не на внешний сайт). */
   owns(url: string): boolean;
   document(id: string, who: WikiCredential): Promise<WikiDocument>;
   resolve(url: string, who: WikiCredential): Promise<WikiDocument>;
-  requestAccess(url: string, message: string, who: WikiCredential): Promise<void>;
 }
 
 export class SignInAgainError extends Error {
@@ -63,26 +66,53 @@ export class YourWikiApi implements YourWiki {
     return documentIdFrom(this.baseUrl, url) !== null;
   }
 
-  private async call<T>(path: string, who: WikiCredential, init: RequestInit = {}): Promise<T> {
+  private async call<T>(path: string, who: WikiCredential): Promise<T> {
     if (!who.token) throw new SignInAgainError("No YourSpace token in this session");
-    if (!this.delegation) throw new SignInAgainError("Wiki delegation is not configured");
+    if (!this.delegation) throw new AppError(502, "integration_unavailable", "Wiki delegation is not configured");
     let token: string;
     try {
       token = await this.delegation.accessToken(who.token);
-    } catch {
-      throw new SignInAgainError("YourSpace did not authorize Wiki delegation");
+    } catch (error) {
+      if (error instanceof IdentityProviderError && error.rejected)
+        throw new SignInAgainError("YourSpace did not authorize Wiki delegation");
+      throw new AppError(502, "integration_unavailable", "YourSpace Wiki delegation is unavailable");
     }
     const apiUrl = (this.delegation.apiUrl ?? this.baseUrl).replace(/\/+$/, "");
     const response = await fetch(`${apiUrl}/api/internal/integrations/documents${path}`, {
-      ...init,
       redirect: "error",
       cache: "no-store",
       headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    if (response.status === 401) throw new SignInAgainError("YourWiki did not accept the YourSpace token");
+    // The user's token was just exchanged successfully. A downstream rejection indicates
+    // a trust or account policy mismatch; another login cannot establish that permission.
+    if (response.status === 401 || response.status === 403)
+      throw new AppError(502, "integration_unavailable", "YourWiki did not accept its delegated credential");
     if (!response.ok) throw new AppError(502, "integration_unavailable", `YourWiki answered ${response.status}`);
     return (await response.json()) as T;
+  }
+
+  async search(q: string, who: WikiCredential, after?: string): Promise<WikiMatches> {
+    const page = await this.call<WikiMatches>(
+      `/search?${new URLSearchParams({ q, ...(after ? { after } : {}) })}`,
+      who,
+    );
+    if (
+      !Array.isArray(page.items) ||
+      page.items.length > 20 ||
+      page.items.some(
+        (item) => !item.id || typeof item.title !== "string" || documentIdFrom(this.baseUrl, item.url) !== item.id,
+      )
+    )
+      throw new AppError(502, "integration_unavailable", "Invalid Wiki search response");
+    return {
+      items: page.items.map(({ id, title }) => ({
+        id,
+        title,
+        url: this.baseUrl.replace(/\/+$/, "") + "/documents/" + encodeURIComponent(id),
+      })),
+      nextCursor: page.nextCursor,
+    };
   }
 
   document(id: string, who: WikiCredential) {
@@ -91,13 +121,6 @@ export class YourWikiApi implements YourWiki {
 
   resolve(url: string, who: WikiCredential) {
     return this.call<WikiDocument>(`/resolve?${new URLSearchParams({ url })}`, who);
-  }
-
-  async requestAccess(url: string, message: string, who: WikiCredential) {
-    await this.call(`/access-requests`, who, {
-      method: "POST",
-      body: JSON.stringify({ url, ...(message ? { message } : {}) }),
-    });
   }
 }
 
@@ -119,7 +142,7 @@ const hidden = (): WikiDocument => ({
   access: "none",
   source: null,
   original: { available: false, reason: "not_available" },
-  canRequestAccess: true,
+  canRequestAccess: false,
 });
 
 /**
@@ -157,6 +180,21 @@ export class DevYourWiki implements YourWiki {
 
   owns(url: string) {
     return documentIdFrom(this.baseUrl, url) !== null;
+  }
+
+  async search(q: string, who: WikiCredential, after = ""): Promise<WikiMatches> {
+    const rows = (await this.db
+      .prepare("SELECT id,title FROM dev_yourwiki_documents WHERE state='active' AND id>? ORDER BY id")
+      .all(after)) as { id: string; title: string }[];
+    const items: WikiMatches["items"] = [];
+    for (const row of rows) {
+      if (!row.title.toLowerCase().includes(q.toLowerCase())) continue;
+      const doc = await this.metadata(row.id, who.subject);
+      if (doc.access === "none" || !doc.url) continue;
+      if (items.length === 20) return { items, nextCursor: items.at(-1)!.id };
+      items.push({ ...row, url: doc.url });
+    }
+    return { items, nextCursor: null };
   }
 
   /** Как LinkedDocuments.metadata в WK-02. */
@@ -202,24 +240,6 @@ export class DevYourWiki implements YourWiki {
   async resolve(url: string, who: WikiCredential) {
     return await this.metadata(documentIdFrom(this.baseUrl, url), who.subject);
   }
-
-  async request(url: string, subject: string) {
-    const id = documentIdFrom(this.baseUrl, url);
-    if (!id || !(await this.db.prepare("SELECT 1 FROM dev_yourwiki_documents WHERE id = ?").get(id))) return;
-    if (
-      !(await this.db
-        .prepare("SELECT 1 FROM dev_yourwiki_requests WHERE document_id = ? AND subject = ?")
-        .get(id, subject))
-    ) {
-      await this.db
-        .prepare("INSERT INTO dev_yourwiki_requests (id, document_id, subject, created_at) VALUES (?, ?, ?, ?)")
-        .run(randomUUID(), id, subject, Date.now());
-    }
-  }
-
-  async requestAccess(url: string, _message: string, who: WikiCredential) {
-    if (who.subject) await this.request(url, who.subject);
-  }
 }
 
 const escape = (value: string) =>
@@ -258,13 +278,11 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
     const access = db.prepare(
       "SELECT subject, original FROM dev_yourwiki_access WHERE document_id = ? ORDER BY subject",
     );
-    const requests = db.prepare("SELECT subject FROM dev_yourwiki_requests WHERE document_id = ? ORDER BY created_at");
     const rows = (
       await mapSeries(docs, async (doc) => {
         const subjects = ((await access.all(doc.id)) as { subject: string; original: number }[]).map(
           (row) => `${row.subject}${row.original ? " (+оригинал)" : ""}`,
         );
-        const asked = ((await requests.all(doc.id)) as { subject: string }[]).map((row) => row.subject);
         const states = ["active", "trashed", "deleted"]
           .map((state) => `<option ${state === doc.state ? "selected" : ""}>${state}</option>`)
           .join("");
@@ -273,7 +291,7 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
 <select name="state" aria-label="Состояние ${escape(doc.id)}">${states}</select>
 <label><input type="checkbox" name="open" ${doc.open_to_all ? "checked" : ""}> открыт всем</label>
 <input name="grant" placeholder="выдать доступ: sub" aria-label="Выдать доступ ${escape(doc.id)}"> <button>Сохранить</button></form></td>
-<td>${subjects.map(escape).join(", ") || "—"}</td><td>${asked.map(escape).join(", ") || "—"}</td></tr>`;
+<td>${subjects.map(escape).join(", ") || "—"}</td></tr>`;
       })
     ).join("");
     return html(
@@ -281,7 +299,7 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
       page(
         "YourWiki (заглушка)",
         `<h1>YourWiki — заглушка для разработки</h1><p>«Админ YourWiki» переименовывает документы, кладёт их в корзину и выдаёт доступ. YourTask читает это через API WK-02 от имени каждого человека.</p>
-<table><thead><tr><th>Документ</th><th>Правка</th><th>Доступ (sub)</th><th>Запросили доступ</th></tr></thead><tbody>${rows}</tbody></table>`,
+<table><thead><tr><th>Документ</th><th>Правка</th><th>Доступ (sub)</th></tr></thead><tbody>${rows}</tbody></table>`,
       ),
     );
   });
@@ -345,15 +363,6 @@ export const devYourWikiRoutes: FastifyPluginAsync<{
     const subject = subjectOf(request);
     if (!subject) return unauthorized(reply);
     return await wiki.metadata(documentIdFrom(wiki.baseUrl, (request.query as { url?: string }).url ?? ""), subject);
-  });
-
-  app.post(`${API}/access-requests`, { schema: { hide: true } }, async (request, reply) => {
-    const subject = subjectOf(request);
-    if (!subject) return unauthorized(reply);
-    const { url } = (request.body ?? {}) as { url?: string };
-    if (!url) return reply.code(400).send({ error: { code: "INVALID_REQUEST" } });
-    await wiki.request(url, subject);
-    return reply.code(201).send({ id: randomUUID(), status: "submitted" });
   });
 
   app.get(`${API}/:id`, { schema: { hide: true } }, async (request, reply) => {

@@ -1,5 +1,5 @@
 import { Link, MemoryRouter, Route, Routes, useLocation, type Location } from "react-router-dom";
-import { ticketBackground, TicketDrawer } from "../app/TicketDrawer";
+import { ticketBackground, ticketReturnBoard, TicketDrawer } from "../app/TicketDrawer";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -165,7 +165,19 @@ function TicketRoutes() {
             </>
           }
         />
-        <Route path="/tickets/:key" element={<h1>Canonical ticket page</h1>} />
+        <Route
+          path="/tickets/:key"
+          element={
+            <>
+              <h1>Canonical ticket page</h1>
+              {ticketReturnBoard(location) ? (
+                <Link to={ticketReturnBoard(location)!.pathname + ticketReturnBoard(location)!.search}>
+                  Return to board
+                </Link>
+              ) : null}
+            </>
+          }
+        />
       </Routes>
       {background ? (
         <TicketDrawer>
@@ -202,6 +214,9 @@ test("board ticket route opens a drawer, closes back to board state and expands 
   expect(await screen.findByRole("heading", { name: "Canonical ticket page" })).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(screen.getByLabelText("Current route")).toHaveTextContent("/tickets/AOS-1");
+  fireEvent.click(screen.getByRole("link", { name: "Return to board" }));
+  expect(await screen.findByRole("heading", { name: "Actual board location" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Current route")).toHaveTextContent("/boards/main?q=mine");
 });
 test("a direct ticket address is canonical and only board locations may act as drawer backgrounds", () => {
   render(

@@ -1,5 +1,6 @@
 import type { Database } from "../db/index.js";
 import { jsonEach } from "../db/product-sql.js";
+import { DESCRIPTION_SECTIONS } from "./field-masks.js";
 import { wholeSpace } from "./policy.js";
 import type { ViewerContext } from "./service.js";
 
@@ -14,7 +15,11 @@ export async function sqlReadScope(
   fullOnly: boolean,
   coalesce = false,
 ) {
-  if (ctx.superadmin) return { sql: "1 = 1", params: [] as unknown[] };
+  if (ctx.superadmin)
+    return {
+      sql: "NOT EXISTS (SELECT 1 FROM space_lifecycle sl WHERE sl.space_id=t.space_id AND sl.deleted_at IS NOT NULL)",
+      params: [] as unknown[],
+    };
   for (const grant of ctx.grants) {
     for (const right of ["view", "visibility"] as const) {
       const scopes = grant.rights[right];
@@ -36,6 +41,9 @@ export async function sqlReadScope(
        WHERE m.profile_id IN (SELECT value FROM ${jsonEach(db)}(?))`,
       )
       .all(JSON.stringify(profiles))) as { key: string }[];
+    // Section names are stored per ticket. Any mask in the viewer's grants
+    // needs per-ticket evaluation, but viewers with no masks can page in SQL.
+    if (masks.length && queriedFields.has(DESCRIPTION_SECTIONS)) return null;
     if (masks.some(({ key }) => queriedFields.has(key))) return null;
   }
   // When there are no individual exceptions, omit the otherwise unique
@@ -49,6 +57,7 @@ export async function sqlReadScope(
     .all()) as { id: string; exceptions?: number }[];
   const permitted = (right: "view" | "visibility") =>
     spaces
+      .filter(({ id }) => !ctx.deletedSpaces?.has(id))
       .filter(({ id }) =>
         ctx.grants.some((grant) => wholeSpace(grant, id, ctx.policies.get(id)) && grant.rights[right]?.includes("all")),
       )

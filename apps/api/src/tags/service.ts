@@ -1,3 +1,4 @@
+import { activateConditionalRules } from "../tickets/workflow-conditions.js";
 import { jsonEach } from "../db/product-sql.js";
 import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
@@ -61,8 +62,10 @@ export function tagService(db: Database) {
       }
       return await db.transaction(async () => {
         const rows = (await db
-          .prepare(`SELECT id, tags FROM tickets WHERE purged_at IS NULL AND tags <> '[]' AND ${visibleSql(viewer)}`)
-          .all()) as { id: string; tags: string }[];
+          .prepare(
+            `SELECT id, tags, type_id, space_id, field_values FROM tickets WHERE purged_at IS NULL AND tags <> '[]' AND ${visibleSql(viewer)}`,
+          )
+          .all()) as { id: string; tags: string; type_id: string; space_id: string; field_values: string }[];
         const affected = rows.filter((row) => (JSON.parse(row.tags) as string[]).some((tag) => folded(tag) === source));
         if (!affected.length) throw new AppError(404, "not_found", "Tag not found");
         const rights = await access.evaluateMany(
@@ -91,7 +94,16 @@ export function tagService(db: Database) {
               return true;
             });
           if (JSON.stringify(after) === row.tags) continue;
+          const subject = {
+            id: row.id,
+            typeId: row.type_id,
+            spaceId: row.space_id,
+            tags: before,
+            values: JSON.parse(row.field_values),
+          };
+          await activateConditionalRules(db, subject);
           await update.run(JSON.stringify(after), now, viewer.id, row.id);
+          await activateConditionalRules(db, { ...subject, tags: after });
           await history.record(
             row.id,
             { id: viewer.id, name: viewer.name, source: "person", detail: "tag maintenance" },

@@ -827,3 +827,16 @@
     gap: 6px;
   }
 }
+
+.board-selection-transfer {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.board-selection-transfer:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

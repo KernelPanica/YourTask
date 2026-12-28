@@ -194,6 +194,12 @@ docker compose -f compose.prod.yaml up -d --build
 | `YOURTASK_YOURSPACE_URL`                                                                               | Адрес YourSpace, откуда берётся список сайтов. По умолчанию — `YOURTASK_YOURSPACE_ISSUER`, в разработке — заглушка `/dev/yourspace/`.                                                                                                                                                                                                                                                           |
 | `YOURSPACE_YOURDASH_URL`, `YOURSPACE_YOURMAIL_URL`, `YOURSPACE_YOURTASK_URL`, `YOURSPACE_YOURWIKI_URL` | Только для разработки: адреса сайтов, которые отдаёт заглушка YourSpace (`/dev/yourspace/api/products`). Это те же переменные, что в `.env` YourSpace. Пустая — сайт не подключён и не показывается. Адрес полный, через HTTPS (http — только localhost), без логина и пароля. При неверном адресе YourTask не стартует и называет переменную. В production адреса задаются в `.env` YourSpace. |
 
+## Где вести продукты
+
+В связке с YourDash каталог, журнал прогресса, этапы, выпуски и источники открываются в Dash. Для этого Task использует ключ делегирования `YOURTASK_YOURDASH_DELEGATION_PUBLIC_KEY` и адрес Dash из каталога YourSpace или `YOURSPACE_YOURDASH_URL`. Старые закладки `/products` и `/products/<id>` ведут в Dash с выбранной вкладкой и фильтрами журнала.
+
+Task по-прежнему хранит данные и проверяет права пользователя. Адреса для входящих событий `/api/v1/progress-events/…` остаются прежними. Переносить журнал или перевыпускать ключи источников не требуется. В отдельной установке без связи с Dash каталог доступен в Task.
+
 ## Название продукта и архивы
 
 Текущее название продукта — **YourTask**. Локальный каталог — `Ecosystem/YourTask`, конфигурация Nginx — `deploy/yourtask.nginx.conf`, roadmap — [YourTask-Roadmap.md](YourTask-Roadmap.md). Переменные тестового сервера: `YOURTASK_E2E_PORT`, `YOURTASK_E2E_DATA_DIR` и `YOURTASK_E2E_PREBUILT`.

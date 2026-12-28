@@ -39,7 +39,9 @@ export function ticketNotifications(db: Database, snapshot: (row: TicketRow) => 
     const ticket = await snapshot(await byId(id));
     const recipients = new Set<string>();
     if (roles.includes("assignees")) ticket.people.assignees.forEach((person) => recipients.add(person.id));
-    if (roles.includes("tester") && ticket.people.tester) recipients.add(ticket.people.tester.id);
+    if (roles.includes("tester"))
+      for (const reviewer of ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : []))
+        recipients.add(reviewer.id);
     if (roles.includes("pm") && typeof ticket.values.team === "string") {
       const team = (await db.prepare("SELECT pm_id FROM feature_teams WHERE id = ?").get(ticket.values.team)) as
         | { pm_id: string | null }

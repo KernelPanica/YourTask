@@ -1,3 +1,8 @@
+import { usePackageSelection } from "../consolidation/package-selection";
+import { PackageSelectionBar } from "../consolidation/PackageSelectionBar";
+import { TicketResultTable } from "./TicketResultTable";
+import { BulkActions } from "./BulkActions";
+import { boardSelectionQuery } from "../boards/selection-query";
 import "./tickets-list.css";
 import { CreateTicketDescription, DESCRIPTION_LIMIT } from "./CreateTicketDescription";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
@@ -8,7 +13,7 @@ import { LockSimple, Plus, Prohibit, Target, Tray } from "@phosphor-icons/react"
 import { useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { Space, TicketSummary, TicketType } from "@yourtask/contracts";
-import { useCreateTicket, useMe, useScheme, useTicketTypes, useTickets } from "../../api/hooks";
+import { useVocabulary, useCreateTicket, useMe, useScheme, useTicketTypes, useTickets } from "../../api/hooks";
 import { useAbsencePeople } from "../../api/absence";
 import { Badge, Button, Card, Dialog, Input } from "../../components/ui";
 import { ErrorState, Loading } from "../../app/states";
@@ -28,15 +33,40 @@ export function TicketsPanel({ space }: { space: Space }) {
   // Поиск из адреса: ссылка «parentTrace(AOS-199)» со следа родителя открывает список бывших детей.
   const [params, setParams] = useSearchParams();
   const query = params.get("q") ?? "";
-  const tickets = useTickets(space.id, archived ? "only" : "exclude", sort, query);
+  const tableView = params.get("ticketView") === "table";
+  const tickets = useTickets(space.id, archived ? "only" : "exclude", tableView ? "tql" : sort, query);
   const types = useTicketTypes();
+  const vocabulary = useVocabulary();
+  const selectionKey = JSON.stringify([space.id, query, archived]);
+  const packageQuery = (() => {
+    try {
+      return boardSelectionQuery(
+        `space = ${JSON.stringify(space.id)} and archived = ${archived ? "true" : "false"}`,
+        query,
+        vocabulary.data?.customFields.map((field) => field.key) ?? [],
+      );
+    } catch {
+      return undefined;
+    }
+  })();
+  const packageSelection = usePackageSelection(selectionKey, packageQuery);
+  const currentPicked = new Set(
+    packageSelection.all
+      ? (tickets.data?.items ?? [])
+          .filter((ticket) => packageSelection.selected(ticket.key))
+          .map((ticket) => ticket.key)
+      : packageSelection.keys,
+  );
+  const pick = (key: string, enabled: boolean) => {
+    if (packageSelection.selected(key) !== enabled) packageSelection.toggle(key);
+  };
   const typeById = new Map((types.data?.items ?? []).map((type) => [type.id, type]));
 
   return (
     <section aria-labelledby="tickets-title" className="tickets-panel">
       <div className="tickets-panel__head">
         <h2 id="tickets-title">{t("tickets.title")}</h2>
-        <label className="tickets-panel__sort">
+        <label className="tickets-panel__sort" hidden={tableView}>
           <span className="ui-field__hint">{t("tickets.sort")}</span>
           <select
             className="ui-select"
@@ -92,6 +122,42 @@ export function TicketsPanel({ space }: { space: Space }) {
           </Link>
         </p>
       ) : null}
+      {space.rights.includes("bulk") ? (
+        <PackageSelectionBar
+          selection={packageSelection}
+          pageKeys={(tickets.data?.items ?? []).filter((ticket) => !ticket.titleOnly).map((ticket) => ticket.key)}
+          queryAvailable={packageQuery !== undefined}
+        />
+      ) : null}
+      <BulkActions
+        keys={packageSelection.keys}
+        query={packageQuery}
+        selectionOverride={packageSelection.selection}
+        onClear={packageSelection.clear}
+      />
+      <div className="page-actions">
+        <Button
+          type="button"
+          variant="secondary"
+          aria-pressed={tableView}
+          onClick={() => {
+            const next = new URLSearchParams(params);
+            next.set("ticketView", tableView ? "list" : "table");
+            setParams(next, { replace: true });
+          }}
+        >
+          {locale === "ru" ? (tableView ? "Список" : "Таблица") : tableView ? "List" : "Table"}
+        </Button>
+      </div>
+      {tableView && tickets.data?.items.length ? (
+        <TicketResultTable
+          items={tickets.data.items.map((item) => ({ ...item, spaceId: space.id }))}
+          query={query}
+          selected={currentPicked}
+          onToggle={space.rights.includes("bulk") ? (key) => pick(key, !currentPicked.has(key)) : undefined}
+        />
+      ) : null}
+
       {tickets.isPending ? <Loading /> : null}
       {tickets.isError ? <ErrorState error={tickets.error} onRetry={() => void tickets.refetch()} /> : null}
       {tickets.data?.items.length === 0 ? (
@@ -100,7 +166,7 @@ export function TicketsPanel({ space }: { space: Space }) {
           <p>{t("tickets.empty")}</p>
         </Card>
       ) : null}
-      {tickets.data?.items.length ? (
+      {!tableView && tickets.data?.items.length ? (
         <>
           <div className="studio-ticket-list-head" aria-hidden="true">
             <span>{locale === "ru" ? "Карточка" : "Card"}</span>
@@ -113,6 +179,12 @@ export function TicketsPanel({ space }: { space: Space }) {
             {tickets.data.items.map((ticket) => (
               <TicketCard
                 key={ticket.id}
+                selected={currentPicked.has(ticket.key)}
+                onSelect={
+                  space.rights.includes("bulk") && !ticket.titleOnly
+                    ? (enabled) => pick(ticket.key, enabled)
+                    : undefined
+                }
                 showNumbers={sort === "flow"}
                 space={space}
                 ticket={ticket}
@@ -134,7 +206,11 @@ function TicketCard({
   type,
   space,
   showNumbers,
+  selected,
+  onSelect,
 }: {
+  selected?: boolean;
+  onSelect?: ((selected: boolean) => void) | undefined;
   showNumbers: boolean;
   ticket: TicketSummary;
   type: TicketType | undefined;
@@ -152,6 +228,15 @@ function TicketCard({
     <li>
       <article className="ui-card ticket-card" onClick={open}>
         <div className="ticket-card__top">
+          {onSelect && (
+            <input
+              type="checkbox"
+              aria-label={`${locale === "ru" ? "Выбрать" : "Select"} ${ticket.key}`}
+              checked={selected ?? false}
+              onChange={(event) => onSelect(event.target.checked)}
+            />
+          )}
+
           {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} size={16} /> : null}
           <span className="ticket-key">{ticket.key}</span>
           {showNumbers && ticket.numbers.length ? (

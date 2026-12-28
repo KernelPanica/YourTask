@@ -21,7 +21,10 @@ async function post<T>(page: Page, path: string, data: unknown): Promise<T> {
 }
 async function openGuide(page: Page, language: "ru" | "en") {
   await page.getByRole("button", { name: /Аккаунт:|Account:/ }).click();
-  await page.getByRole("link", { name: language === "ru" ? "Инструкция" : "Guide", exact: true }).click();
+  await page
+    .locator(".task-account")
+    .getByRole("link", { name: language === "ru" ? "Инструкция" : "Guide", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: language === "ru" ? "Краткое руководство" : "Quick guide" }),
   ).toBeVisible();

@@ -1,3 +1,4 @@
+import { NavigationSettings } from "../navigation/NavigationSettings";
 import { personTeams } from "./shared";
 import { OnboardingSettings } from "../onboarding/MechanicHint";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
@@ -50,6 +51,9 @@ export function PersonPage() {
                     <AccentPicker />
                   </div>
                   <AnimationSettings me={ownProfile} />
+                  <div className="profile-settings__row">
+                    <NavigationSettings />
+                  </div>
                   <div className="profile-settings__row">
                     <Link className="link-action" to="/settings/sessions">
                       {t("shell.sessions")}

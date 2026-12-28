@@ -70,8 +70,8 @@ const responsibilities: Record<string, [string, string]> = {
     "Manages cards in teams they lead and assigns working roles",
   ],
   member: [
-    "Создаёт, правит и архивирует карточки, меняет статус, комментирует и добавляет файлы",
-    "Creates, edits and archives cards, changes status, comments and attaches files",
+    "Создаёт и правит карточки, меняет статус, комментирует и добавляет файлы",
+    "Creates and edits cards, changes status, comments and attaches files",
   ],
 };
 export function RoleCatalog({

@@ -1,5 +1,5 @@
 import { useEffect, useState, type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { BoardStatusOption } from "@yourtask/contracts";
 import { StudioIcon } from "../../components/StudioIcon";
 import { useI18n } from "../../i18n";
@@ -7,6 +7,8 @@ import { useI18n } from "../../i18n";
 export type BoardPanel = "filters" | "view" | "settings";
 export function BoardNavigation({
   slug,
+  selectionQuery,
+  resolveSelection,
   visible,
   total,
   filtered,
@@ -16,6 +18,8 @@ export function BoardNavigation({
   togglePlanning,
 }: {
   slug?: string | undefined;
+  selectionQuery?: string | null | undefined;
+  resolveSelection?: (() => Promise<string>) | undefined;
   visible: number;
   total: number;
   filtered: boolean;
@@ -25,13 +29,46 @@ export function BoardNavigation({
   togglePlanning(): void;
 }) {
   const { t, locale } = useI18n();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [navigating, setNavigating] = useState(false);
+  const [navigationError, setNavigationError] = useState(false);
+  const transfer = async (target: string) => {
+    if (!resolveSelection || navigating) return;
+    setNavigating(true);
+    setNavigationError(false);
+    try {
+      const query = await resolveSelection();
+      const [path, search] = target.split("?");
+      const params = new URLSearchParams(search);
+      params.set("q", query);
+      if (path === "/search") {
+        params.set("view", "table");
+        params.set("limit", "500");
+        params.set("returnTo", location.pathname + location.search);
+      }
+      navigate(`${path}?${params}`);
+    } catch {
+      setNavigationError(true);
+    } finally {
+      setNavigating(false);
+    }
+  };
   const ru = locale === "ru";
   const base = slug ? "/spaces/" + encodeURIComponent(slug) : "";
+  const query = selectionQuery ? `q=${encodeURIComponent(selectionQuery)}` : "";
   const filterLabel = ru ? "Фильтры" : "Filters";
   const viewLabel = ru ? "Вид доски" : "Board view";
   const planningLabel = ru ? "Спринты и бэклог" : "Sprints and backlog";
   return (
     <div className="board-navigation" data-onboarding-anchor="board">
+      {navigationError && (
+        <p role="alert">
+          {ru
+            ? "Выборка изменилась или недоступна. Обновите доску и повторите переход."
+            : "Selection changed or is unavailable. Refresh the board and retry."}
+        </p>
+      )}
       <nav className="board-tabs" aria-label={t("spaceNav.label")}>
         <span aria-current="page">
           <StudioIcon name="Kanban" size={18} filled />
@@ -39,14 +76,51 @@ export function BoardNavigation({
         </span>
         {slug ? (
           <>
-            <Link to={base + "?tab=tickets"}>
-              <StudioIcon name="ListBullets" size={18} />
-              {ru ? "Список" : "List"}
-            </Link>
-            <Link to={base + "/tree"}>
-              <StudioIcon name="TreeStructure" size={18} />
-              {ru ? "Дерево" : "Tree"}
-            </Link>
+            {resolveSelection ? (
+              <>
+                <button
+                  type="button"
+                  className="board-selection-transfer"
+                  disabled={navigating}
+                  onClick={() => void transfer("/search")}
+                >
+                  <StudioIcon name="ListBullets" size={18} />
+                  {ru ? "Список" : "List"}
+                </button>
+                <button
+                  type="button"
+                  className="board-selection-transfer"
+                  disabled={navigating}
+                  onClick={() => void transfer(base + "/tree")}
+                >
+                  <StudioIcon name="TreeStructure" size={18} />
+                  {ru ? "Дерево" : "Tree"}
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  aria-disabled={selectionQuery === null}
+                  onClick={(event) => {
+                    if (selectionQuery === null) event.preventDefault();
+                  }}
+                  to={base + "?tab=tickets" + (query ? `&${query}` : "")}
+                >
+                  <StudioIcon name="ListBullets" size={18} />
+                  {ru ? "Список" : "List"}
+                </Link>
+                <Link
+                  aria-disabled={selectionQuery === null}
+                  onClick={(event) => {
+                    if (selectionQuery === null) event.preventDefault();
+                  }}
+                  to={base + "/tree" + (query ? `?${query}` : "")}
+                >
+                  <StudioIcon name="TreeStructure" size={18} />
+                  {ru ? "Дерево" : "Tree"}
+                </Link>
+              </>
+            )}
             <Link to={base + "?tab=milestones"}>
               <StudioIcon name="PushPin" size={18} />
               {ru ? "Вехи" : "Milestones"}

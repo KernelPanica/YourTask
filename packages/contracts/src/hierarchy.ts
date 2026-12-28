@@ -144,6 +144,7 @@ export function computeProgress(
   const useChildren = source === "children" || source === "both";
   for (const item of useChecklist ? checklist : []) {
     if (item.childId) {
+      if (counted.has(item.childId)) continue;
       const child = byId.get(item.childId);
       counted.add(item.childId);
       if (!child) {
@@ -160,6 +161,7 @@ export function computeProgress(
   if (useChildren) {
     for (const child of children) {
       if (counted.has(child.id) || cancelled(child)) continue;
+      counted.add(child.id);
       units.push({ done: child.category === "done", weight: child.weight });
     }
   }

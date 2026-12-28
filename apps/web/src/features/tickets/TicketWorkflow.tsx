@@ -1,4 +1,10 @@
-import { requirementField, transitionRequirementText } from "./transitionRequirements";
+import {
+  focusTransitionEditor,
+  isWorkflowDenial,
+  requirementEditor,
+  requirementField,
+  transitionRequirementText,
+} from "./transitionRequirements";
 import {
   ARCHIVE_REASONS,
   CANCELLED_OUTCOME,
@@ -8,15 +14,17 @@ import {
   type StatusScheme,
   type Ticket,
   type TicketType,
+  type TicketTransition,
 } from "@yourtask/contracts";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../../api/client";
-import { useFields, useScheme, useTicketAction, useTicketTypes } from "../../api/hooks";
+import { useFields, useMe, useScheme, useTicketAction, useTicketTypes } from "../../api/hooks";
 import { Button, Card, Dialog, Input, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { WipExceptionDialog } from "../boards/WipExceptionDialog";
 import { Notice, useErrorText } from "../directory/shared";
 
+import { TransitionDraft, hasInlineTransitionControl } from "./TransitionDraft";
 import type { OnError } from "./ticket-editor-types";
 
 export function ChangeTypeDialog({ ticket, onError, onClose }: { ticket: Ticket; onError: OnError; onClose(): void }) {
@@ -71,7 +79,10 @@ export function ChangeTypeDialog({ ticket, onError, onClose }: { ticket: Ticket;
         >
           <option value="">—</option>
           {(types.data?.items ?? [])
-            .filter((item) => item.id !== ticket.typeId && item.key.toLowerCase() !== "absence")
+            .filter(
+              (item) =>
+                item.id !== ticket.typeId && item.key.toLowerCase() !== "absence" && item.creationEnabled !== false,
+            )
             .map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
@@ -110,6 +121,7 @@ export function ChangeTypeDialog({ ticket, onError, onClose }: { ticket: Ticket;
 }
 
 export function StatusCard({
+  onComment,
   ticket,
   type,
   scheme,
@@ -118,17 +130,17 @@ export function StatusCard({
   ticket: Ticket;
   type: TicketType;
   scheme: StatusScheme;
+  onComment?: () => void;
   onError: OnError;
 }) {
   const { t, locale } = useI18n();
   const errorText = useErrorText();
+  const actorId = useMe().data?.user.id;
   const fields = useFields();
-  const transition = useTicketAction<{
-    version: number;
-    statusId: string;
-    outcome?: string;
-    wipOverride?: { reason: string };
-  }>(ticket.key, "transition");
+  const transition = useTicketAction<TicketTransition>(ticket.key, "transition");
+  const [draft, setDraft] = useState<NonNullable<TicketTransition["changes"]>>({});
+  const [baseVersion, setBaseVersion] = useState(ticket.version);
+  const sending = useRef(false);
   const [transitionOverride, setTransitionOverride] = useState(false);
   const cancel = useTicketAction<{ version: number; reason: string }>(ticket.key, "cancel");
   const archive = useTicketAction<{ version: number; reason: ArchiveReason }>(ticket.key, "archive");
@@ -147,29 +159,35 @@ export function StatusCard({
   const targetStatus = scheme.statuses.find((status) => status.id === target);
   const doneOutcomes = (targetStatus?.outcomes ?? []).filter((key) => key !== CANCELLED_OUTCOME);
   const fieldName = (key: string) => fields.data?.items.find((field) => field.key === key)?.name ?? key;
+  const transitionFields = (fields.data?.items ?? []).filter((field) => type.fieldIds.includes(field.id));
   const missing = targetStatus ? missingRequirements(targetStatus, ticket) : [];
 
-  /** Ошибка перехода человеческим языком: что заполнить, по полям. */
   const blocked =
-    transition.error instanceof ApiError && transition.error.code === "transition_blocked" && targetStatus
-      ? {
-          title: t("ticket.blockedMove", { status: targetStatus.name }),
-          items: (transition.error.problem?.errors ?? []).map((error) =>
-            transitionRequirementText(error.field, error.message, t, fieldName, ticket),
-          ),
-        }
+    targetStatus && transition.error instanceof ApiError && isWorkflowDenial(transition.error)
+      ? transition.error.problem
       : null;
+  const requirements = blocked
+    ? (blocked.errors ?? [])
+    : missing
+        .filter((item) => !hasInlineTransitionControl(requirementField(item), ticket, transitionFields))
+        .map((item) => ({ field: requirementField(item), message: "" }));
 
   function move(reason?: string) {
+    if (sending.current || transition.isPending) return;
+    sending.current = true;
     setTransitionOverride(false);
     transition.mutate(
       {
-        version: ticket.version,
+        version: baseVersion,
         statusId: target,
+        ...(Object.keys(draft).length ? { changes: draft } : {}),
         ...(targetStatus?.category === "done" ? { outcome: outcome || doneOutcomes[0] } : {}),
         ...(reason ? { wipOverride: { reason } } : {}),
       },
       {
+        onSettled: () => {
+          sending.current = false;
+        },
         onError: (error) => {
           if (error instanceof ApiError && error.code === "wip_blocked" && error.problem?.wip?.canOverride) {
             setTransitionOverride(true);
@@ -204,7 +222,7 @@ export function StatusCard({
             className="status-transition"
             onSubmit={(event: FormEvent) => {
               event.preventDefault();
-              if (targetStatus && canTransition(scheme, ticket.statusId, target)) move();
+              if (!transition.isPending && targetStatus && canTransition(scheme, ticket.statusId, target)) move();
             }}
           >
             <div className="status-transition__row">
@@ -212,10 +230,13 @@ export function StatusCard({
                 label={t("ticket.moveTo")}
                 onChange={(e) => {
                   setTarget(e.target.value);
+                  setDraft({});
+                  setBaseVersion(ticket.version);
                   setOutcome("");
                   transition.reset();
                 }}
                 value={target}
+                disabled={transition.isPending}
               >
                 <option value="" disabled>
                   {locale === "ru" ? "Выберите статус" : "Choose status"}
@@ -246,45 +267,111 @@ export function StatusCard({
                   ))}
                 </Select>
               ) : null}
-              <Button
-                disabled={!targetStatus || !canTransition(scheme, ticket.statusId, target)}
-                loading={transition.isPending}
-                type="submit"
-              >
-                {t("ticket.move")}
-              </Button>
             </div>
             {targetStatus?.responsibleRoles.length ? (
               <p className="ui-field__hint">
-                {t("ticket.awaitingRoles", {
+                {t("ticket.transitionRoles", {
                   roles: targetStatus.responsibleRoles.map((role) => t(`scheme.role.${role}` as MessageKey)).join(", "),
                 })}
               </p>
             ) : null}
-            {missing.length && !blocked ? (
-              <div className="ui-field__hint">
+            {requirements.length > 0 && (blocked || !transition.isError) ? (
+              <div className={blocked ? "ticket-blocked" : "ui-field__hint"} role={blocked ? "alert" : undefined}>
                 <strong>{t("ticket.blockedMove", { status: targetStatus?.name ?? "" })}</strong>
                 <ul>
-                  {missing.map((requirement, index) => (
-                    <li key={index}>
-                      {transitionRequirementText(requirementField(requirement), "", t, fieldName, ticket)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {blocked ? (
-              <div className="ticket-blocked" role="alert">
-                <strong>{blocked.title}</strong>
-                <ul>
-                  {blocked.items.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
+                  {requirements.map(({ field, message }, index) => {
+                    const editor = requirementEditor(field, ticket, actorId);
+                    return (
+                      <li className="ticket-requirement" key={field + index}>
+                        {transitionRequirementText(field, message, t, fieldName, ticket)}
+                        {editor && !onComment ? (
+                          <a
+                            className="link-action"
+                            href={`/tickets/${encodeURIComponent(ticket.key)}${editor === "comments" ? "#new-comment" : editor === "relations" ? "#relations" : ""}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {t("board.openTicket")}
+                          </a>
+                        ) : editor === "comments" ? (
+                          onComment && (
+                            <Button type="button" variant="ghost" onClick={onComment}>
+                              {locale === "ru" ? "Написать комментарий" : "Write a comment"}
+                            </Button>
+                          )
+                        ) : editor ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={(event) => {
+                              const root = event.currentTarget.closest(".ticket-page, .ticket-layout");
+                              if (root) focusTransitionEditor(root, editor);
+                            }}
+                          >
+                            {locale === "ru" ? "Открыть редактор" : "Open editor"}
+                          </Button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             ) : transition.isError &&
+              !blocked &&
               !(transition.error instanceof ApiError && transition.error.code === "version_conflict") ? (
               <Notice error={errorText(transition.error)} onDismiss={() => transition.reset()} />
+            ) : null}
+            {targetStatus ? (
+              <section className="form-stack" aria-label={t("ticket.blockedMove", { status: targetStatus.name })}>
+                <TransitionDraft
+                  ticket={ticket}
+                  target={targetStatus}
+                  fields={transitionFields}
+                  draft={draft}
+                  onChange={setDraft}
+                  disabled={transition.isPending}
+                  blockers={
+                    transition.error instanceof ApiError
+                      ? transition.error.problem?.errors?.map((error) => error.field)
+                      : []
+                  }
+                />
+                {transition.error instanceof ApiError && transition.error.code === "version_conflict" ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={(event) => {
+                      setBaseVersion(ticket.version);
+                      transition.reset();
+                      event.currentTarget.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+                    }}
+                  >
+                    {locale === "ru" ? "Использовать текущую версию" : "Use current version"}
+                  </Button>
+                ) : null}
+                <div className="ticket-type-actions">
+                  <Button
+                    disabled={!canTransition(scheme, ticket.statusId, target)}
+                    loading={transition.isPending}
+                    type="submit"
+                  >
+                    {t("ticket.move")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={transition.isPending}
+                    onClick={() => {
+                      setTarget("");
+                      setDraft({});
+                      setOutcome("");
+                      transition.reset();
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                </div>
+              </section>
             ) : null}
           </form>
           {transitionOverride ? (

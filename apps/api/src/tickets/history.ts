@@ -177,9 +177,9 @@ export function historyService(db: Database) {
           to: after.archived ? value(after.archived.reason, after.archived.reason) : null,
         });
       }
-      for (const role of ["assignees", "watchers"] as const) {
-        const from = before.people[role];
-        const to = after.people[role];
+      for (const role of ["assignees", "watchers", "customers", "reviewers"] as const) {
+        const from = before.people[role] ?? [];
+        const to = after.people[role] ?? [];
         if (
           !same(
             from.map((p) => p.id),
@@ -214,6 +214,12 @@ export function historyService(db: Database) {
           });
         }
       }
+      if (before.reviewPolicy !== after.reviewPolicy)
+        changes.push({
+          field: "reviewPolicy",
+          from: value(before.reviewPolicy ?? "any", before.reviewPolicy ?? "any"),
+          to: value(after.reviewPolicy ?? "any", after.reviewPolicy ?? "any"),
+        });
       const keys = [...new Set([...Object.keys(before.values), ...Object.keys(after.values)])];
       if (keys.length) {
         const fields = new Map(

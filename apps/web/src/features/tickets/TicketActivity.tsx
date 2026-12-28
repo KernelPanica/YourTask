@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { StudioIcon } from "../../components/StudioIcon";
 import { Link } from "react-router-dom";
 import type { HistoryEntry, HistoryValue, Ticket, TicketComment } from "@yourtask/contracts";
@@ -12,19 +12,44 @@ import { TicketMarkdownEditor } from "./TicketMarkdownEditor";
 import { MarkdownPreview } from "../setup/shared";
 
 /** Вкладки «Комментарии» и «Действия» внизу карточки тикета (R-2.25, YT-07). */
-export function TicketActivity({ ticket }: { ticket: Ticket }) {
+export function TicketActivity({ ticket, openComment }: { ticket: Ticket; openComment?: Ref<() => void> }) {
+  const [tab, setTab] = useState("comments");
+  const [focusRequested, setFocusRequested] = useState(false);
+  const composer = useRef<HTMLDetailsElement>(null);
+  useImperativeHandle(
+    openComment,
+    () => () => {
+      setTab("comments");
+      setFocusRequested(true);
+    },
+    [],
+  );
   const { t } = useI18n();
   const comments = useComments(ticket.key);
+  useEffect(() => {
+    if (!focusRequested || comments.isPending) return;
+    setFocusRequested(false);
+    if (!composer.current || tab !== "comments") return;
+    composer.current.open = true;
+    composer.current
+      .querySelector<HTMLElement>('[role="textbox"], textarea, [contenteditable="true"]')
+      ?.focus({ preventScroll: true });
+    composer.current.scrollIntoView?.({ block: "center" });
+  }, [focusRequested, comments.isPending, tab]);
   const count = comments.data?.items.filter((comment) => !comment.deleted).length ?? 0;
   return (
     <Card className="ticket-section ticket-activity">
       <Tabs
         aria-label={t("activity.tabs")}
+        value={tab}
+        onValueChange={setTab}
         tabs={[
           {
             id: "comments",
             label: t("activity.comments", { count }),
-            content: <Comments items={comments.data?.items} loading={comments.isPending} ticket={ticket} />,
+            content: (
+              <Comments composer={composer} items={comments.data?.items} loading={comments.isPending} ticket={ticket} />
+            ),
           },
           { id: "actions", label: t("activity.actions"), content: <Actions ticket={ticket} /> },
         ]}
@@ -36,11 +61,13 @@ export function TicketActivity({ ticket }: { ticket: Ticket }) {
 // ---- Комментарии ----
 
 function Comments({
+  composer,
   ticket,
   items,
   loading,
 }: {
   ticket: Ticket;
+  composer: React.RefObject<HTMLDetailsElement | null>;
   items: TicketComment[] | undefined;
   loading: boolean;
 }) {
@@ -57,16 +84,15 @@ function Comments({
       ) : !ticket.permissions.comment ? (
         <p className="ui-field__hint">{t("activity.noComments")}</p>
       ) : null}
-      {ticket.permissions.comment && <Composer ticket={ticket} />}
+      {ticket.permissions.comment && <Composer ticket={ticket} composer={composer} />}
     </div>
   );
 }
 
-function Composer({ ticket }: { ticket: Ticket }) {
+function Composer({ ticket, composer }: { ticket: Ticket; composer: React.RefObject<HTMLDetailsElement | null> }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const [body, setBody] = useState("");
-  const composer = useRef<HTMLDetailsElement>(null);
   const { uploads, add, dismiss } = useTicketUploads(ticket.key);
   const attachments = useAttachments(ticket.key);
   const create = useCommentAction<string>(ticket.key, (text) => [
@@ -293,12 +319,41 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
 
 // ---- Действия ----
 
+// Older API clients consume the first person separately. Show a single line only when
+// the same author recorded an identical list update alongside that compatibility entry.
+function visibleChanges(items: HistoryEntry[]) {
+  const identity = (entry: HistoryEntry, field: string) => {
+    const snapshot = (value: HistoryValue | null) =>
+      value && [Array.isArray(value.raw) ? value.raw[0] : value.raw, value.text];
+    return JSON.stringify([
+      field,
+      entry.at,
+      entry.actor?.id,
+      entry.actorName,
+      entry.source,
+      entry.sourceDetail,
+      snapshot(entry.from),
+      snapshot(entry.to),
+    ]);
+  };
+  const lists = new Set<string>();
+  for (const entry of items) {
+    if (entry.field === "people.reviewers") lists.add(identity(entry, "people.tester"));
+    if (entry.field === "people.customers") lists.add(identity(entry, "people.customer"));
+  }
+  return items.filter(
+    (entry) =>
+      (entry.field !== "people.tester" && entry.field !== "people.customer") ||
+      !lists.has(identity(entry, entry.field)),
+  );
+}
+
 function Actions({ ticket }: { ticket: Ticket }) {
   const { t, locale } = useI18n();
   const history = useTicketHistory(ticket.key);
   const describe = useDescribe();
   if (history.isPending) return <Loading />;
-  const items = history.data?.items ?? [];
+  const items = visibleChanges(history.data?.items ?? []);
   return (
     <div className="actions-log">
       {items.length === 0 ? <p className="ui-field__hint">{t("activity.noActions")}</p> : null}

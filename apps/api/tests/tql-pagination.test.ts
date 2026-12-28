@@ -252,3 +252,168 @@ test("concurrent searches keep per-person exceptions, me() and counts after a vi
   expect(revoke.statusCode, revoke.body).toBe(200);
   await together("batchvisibility", [0, 0, 0]);
 });
+
+test("person-group membership inside OR retains negative/missing semantics and current hidden-card ACL", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const anna = (await signIn(app, { login: "anna" })).user;
+  const headers = await csrf(admin);
+  const people = (await admin.request("GET", "/api/v1/people")).json().items as {
+    id: string;
+    catalog?: { username?: string };
+  }[];
+  const benId = people.find((p) => p.catalog?.username === "ben")!.id;
+  const annaId = people.find((p) => p.catalog?.username === "anna")!.id;
+  for (const [path, name, key] of [
+    ["guilds", "Pagination membership guild", "PageGuild"],
+    ["feature-teams", "Pagination membership team", "PageTeam"],
+  ]) {
+    const response = await admin.request("POST", `/api/v1/${path}`, { name, key, memberIds: [benId] }, headers);
+    expect(response.statusCode, response.body).toBe(201);
+  }
+  const cards: Ticket[] = [];
+  for (const title of ["Matching member", "Other member", "Missing people", "Later hidden member"]) {
+    const response = await admin.request(
+      "POST",
+      "/api/v1/tickets",
+      { spaceId: "space-production", typeId: "type-task", title },
+      headers,
+    );
+    expect(response.statusCode, response.body).toBe(201);
+    cards.push(response.json());
+  }
+  for (const [index, personId] of [
+    [0, benId],
+    [1, annaId],
+    [3, benId],
+  ] as const) {
+    for (const role of ["assignee", "watcher", "tester", "customer"]) {
+      await app.db
+        .prepare("INSERT INTO ticket_people(ticket_id,user_id,role,position) VALUES(?,?,?,0)")
+        .run(cards[index]!.id, personId, role);
+    }
+  }
+  const scope = `key in (${cards.map((c) => c.key).join(", ")})`;
+  const found = async (q: string) => {
+    const response = await anna.request("GET", `/api/v1/search?q=${encodeURIComponent(`${scope} and (${q})`)}&limit=1`);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json() as SearchResult<TicketSummary>;
+  };
+  for (const role of ["assignee", "watcher", "reviewer", "customer"]) {
+    for (const [part, group] of [
+      ["guild", "PageGuild"],
+      ["team", "PageTeam"],
+    ]) {
+      const positive = await found(`key = ${cards[2]!.key} or ${role}.${part} = ${group}`);
+      expect(positive.total).toBe(3);
+      expect(positive.items.map((t) => t.key)).toEqual([cards[3]!.key]);
+      const negative = await found(`${role}.${part} != ${group}`);
+      expect(negative.total).toBe(2); // A missing person must remain a non-member, not SQL NULL.
+      expect(negative.items.map((t) => t.key)).toEqual([cards[2]!.key]);
+    }
+  }
+  const hidden = await admin.request(
+    "PUT",
+    `/api/v1/tickets/${cards[3]!.key}/visibility`,
+    { version: cards[3]!.version, visibility: "hidden", allow: [] },
+    headers,
+  );
+  expect(hidden.statusCode, hidden.body).toBe(200);
+  const after = await found(`key = ${cards[2]!.key} or assignee.guild = PageGuild`);
+  expect(after.total).toBe(2);
+  expect(after.items.map((t) => t.key)).toEqual([cards[2]!.key]);
+  expect(JSON.stringify(after.items)).not.toContain(cards[3]!.title);
+  expect(JSON.stringify(after.items)).not.toContain(cards[3]!.key);
+});
+
+test("canonical text pagination excludes redirect sources while retaining exact totals and offsets", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const headers = await csrf(admin);
+  const created: Ticket[] = [];
+  for (let i = 0; i < 3; i++) {
+    const response = await admin.request(
+      "POST",
+      "/api/v1/tickets",
+      {
+        spaceId: "space-production",
+        typeId: "type-story",
+        title: "canonicalpaginationprobe " + i,
+      },
+      headers,
+    );
+    expect(response.statusCode, response.body).toBe(201);
+    created.push(response.json());
+  }
+  const search = async (offset: number) => {
+    const response = await admin.request(
+      "GET",
+      "/api/v1/search?q=" + encodeURIComponent('text ~ "canonicalpaginationprobe"') + "&limit=1&offset=" + offset,
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json() as SearchResult<TicketSummary>;
+  };
+  expect((await search(0)).total).toBe(3);
+  const viewer = (await admin.request("GET", "/api/v1/me")).json().user.id;
+  await app.db
+    .prepare("INSERT INTO ticket_redirects(source_id,target_id,created_by,created_at) VALUES(?,?,?,1)")
+    .run(created[1]!.id, created[0]!.id, viewer);
+  for (const [offset, expected] of [
+    [0, created[2]!.id],
+    [1, created[0]!.id],
+    [2, undefined],
+  ] as const) {
+    const page = await search(offset);
+    expect(page.total).toBe(2);
+    expect(page.items.map(({ id }) => id)).toEqual(expected ? [expected] : []);
+  }
+});
+
+test("text pages preserve normalized literals, comment deletion and redirected aliases", async () => {
+  app = await createTestApp();
+  const admin = (await signIn(app, { login: "admin" })).user;
+  const headers = await csrf(admin);
+  const cards: Ticket[] = [];
+  for (const title of ["Literal %_! ДЁРГАЕТСЯ", "oldcanonicalprobe"]) {
+    const response = await admin.request(
+      "POST",
+      "/api/v1/tickets",
+      { spaceId: "space-production", typeId: "type-story", title },
+      headers,
+    );
+    expect(response.statusCode, response.body).toBe(201);
+    cards.push(response.json());
+  }
+  const [master, source] = cards as [Ticket, Ticket];
+  const actor = (await admin.request("GET", "/api/v1/me")).json().user.id;
+  await app.db
+    .prepare("INSERT INTO import_ticket_aliases(ticket_id,alias) VALUES(?,?)")
+    .run(source.id, "redirectedaliasneedle");
+  await app.db
+    .prepare("INSERT INTO ticket_redirects(source_id,target_id,created_by,created_at) VALUES(?,?,?,1)")
+    .run(source.id, master.id, actor);
+  const comment = await admin.request(
+    "POST",
+    `/api/v1/tickets/${master.key}/comments`,
+    { body: "commentonlyneedle" },
+    headers,
+  );
+  expect(comment.statusCode, comment.body).toBe(201);
+  const find = async (q: string) => {
+    const response = await admin.request("GET", "/api/v1/search?q=" + encodeURIComponent(q) + "&limit=1");
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json() as SearchResult<TicketSummary>;
+  };
+  for (const term of ["дергается", "%_!", "commentonlyneedle", "redirectedaliasneedle"]) {
+    const result = await find("text ~ " + JSON.stringify(term));
+    expect(result.total, term).toBe(1);
+    expect(
+      result.items.map((x) => x.id),
+      term,
+    ).toEqual([master.id]);
+  }
+  expect((await find('text ~ "дергается" and key = "' + source.key + '"')).items.map((x) => x.id)).toEqual([master.id]);
+  expect((await find('text ~ "дергается" and key != "' + master.key + '"')).total).toBe(0);
+  await app.db.prepare("UPDATE ticket_comments SET deleted_at=1 WHERE id=?").run(comment.json().id);
+  expect((await find('text ~ "commentonlyneedle"')).total).toBe(0);
+});

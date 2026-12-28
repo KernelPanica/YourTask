@@ -260,7 +260,7 @@ describe("settings and bulk edit", () => {
     expect(screen.getByRole("checkbox", { name: /^Смена статуса/ })).toBeEnabled();
   });
 
-  test("search results: select all → status for everyone in one bulk request", async () => {
+  test("search results: explicit page selection → reviewed status package → one atomic confirmation", async () => {
     let body: Record<string, unknown> | null = null;
     const summary = (key: string, title: string) => ({
       id: `id-${key}`,
@@ -298,18 +298,68 @@ describe("settings and bulk edit", () => {
       "GET /api/v1/filters": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/ticket-types": () => ({ status: 200, body: { items: [] } }),
       "GET /api/v1/people": () => ({ status: 200, body: { items: [] } }),
-      "POST /api/v1/tickets/bulk": (init) => {
+      "POST /api/v1/consolidation/capabilities": () => ({
+        status: 200,
+        body: {
+          count: 2,
+          maximum: 200,
+          selectionDigest: "a".repeat(64),
+          items: [summary("AOS-1", "Первая"), summary("AOS-2", "Вторая")],
+          statusGroups: [
+            {
+              id: "tasks",
+              name: "Production tasks",
+              keys: ["AOS-1", "AOS-2"],
+              statuses: [{ name: "To Do", category: "queue", outcomes: [] }],
+            },
+          ],
+          editRights: { edit: false, status: true, assign: false, dates: false },
+          allowed: {
+            edit: true,
+            transfer: false,
+            merge: false,
+            clone: false,
+            parents: false,
+            archive: false,
+            unarchive: false,
+            trash: false,
+            restore: false,
+          },
+        },
+      }),
+      "POST /api/v1/consolidation/preview": (init) => {
         body = JSON.parse(String(init?.body));
-        return { status: 200, body: { items: [{}, {}] } };
+        return {
+          status: 200,
+          body: {
+            id: "status-package",
+            count: 2,
+            affected: 2,
+            items: [
+              { ...summary("AOS-1", "Первая"), version: 1 },
+              { ...summary("AOS-2", "Вторая"), version: 1 },
+            ],
+          },
+        };
       },
+      "POST /api/v1/consolidation/status-package/confirm": () => ({
+        status: 200,
+        body: { id: "status-package", keys: ["AOS-1", "AOS-2"], undoAvailable: true },
+      }),
     });
     renderApp("/search?q=type%20%3D%20task");
-    const bar = await screen.findByRole("form", { name: "Массовая правка выбранного" });
     await screen.findByText("Вторая");
-    fireEvent.click(within(bar).getByRole("checkbox"));
-    fireEvent.change(within(bar).getByLabelText("Статус"), { target: { value: "To Do" } });
-    fireEvent.click(within(bar).getByRole("button", { name: "Изменить выбранные (2)" }));
-    await waitFor(() => expect(body).toEqual({ keys: ["AOS-1", "AOS-2"], status: "To Do" }));
-    expect(await screen.findByText(/Изменено тикетов: 2/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Добавить текущую страницу" }));
+    fireEvent.click(await screen.findByText("Проверенный пакет: перенос, дубли и восстановление"));
+    fireEvent.change(await screen.findByLabelText("Production tasks (2)"), { target: { value: "To Do" } });
+    expect(body).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Предпросмотр пакета" }));
+    const confirm = await screen.findByRole("button", { name: "Подтвердить именно этот пакет" });
+    expect(body).toMatchObject({
+      selection: { keys: ["AOS-1", "AOS-2"], expectedDigest: "a".repeat(64) },
+      action: { kind: "edit", statusTargets: [{ keys: ["AOS-1", "AOS-2"], status: "To Do" }] },
+    });
+    fireEvent.click(confirm);
+    expect(await screen.findByText("Пакет выполнен: 2")).toBeInTheDocument();
   });
 });

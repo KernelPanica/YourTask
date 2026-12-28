@@ -640,3 +640,35 @@ describe("rollup settings of a type (YT-10)", () => {
     expect((await get<Ticket>(admin, `/api/v1/tickets/${epic.key}`)).body.rollup.progress).toBeNull();
   });
 });
+
+test("filtered tree and table share TQL membership and promote matching children without exposing parents", async () => {
+  const { create, link } = await kit();
+  const parent = await create("Unmatched parent");
+  const child = await create("Selection marker child");
+  const other = await create("Selection marker root");
+  await link(child.key, parent.key);
+  const q = encodeURIComponent('text ~ "Selection marker"');
+  const table = await get<{ items: TicketSummary[] }>(admin, `/api/v1/tickets?spaceId=space-production&q=${q}`);
+  const filtered = await get<TicketTree>(admin, `/api/v1/tree?spaceId=space-production&q=${q}`);
+  expect(filtered.status, JSON.stringify(filtered.body)).toBe(200);
+  const keys = Object.values(filtered.body.nodes)
+    .flatMap((node) => (node.available ? [node.key] : []))
+    .sort();
+  expect(keys).toEqual(table.body.items.map((item) => item.key).sort());
+  expect(keys).toEqual([child.key, other.key].sort());
+  expect(filtered.body.roots).toContain(child.id);
+  expect(JSON.stringify(filtered.body)).not.toContain(parent.key);
+  const empty = await get<TicketTree>(
+    admin,
+    `/api/v1/tree?spaceId=space-production&q=${encodeURIComponent('key = "AOS-999999"')}`,
+  );
+  expect(empty.body).toEqual({ nodes: {}, roots: [], children: {} });
+});
+test("tree rejects invalid TQL using the same structured error as table", async () => {
+  const response = await get(
+    admin,
+    `/api/v1/tree?spaceId=space-production&q=${encodeURIComponent('unknownField = "value"')}`,
+  );
+  expect(response.status).toBe(400);
+  expect(response.body.code).toBe("tql_invalid");
+});
