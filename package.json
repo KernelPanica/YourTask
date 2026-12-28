@@ -21,7 +21,7 @@
     "format:check": "prettier --check .",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
-    "test:e2e": "playwright test",
+    "test:e2e": "node e2e/run.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test",
     "import:taiga": "npm run import:taiga --workspace @yourtask/api --",
     "sdk:check": "node vendor/contracts/check-sdk-sources.mjs"
