@@ -37,9 +37,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build product image once
-        run: docker build --tag local/product-base:release .
+        env:
+          VITE_YOURTASK_FIRST_SSO_ORIGIN: ${{ vars.VITE_YOURTASK_FIRST_SSO_ORIGIN }}
+        run: docker build --build-arg VITE_YOURTASK_FIRST_SSO_ORIGIN --tag local/product-base:release .
       - name: Build the PostgreSQL and Redis workspace base
-        run: docker build --build-arg YWS_DATABASE_TYPE=postgres --build-arg YWS_SESSION_TYPE=redis --build-arg YWS_CACHE_TYPE=redis --tag local/product-workspace:release .
+        env:
+          VITE_YOURTASK_FIRST_SSO_ORIGIN: ${{ vars.VITE_YOURTASK_FIRST_SSO_ORIGIN }}
+        run: docker build --build-arg VITE_YOURTASK_FIRST_SSO_ORIGIN --build-arg YWS_DATABASE_TYPE=postgres --build-arg YWS_SESSION_TYPE=redis --build-arg YWS_CACHE_TYPE=redis --tag local/product-workspace:release .
       - name: Build and publish three product variants
         env:
           SHA: ${{ github.sha }}

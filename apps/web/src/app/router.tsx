@@ -1,6 +1,7 @@
 import { ticketBackground, TicketDrawer } from "./TicketDrawer";
 import { useSessionHeartbeat } from "./useSessionHeartbeat";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { firstVisitSignIn, firstVisitSsoEnabled } from "./firstVisitSso";
 import { isTaskLoginScreen } from "@yourtask/contracts";
 import { safeLoginReturn } from "@yourworkspace/client/return-path";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
@@ -122,6 +123,15 @@ function ProductRoutes() {
   useProfileAppearance();
   const location = useLocation();
   const me = useMe();
+  const [entryChecked, setEntryChecked] = useState(() => !firstVisitSsoEnabled());
+  const checking = useRef(false);
+  useEffect(() => {
+    if (entryChecked || checking.current || !me.isSuccess) return;
+    checking.current = true;
+    const start = firstVisitSignIn(!!me.data, location);
+    if (start) window.location.replace(start);
+    else setEntryChecked(true);
+  }, [entryChecked, me.isSuccess, me.data, location]);
   const background =
     me.data && me.data.hasWorkspaceAccess !== false && !me.isError ? ticketBackground(location) : undefined;
   const path = background?.pathname ?? location.pathname;
@@ -135,6 +145,7 @@ function ProductRoutes() {
     }
     previous.current = path;
   }, [path, navigation, location.hash]);
+  if (!entryChecked && !me.isError) return <Loading />;
   return (
     <Suspense fallback={<Loading />}>
       <Routes location={background ?? location}>

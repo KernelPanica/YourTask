@@ -8,6 +8,7 @@ RUN mkdir /selected-tools && for tool in pg_dump pg_restore psql createdb dropdb
 
 FROM node:24-trixie-slim AS build
 WORKDIR /app
+ARG VITE_YOURTASK_FIRST_SSO_ORIGIN=""
 ARG YWS_PALETTE
 ARG YWS_COLOR_MODE
 ARG YWS_CACHE_TYPE
