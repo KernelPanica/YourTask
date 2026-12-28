@@ -1,25 +1,21 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import type { FastifyInstance } from "fastify";
 import type { Ticket, Board, TicketType, TicketField, StatusScheme } from "@yourtask/contracts";
-import { createApp as createDashApp } from "../../YourDash/server/index";
-import { createDelegation } from "../../YourDash/server/delegation";
 
 let task: FastifyInstance, dash: FastifyInstance;
-const directory = mkdtempSync(join(tmpdir(), "aos-st11-"));
+let directory: string;
+let withDash = false;
 const taskURL = "http://127.0.0.1:17476",
   dashURL = "http://127.0.0.1:17477";
-test.beforeAll(async () => {
-  for (const name of Object.keys(process.env))
-    if (name.startsWith("YOURTASK_") || name.startsWith("YOURSPACE_")) delete process.env[name];
-  process.env.NODE_ENV = "development";
-  process.env.YOURTASK_PROFILE = "development";
-  process.env.YOURTASK_DATABASE_PATH = join(directory, "task.db");
-  process.env.YOURTASK_PUBLIC_URL = taskURL;
-  process.env.YOURTASK_LOG_LEVEL = "warn";
+// The ordinary Task suite owns its server even when the root config starts another fixture.
+test.use({ baseURL: taskURL });
+test.beforeAll(async ({}, testInfo) => {
+  directory = mkdtempSync(join(tmpdir(), "aos-st11-"));
+  withDash = testInfo.project.metadata.st11Dash === true;
   const signer = generateKeyPairSync("ed25519"),
     keyFile = join(directory, "synthetic-dash-key.pem");
   writeFileSync(keyFile, signer.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
@@ -27,7 +23,14 @@ test.beforeAll(async () => {
   const { loadConfig } = await import("../apps/api/dist/config.js");
   task = await createApp({
     config: {
-      ...loadConfig(),
+      ...loadConfig({
+        NODE_ENV: "development",
+        YOURTASK_PROFILE: "development",
+        YOURTASK_DATABASE_PATH: join(directory, "task.db"),
+        YOURTASK_PUBLIC_URL: taskURL,
+        YOURTASK_LOG_LEVEL: "warn",
+        YOURTASK_ATTACHMENTS_PATH: join(directory, "attachments"),
+      }),
       yourDashDelegationPublicKey: signer.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
     },
     webRoot: resolve("apps/web/dist"),
@@ -38,6 +41,11 @@ test.beforeAll(async () => {
     )
     .run();
   await task.listen({ host: "127.0.0.1", port: 17476 });
+  if (!withDash) return;
+  // Resolve sibling sources only for the explicit cross-service project.
+  const dashSource = "../../YourDash/server/";
+  const { createApp: createDashApp } = await import(dashSource + "index");
+  const { createDelegation } = await import(dashSource + "delegation");
   const config = {
     origin: dashURL,
     issuer: "https://synthetic-space.invalid",
@@ -64,8 +72,15 @@ test.beforeAll(async () => {
   await dash.listen({ host: "127.0.0.1", port: 17477 });
 });
 test.afterAll(async () => {
-  await dash?.close();
-  await task?.close();
+  try {
+    await dash?.close();
+  } finally {
+    try {
+      await task?.close();
+    } finally {
+      if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  }
 });
 async function api<T>(page: Page, method: string, path: string, data?: unknown): Promise<T> {
   const me = await (await page.request.get("/api/v1/me")).json();
@@ -96,13 +111,15 @@ async function shot(page: Page, name: string, width: number) {
   if (name === "unsaved-error")
     await page.getByRole("button", { name: "Use current version", exact: true }).scrollIntoViewIfNeeded();
   if (name === "sprint-close") await page.locator(".board-sprints__close").scrollIntoViewIfNeeded();
-  const out = resolve("../engineering/output/aos-acceptance");
+  const out = withDash
+    ? resolve(process.env.AOS_REVIEW_DIR ?? "../engineering/output/aos-acceptance")
+    : test.info().outputPath("screenshots");
   mkdirSync(out, { recursive: true });
   await page.screenshot({ path: join(out, `task-st11-${name}-${width}.png`) });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 }
 
-test("500 rows retain table state, ACL and errors; sprint snapshots reach Dash over real delegated HTTP", async ({
+test("500 rows retain table state, ACL and errors; sprint snapshots remain immutable", async ({
   page: admin,
   browser,
   baseURL,
@@ -399,32 +416,36 @@ test("500 rows retain table state, ACL and errors; sprint snapshots reach Dash o
       version: changed.version,
       title: "Changed after sprint close",
     });
-    const dashPage = await browser.newPage({ viewport: { width: 1366, height: 900 } });
-    await dashPage.context().addCookies([{ name: "yourdash", value: "synthetic", url: dashURL }]);
-    // This fixture represents a returning user; persist a skipped tour through its ordinary CSRF-protected API.
-    const tour = await (await dashPage.request.get(dashURL + "/api/me/product-tour")).json();
-    for (const action of ["visit", "outcome"]) {
-      const visited = await dashPage.request.post(`${dashURL}/api/me/product-tour/${action}`, {
-        headers: { origin: dashURL },
-        data: { csrfToken: tour.csrfToken, ...(action === "outcome" ? { outcome: "skipped" } : {}) },
-      });
-      expect(visited.ok()).toBeTruthy();
+    const reread = await api<typeof report>(admin, "GET", `/api/v1/boards/${board.id}/sprints/report`);
+    expect(reread.items.find((item) => item.id === first.id)).toEqual(first);
+    if (withDash) {
+      const dashPage = await browser.newPage({ viewport: { width: 1366, height: 900 } });
+      await dashPage.context().addCookies([{ name: "yourdash", value: "synthetic", url: dashURL }]);
+      // This fixture represents a returning user; persist a skipped tour through its ordinary CSRF-protected API.
+      const tour = await (await dashPage.request.get(dashURL + "/api/me/product-tour")).json();
+      for (const action of ["visit", "outcome"]) {
+        const visited = await dashPage.request.post(`${dashURL}/api/me/product-tour/${action}`, {
+          headers: { origin: dashURL },
+          data: { csrfToken: tour.csrfToken, ...(action === "outcome" ? { outcome: "skipped" } : {}) },
+        });
+        expect(visited.ok()).toBeTruthy();
+      }
+      await dashPage.goto(dashURL + "/dash");
+      await dashPage.getByRole("button", { name: /^(Спринты|Sprints)$/ }).click();
+      const outcomes = dashPage.getByRole("region", { name: /Итоги спринтов|Sprint outcomes/ });
+      await outcomes.getByLabel(/Завершённый спринт|Closed sprint/).selectOption(first.id);
+      await expect(outcomes.getByRole("heading", { name: "ST11 first", exact: true })).toBeVisible();
+      await expect(outcomes.locator("li")).toHaveCount(3);
+      await expect(outcomes).not.toContainText("Changed after sprint close");
+      const downstream = await (await dashPage.request.get(dashURL + "/api/yourtask/sprints")).json();
+      expect(downstream.items.find((item: { id: string }) => item.id === first.id)).toEqual(first);
+      for (const width of [1366, 390]) {
+        await dashPage.setViewportSize({ width, height: 900 });
+        await outcomes.scrollIntoViewIfNeeded();
+        await shot(dashPage, "dash-outcomes", width);
+      }
+      await dashPage.close();
     }
-    await dashPage.goto(dashURL + "/dash");
-    await dashPage.getByRole("button", { name: /^(Спринты|Sprints)$/ }).click();
-    const outcomes = dashPage.getByRole("region", { name: /Итоги спринтов|Sprint outcomes/ });
-    await outcomes.getByLabel(/Завершённый спринт|Closed sprint/).selectOption(first.id);
-    await expect(outcomes.getByRole("heading", { name: "ST11 first", exact: true })).toBeVisible();
-    await expect(outcomes.locator("li")).toHaveCount(3);
-    await expect(outcomes).not.toContainText("Changed after sprint close");
-    const downstream = await (await dashPage.request.get(dashURL + "/api/yourtask/sprints")).json();
-    expect(downstream.items.find((item: { id: string }) => item.id === first.id)).toEqual(first);
-    for (const width of [1366, 390]) {
-      await dashPage.setViewportSize({ width, height: 900 });
-      await outcomes.scrollIntoViewIfNeeded();
-      await shot(dashPage, "dash-outcomes", width);
-    }
-    await dashPage.close();
     writeFileSync(
       test.info().outputPath("st11-proof.json"),
       JSON.stringify(
@@ -433,8 +454,7 @@ test("500 rows retain table state, ACL and errors; sprint snapshots reach Dash o
           timings,
           tableWidths: [1366, 390],
           sprint: first,
-          dashMatchesTask: true,
-          temporaryDirectory: directory,
+          dashMatchesTask: withDash,
         },
         null,
         2,

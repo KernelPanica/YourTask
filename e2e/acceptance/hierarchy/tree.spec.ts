@@ -14,7 +14,7 @@ async function enter(page: Page) {
   await page.getByRole("button", { name: "Войти / Sign in" }).click();
   await page.getByLabel("Код / Code").fill("123456");
   await page.getByRole("button", { name: "Подтвердить / Verify" }).click();
-  await expect(page.getByRole("heading", { name: "Пространства" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Начать работу", exact: true })).toBeVisible();
   const me = await page.request.get("/api/v1/me");
   expect(me.ok()).toBe(true);
   const { csrfToken } = (await me.json()) as { csrfToken: string };
