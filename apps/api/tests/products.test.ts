@@ -28,15 +28,21 @@ describe("site switcher list", () => {
     ["unconfigured", true, "", "", undefined],
     ["same origin", true, "http://localhost:3000", "", undefined],
     ["invalid discovery address", true, "no address", "", undefined],
-  ] as const)("product navigation uses Dash only with a working configuration (%s)", async (_, delegated, url, override, target) => {
-    app = await createTestApp(
-      { ...(delegated ? { yourDashDelegationPublicKey: key } : {}), siteUrls: override ? { yourdash: override } : {} },
-      { productsFetch: answer([site("yourdash", "YourDash", url)]) },
-    );
-    const response = await app.inject({ method: "GET", url: "/api/v1/products" });
-    expect(response.statusCode).toBe(200);
-    expect(response.json().productWorkspace).toBe(target);
-  });
+  ] as const)(
+    "product navigation uses Dash only with a working configuration (%s)",
+    async (_, delegated, url, override, target) => {
+      app = await createTestApp(
+        {
+          ...(delegated ? { yourDashDelegationPublicKey: key } : {}),
+          siteUrls: override ? { yourdash: override } : {},
+        },
+        { productsFetch: answer([site("yourdash", "YourDash", url)]) },
+      );
+      const response = await app.inject({ method: "GET", url: "/api/v1/products" });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().productWorkspace).toBe(target);
+    },
+  );
 
   test("YourSpace is first, the others A→Z, even if YourSpace sent another order; sites without an address are left out", async () => {
     app = await createTestApp(

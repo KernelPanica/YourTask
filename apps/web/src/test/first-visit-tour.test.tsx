@@ -21,10 +21,16 @@ function Tour({ viewer = me }: { viewer?: Me }) {
           <div className="board-settings__form">
             <input />
           </div>
-          <div className="query-editor__modes"><button>Board text</button></div>
+          <div className="query-editor__modes">
+            <button>Board text</button>
+          </div>
           <div className="search-page">
-            <div className="query-editor__modes"><button>Search text</button></div>
-            <div className="search-save"><input /></div>
+            <div className="query-editor__modes">
+              <button>Search text</button>
+            </div>
+            <div className="search-save">
+              <input />
+            </div>
           </div>
           <button data-testid="onboarding-replay-tour">Replay</button>
           <FirstVisitTour me={viewer} />

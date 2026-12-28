@@ -256,7 +256,11 @@ const markdownComponents: Components = {
  * Mentions are expanded only in prose and only from the viewer's resolved records.
  */
 export type PreviewProps = { source: string; mentions?: MarkdownMentions | undefined };
-export function MarkdownPreview({ source, mentions, rehypePlugins = [] }: PreviewProps & Pick<Options, "rehypePlugins">) {
+export function MarkdownPreview({
+  source,
+  mentions,
+  rehypePlugins = [],
+}: PreviewProps & Pick<Options, "rehypePlugins">) {
   const { t } = useI18n();
   function remarkMentions() {
     return (tree: unknown) => {

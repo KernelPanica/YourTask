@@ -34,8 +34,8 @@ export const transitionChangesSchema = {
       properties: {
         assigneeIds: { type: "array", maxItems: 50, items: { type: "string", maxLength: 64 } },
         customerId: { type: ["string", "null"], maxLength: 64 },
-              customerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
-              reviewerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
+        customerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
+        reviewerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
         testerId: { type: ["string", "null"], maxLength: 64 },
         watcherIds: { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
       },
