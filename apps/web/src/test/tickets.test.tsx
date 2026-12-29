@@ -138,6 +138,43 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket card", () => {
+  test.each(["comment-later", "comment-absent"])(
+    "restores only the requested comment after loading %s",
+    async (anchor) => {
+      const scroll = vi.fn();
+      const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+      try {
+        api({
+          "GET /api/v1/tickets/AOS-7/comments": () => ({
+            status: 200,
+            body: {
+              items: ["first", "later"].map((id) => ({
+                id,
+                body: "Комментарий " + id,
+                authorName: "Автор",
+                mentions: { people: [], tickets: [] },
+                createdAt: ticket.createdAt,
+              })),
+            },
+          }),
+        });
+        renderApp("/tickets/AOS-7?tab=comments#" + anchor);
+        const target = (await screen.findByText("Комментарий later")).closest("li")!;
+        expect(target.id).toBe("comment-later");
+        if (anchor === target.id) {
+          await waitFor(() => expect(scroll.mock.contexts).toContain(target));
+          expect(scroll.mock.contexts.filter((item) => item === target)).toHaveLength(1);
+        } else {
+          expect(scroll.mock.contexts).not.toContain(target);
+        }
+      } finally {
+        if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+        else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    },
+  );
+
   test("copies the canonical ticket URL for a read-only reader and restores menu focus", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");

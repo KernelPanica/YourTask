@@ -276,11 +276,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         await db
           .prepare("INSERT INTO ticket_rework(ticket_id,feature_id,found_in) VALUES (?,?,?)")
           .run(created.id, feature.id, foundIn);
-        await db
-          .prepare(
-            "INSERT INTO ticket_rework(ticket_id,owner_id) VALUES (?,?) ON CONFLICT(ticket_id) DO UPDATE SET owner_id=excluded.owner_id",
-          )
-          .run(feature.id, owner);
+        // Reporting a bug does not constitute a manual feature owner assignment.
         await forEachSeries(reviewersOf(feature), async (reviewer, position) => {
           await db
             .prepare("INSERT INTO ticket_people(ticket_id,user_id,role,position) VALUES (?,?,'tester',?)")

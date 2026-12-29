@@ -32,8 +32,8 @@ async function send<T>(user: Client, method: string, path: string, body: unknown
   return result.json() as T;
 }
 const ticket = (key: string, who = admin) => get<Ticket>(who, url(key));
-const search = (query: string) =>
-  get<SearchResult<TicketSummary>>(admin, `/api/v1/search?q=${encodeURIComponent(query)}`);
+const search = (query: string, who = admin) =>
+  get<SearchResult<TicketSummary>>(who, `/api/v1/search?q=${encodeURIComponent(query)}`);
 const notes = (who: Client) => get<{ items: AppNotification[] }>(who, "/api/v1/notifications");
 
 async function createStory(inTest: boolean) {
@@ -110,7 +110,13 @@ test("the explicit game-design designation survives renaming and drives rework a
   const ownerId = async () =>
     (await get<{ owner: { id: string } | null }>(admin, `${url(story.key)}/rework`)).owner?.id;
   const matched = async () => (await search("owner = me()")).items.some((t) => t.key === story.key);
-  await send(admin, "PATCH", url(story.key), { version: story.version, people: { customerId: null } }, 200);
+  await send(
+    admin,
+    "PATCH",
+    url(story.key),
+    { version: story.version, people: { customerId: null, assigneeIds: [] } },
+    200,
+  );
   // Neither a matching key nor a display name on a new guild is a grant.
   expect(await ownerId()).toBeUndefined();
   expect(await matched()).toBe(false);
@@ -188,7 +194,7 @@ test("YT-23 reports, decides, rejects in Test, verifies and finishes without mov
   );
   expect(bug).toMatchObject({ statusId: "status-bug-backlog", values: { team: team.id, stream: [stream.id] } });
   expect(bug.people.assignees).toEqual([]);
-  const notified = (await notes(admin)).items.find(({ kind }) => kind === "bug_reported");
+  const notified = (await notes(coder)).items.find(({ kind }) => kind === "bug_reported");
   expect(notified?.entries[0]).toMatchObject({ ticket: { key: bug.key }, feature: { key: story.key } });
 
   const finish = async (status: number) =>
@@ -201,7 +207,7 @@ test("YT-23 reports, decides, rejects in Test, verifies and finishes without mov
     );
   expect(JSON.stringify(await finish(422))).toContain(bug.key);
   const decision = { version: bug.version, decision: "before_acceptance" };
-  await send(coder, "POST", `${url(bug.key)}/rework/decision`, decision, 403);
+  await send(qa, "POST", `${url(bug.key)}/rework/decision`, decision, 403);
   await send<Ticket>(admin, "POST", `${url(bug.key)}/rework/decision`, decision, 200);
   let current = await ticket(bug.key);
   expect(current).toMatchObject({
@@ -216,7 +222,8 @@ test("YT-23 reports, decides, rejects in Test, verifies and finishes without mov
   expect(
     (await search("rework = true and foundIn = test and bugDecision = before_acceptance")).items.map(({ key }) => key),
   ).toContain(bug.key);
-  expect((await search("owner = me()")).items.map(({ key }) => key)).toContain(story.key);
+  expect((await search("owner = me()", coder)).items.map(({ key }) => key)).toContain(story.key);
+  expect((await search("owner = me()")).items.map(({ key }) => key)).not.toContain(story.key);
 
   await send(coder, "POST", `${url(bug.key)}/comments`, { body: "Исправил скачок камеры." }, 201);
   current = await send<Ticket>(
@@ -576,7 +583,6 @@ test("two reviewers retain all-review policy and must reconfirm each submitted f
 
 test("ordinary owner changes bug decisions twice without losing masked historical values", async () => {
   const { story, tester } = await createStory(true);
-  await send(admin, "PUT", `${url(story.key)}/owner`, { version: story.version, ownerId: tester }, 200);
   const { ticket: bug } = await send<{ ticket: Ticket }>(
     qa,
     "POST",
@@ -589,6 +595,16 @@ test("ordinary owner changes bug decisions twice without losing masked historica
     },
     200,
   );
+  // The original assignee is no longer the decision maker, even for an existing bug.
+  const reassigned = await send<Ticket>(
+    admin,
+    "PATCH",
+    url(story.key),
+    { version: (await ticket(story.key)).version, people: { assigneeIds: [tester] } },
+    200,
+  );
+  expect(reassigned.people.owner?.id).toBe(tester);
+  expect(await app.db.prepare("SELECT owner_id FROM ticket_rework WHERE ticket_id=?").get(story.id)).toBeUndefined();
   // Synthetic historical data and masks; no global role or real grant changes.
   await app.db
     .prepare(

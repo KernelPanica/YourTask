@@ -33,6 +33,52 @@ afterEach(async () => {
 const url = () => `/api/v1/tickets/${story.key}`;
 const patch = async (person: Client, body: unknown) => person.request("PATCH", url(), body, await csrf(person));
 
+test("the sole assignee follows A → B in the ticket, test bugs and TQL without a separate owner write", async () => {
+  const second = (await admin.request("GET", "/api/v1/me")).json().user.id;
+  const inMine = async () => {
+    const r = await admin.request("GET", "/api/v1/search?q=" + encodeURIComponent("owner = me()"));
+    expect(r.statusCode, r.body).toBe(200);
+    return r.json().items.some((item: Ticket) => item.key === story.key);
+  };
+  let version = story.version;
+  for (const id of [owner, second]) {
+    const r = await patch(admin, { version, people: { assigneeIds: [id] } });
+    expect(r.statusCode, r.body).toBe(200);
+    const current = r.json<Ticket>();
+    expect(current.people.owner?.id).toBe(id);
+    expect(current.canSetOwner).toBe(false);
+    expect((await admin.request("GET", url())).json().people.owner.id).toBe(id);
+    expect((await admin.request("GET", `${url()}/rework`)).json().owner.id).toBe(id);
+    expect(await inMine()).toBe(id === second);
+    version = current.version;
+  }
+  expect(await app.db.prepare("SELECT owner_id FROM ticket_rework WHERE ticket_id=?").get(story.id)).toBeUndefined();
+  const conflicting = await patch(admin, { version, people: { ownerId: owner } });
+  expect(conflicting.statusCode).toBe(422);
+  expect((await admin.request("GET", url())).json().version).toBe(version);
+});
+
+test("the legacy owner stays a fallback for multiple, inactive or missing assignees", async () => {
+  const second = (await admin.request("GET", "/api/v1/me")).json().user.id;
+  await app.db.prepare("INSERT INTO ticket_rework(ticket_id,owner_id) VALUES (?,?)").run(story.id, second);
+  let version = story.version;
+  for (const assigneeIds of [[owner], [owner, second], [], [owner]]) {
+    const r = await patch(admin, { version, people: { assigneeIds } });
+    expect(r.statusCode, r.body).toBe(200);
+    const saved = r.json<Ticket>();
+    const automatic = assigneeIds.length === 1;
+    expect(saved.people.owner?.id).toBe(automatic ? owner : second);
+    expect(saved.canSetOwner).toBe(!automatic);
+    const mine = await admin.request("GET", "/api/v1/search?q=" + encodeURIComponent("owner = me()"));
+    expect(mine.json().items.some((item: Ticket) => item.key === story.key)).toBe(!automatic);
+    version = saved.version;
+  }
+  await app.db.prepare("UPDATE users SET deactivated_at=1 WHERE id=?").run(owner);
+  expect((await admin.request("GET", url())).json().people.owner.id).toBe(second);
+  const mine = await admin.request("GET", "/api/v1/search?q=" + encodeURIComponent("owner = me()"));
+  expect(mine.json().items.some((item: Ticket) => item.key === story.key)).toBe(true);
+});
+
 test("owner and ordinary properties save in one version with history, assignment notification and rework projection", async () => {
   expect(story.people.owner).toBeNull();
   expect(story.canSetOwner).toBe(true);
