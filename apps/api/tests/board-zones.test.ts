@@ -11,7 +11,13 @@ import {
   type BoardZoneInput,
   type ZoneStatusList,
 } from "@yourtask/contracts";
-import { bindBoardZones, loadZoneStatusCatalog, upgradeZoneColumns, normalizeBoardZones } from "../src/boards/zones.js";
+import {
+  bindBoardZones,
+  copyBoardZones,
+  loadZoneStatusCatalog,
+  upgradeZoneColumns,
+  normalizeBoardZones,
+} from "../src/boards/zones.js";
 
 async function openBoardFixture() {
   const fixture = await createRestartableTestFixture();
@@ -65,6 +71,43 @@ test("legacy stages bind all matching types without changing order and still res
       catalog,
     ),
   ).toThrow();
+});
+
+test("templates retain split columns across different status IDs and space-only statuses on personal copies", () => {
+  const task = { typeId: "t", typeName: "Task", statuses: ["Test", "Local"], statusIds: ["tt", "tl"] };
+  const story = { typeId: "s", typeName: "Story", statuses: ["Test"], statusIds: ["st"] };
+  const source = [task, story];
+  const target = [
+    { ...story, statusIds: ["st2"] },
+    { ...task, statuses: ["Test"], statusIds: ["tt2"] },
+  ];
+  const zones = normalizeBoardZones([
+    {
+      id: "z",
+      name: "Flow",
+      parentId: null,
+      statuses: ["Task only", "Story only", "Local"],
+      bindings: [
+        { label: "Task only", ids: ["tt"], groupLabel: "Test" },
+        { label: "Story only", ids: ["st"], groupLabel: "Test" },
+        { label: "Local", ids: ["tl"] },
+      ],
+    },
+  ]);
+  const shared = copyBoardZones(zones, source, target);
+  expect(shared[0]!.bindings).toEqual([
+    { label: "Task only", ids: ["tt2"], groupLabel: "Test" },
+    { label: "Story only", ids: ["st2"], groupLabel: "Test" },
+  ]);
+  const personal = copyBoardZones(zones, source, target, true);
+  const resolve = zoneKeyResolver(personal);
+  expect(resolve("tl", "Renamed", "t")).toBe("Local");
+  expect(resolve("tt", "Test", "t")).toBe("Task only");
+  expect(resolve("st2", "Test", "s")).toBe("Story only");
+  expect(bindBoardZones(personal, target, true, personal)).toEqual(personal);
+  // A new HTTP request alone cannot make an unknown ID valid.
+  expect(() => bindBoardZones(personal, target, true)).toThrow();
+  expect(zones[0]?.bindings?.[0]?.ids).toEqual(["tt"]);
 });
 
 test("personal split and merge keep the original override names by ID after a base status is renamed", () => {

@@ -179,8 +179,40 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
+@container task-board (max-width: 39rem) {
+  .board-view-presets {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+  .board-view-presets > .board-hierarchy-views:has(> details:not([open])) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: end;
+    gap: var(--space-3);
+  }
+  .board-view-presets .board-hierarchy-views > .ui-field {
+    min-width: 0;
+  }
+}
 .board-hierarchy-views__advanced > .form-row {
   margin-block: var(--space-2);
+}
+.board-selection-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.board-selection-tools > details {
+  flex: 1 1 max-content;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.board-selection-tools > details[open] {
+  flex-basis: 100%;
+}
+.board-selection-tools > .board-pager {
+  margin-inline-start: auto;
 }
 .board-package-selection > summary {
   display: list-item;

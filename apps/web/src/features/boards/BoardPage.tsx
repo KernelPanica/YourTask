@@ -600,38 +600,41 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           onMove={openMoveMenu}
         />
       </div>
-      <details
-        className="board-package-selection"
-        open={packageOpen}
-        onToggle={(event) => setPackageOpen(event.currentTarget.open)}
-      >
-        <summary>
-          {locale === "ru" ? "Выбор карточек" : "Select tickets"}
-          <span className="board-package-selection__count" aria-live="polite">
-            {packageSelection.all
-              ? locale === "ru"
-                ? `Все по фильтру · исключено ${packageSelection.excluded.length}`
-                : `All matching · ${packageSelection.excluded.length} excluded`
-              : `${selectedKeys.length}`}
-          </span>
-        </summary>
-        <div className="board-package-selection__body">
-          {filtered.some(selectable) || selectedKeys.length || packageSelection.all ? (
-            <PackageSelectionBar
-              selection={packageSelection}
-              pageKeys={shown.filter(selectable).map((card) => card.key)}
-              queryAvailable={packageQuery !== undefined}
+      <div className="board-selection-tools">
+        <details
+          className="board-package-selection"
+          open={packageOpen}
+          onToggle={(event) => setPackageOpen(event.currentTarget.open)}
+        >
+          <summary>
+            {locale === "ru" ? "Выбор карточек" : "Select tickets"}
+            <span className="board-package-selection__count" aria-live="polite">
+              {packageSelection.all
+                ? locale === "ru"
+                  ? `Все по фильтру · исключено ${packageSelection.excluded.length}`
+                  : `All matching · ${packageSelection.excluded.length} excluded`
+                : `${selectedKeys.length}`}
+            </span>
+          </summary>
+          <div className="board-package-selection__body">
+            {filtered.some(selectable) || selectedKeys.length || packageSelection.all ? (
+              <PackageSelectionBar
+                selection={packageSelection}
+                pageKeys={shown.filter(selectable).map((card) => card.key)}
+                queryAvailable={packageQuery !== undefined}
+              />
+            ) : null}
+            <BulkActions
+              keys={selectedKeys}
+              query={packageQuery}
+              selectionOverride={packageSelection.selection}
+              parent
+              onClear={packageSelection.clear}
             />
-          ) : null}
-          <BulkActions
-            keys={selectedKeys}
-            query={packageQuery}
-            selectionOverride={packageSelection.selection}
-            parent
-            onClear={packageSelection.clear}
-          />
-        </div>
-      </details>
+          </div>
+        </details>
+        {compact && !inlinePager && <ColumnPager area={scrollArea} count={layout.columns.length} />}
+      </div>
       {board.canEdit && panel === "settings" ? (
         <BoardDrawer
           title={t("board.settings")}
@@ -709,7 +712,6 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         </p>
       ) : null}
 
-      {compact && !inlinePager && <ColumnPager area={scrollArea} count={layout.columns.length} />}
       <div
         className="board-scroll"
         ref={scrollArea}

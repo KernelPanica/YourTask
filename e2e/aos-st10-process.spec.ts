@@ -281,6 +281,7 @@ for (const width of [1366, 390])
     expect(resetTicket.statusId).toBe(resetScheme.statuses.find((s) => s.name === "Backlog")!.id);
     await capture(page, "workflow-default-return", width);
     expect(errors).toEqual([]);
+    mkdirSync(resolve("evidence"), { recursive: true });
     writeFileSync(
       resolve("evidence", `aos-st10-${width}.json`),
       JSON.stringify(

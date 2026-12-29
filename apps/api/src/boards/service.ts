@@ -46,7 +46,7 @@ import { filterForLane, laneMismatch, lanePatch, matchesLane } from "./lane-crea
 import { priorityFromQuery } from "../tickets/tql-compiler.js";
 import { MINE_QUERY, type BoardRow } from "./model.js";
 import { boardRanks } from "./ranks.js";
-import { bindBoardZones, normalizeBoardZones } from "./zones.js";
+import { bindBoardZones, copyBoardZones, normalizeBoardZones } from "./zones.js";
 export { CARD_LIMIT, MINE_QUERY } from "./model.js";
 
 /**
@@ -314,7 +314,11 @@ export function boardService(db: Database, keyPrefix: string) {
       });
     },
 
-    async create(viewer: UserRow, input: BoardInput): Promise<Board> {
+    async create(
+      viewer: UserRow,
+      input: BoardInput,
+      template?: { spaceId: string; zones: BoardZone[] },
+    ): Promise<Board> {
       await validateOptions(input);
       const name = input.name.trim();
       if (!name) throw new AppError(400, "validation_failed", undefined, [{ field: "name", message: "required" }]);
@@ -324,6 +328,15 @@ export function boardService(db: Database, keyPrefix: string) {
           throw new AppError(403, "forbidden", "Creating a space board needs the «Configure space boards» right");
         }
       }
+      const catalog = await schemes.zoneStatuses(viewer, input.spaceId ?? null);
+      const zones = template
+        ? copyBoardZones(
+            normalizeBoardZones(template.zones),
+            template.spaceId === input.spaceId ? catalog : await schemes.zoneStatuses(viewer, template.spaceId),
+            catalog,
+            !input.spaceId,
+          )
+        : bindBoardZones(starterZones(), catalog, !input.spaceId);
       const id = randomUUID();
       const now = Date.now();
       await db
@@ -345,9 +358,7 @@ export function boardService(db: Database, keyPrefix: string) {
           JSON.stringify(input.chips ?? ["type"]),
           JSON.stringify(input.tqlLanes ?? []),
           JSON.stringify(input.tqlChips ?? []),
-          JSON.stringify(
-            bindBoardZones(starterZones(), await schemes.zoneStatuses(viewer, input.spaceId ?? null), !input.spaceId),
-          ),
+          JSON.stringify(zones),
           createdAsTest(viewer),
           viewer.id,
           now,

@@ -72,7 +72,12 @@ export function bindBoardZones(
       for (const binding of zone.bindings ?? [])
         binding.ids.forEach((id, i) => {
           const alias = binding.personal?.[i];
-          if (alias && aliases.get(id)?.typeId === alias.typeId) aliases.set(id, alias);
+          // A template can include a space-only status without a default equivalent.
+          // Only previously verified, server-stored aliases can retain such an ID.
+          if (alias && (!known.has(id) || aliases.get(id)?.typeId === alias.typeId)) {
+            aliases.set(id, alias);
+            known.add(id);
+          }
         });
   }
   const used = new Set<string>();
@@ -99,6 +104,46 @@ export function bindBoardZones(
     });
     return { ...zone, bindings };
   });
+}
+
+/** A copied workflow has fresh status IDs. Match by type and status, never by column position or caption. */
+export function copyBoardZones(
+  zones: BoardZone[],
+  source: Pick<ZoneStatusList, "typeId" | "statuses" | "statusIds">[],
+  target: ZoneStatusList[],
+  personal = false,
+) {
+  const sources = new Map<string, { typeId: string; name: string }>();
+  for (const type of source) {
+    type.statusIds?.forEach((id, i) => sources.set(id, { typeId: type.typeId, name: type.statuses[i]! }));
+  }
+  const equivalents = new Map<string, string>();
+  const targets = new Set<string>();
+  for (const type of target) {
+    type.statusIds?.forEach((id, i) => {
+      targets.add(id);
+      equivalents.set(JSON.stringify([type.typeId, type.statuses[i]]), id);
+    });
+  }
+  const copied = zones.map((zone) => ({
+    ...zone,
+    bindings: (zone.bindings ?? []).flatMap(({ label, groupLabel, ids }) => {
+      const mapped: string[] = [];
+      const aliases: { typeId: string; name: string }[] = [];
+      for (const id of ids) {
+        const status = sources.get(id);
+        if (!status) continue;
+        const match = targets.has(id) ? id : equivalents.get(JSON.stringify([status.typeId, status.name]));
+        if (!match && !personal) continue;
+        mapped.push(match ?? id);
+        aliases.push(status);
+      }
+      return mapped.length
+        ? [{ label, ids: mapped, ...(groupLabel ? { groupLabel } : {}), ...(personal ? { personal: aliases } : {}) }]
+        : [];
+    }),
+  }));
+  return bindBoardZones(copied, target, personal, copied);
 }
 
 /**

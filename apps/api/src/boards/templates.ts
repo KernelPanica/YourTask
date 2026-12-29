@@ -318,8 +318,11 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
           value,
         );
         if (config.schemaVersion !== 1) throw new AppError(409, "conflict", "Unsupported board template version");
-        const board = await boards.create(viewer, { ...config, name: input.name, spaceId: input.spaceId ?? null });
-        await boards.setZones(viewer, board.id, config.zones);
+        const board = await boards.create(
+          viewer,
+          { ...config, name: input.name, spaceId: input.spaceId ?? null },
+          { spaceId: current.space_id, zones: config.zones },
+        );
         await db
           .prepare(
             "INSERT INTO board_template_instances (actor_id,request_id,template_id,fingerprint,board_id,created_at) VALUES (?,?,?,?,?,?)",

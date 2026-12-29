@@ -1,3 +1,4 @@
+import { copyBoardZones } from "../boards/zones.js";
 import { flatMapSeries, mapSeries } from "../db/series.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
@@ -6,6 +7,7 @@ import {
   searchToTql,
   printTql,
   type Board,
+  type BoardZone,
   type Space,
   type StatusScheme,
   type TicketField,
@@ -389,6 +391,12 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
               statuses: scheme.statuses,
             });
           }
+          const sourceStatuses = snapshot.schemes.map((scheme) => ({
+            typeId: scheme.typeId,
+            statuses: scheme.statuses.map((status) => status.name),
+            statusIds: scheme.statuses.map((status) => status.id),
+          }));
+          const targetStatuses = snapshot.boards.length ? await schemes.zoneStatuses(user, spaceId) : [];
           const insertBoard = db.prepare(
             "INSERT INTO boards (id, name, kind, space_id, owner_id, query, lanes, sort, done_days, chips, tql_lanes, tql_chips, zones, is_test, created_by, created_at, updated_at) VALUES (?, ?, 'custom', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           );
@@ -411,7 +419,7 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
               board.chips,
               rebindFilters(board.tql_lanes),
               rebindFilters(board.tql_chips),
-              board.zones,
+              JSON.stringify(copyBoardZones(JSON.parse(board.zones) as BoardZone[], sourceStatuses, targetStatuses)),
               createdAsTest(user),
               user.id,
               now,
