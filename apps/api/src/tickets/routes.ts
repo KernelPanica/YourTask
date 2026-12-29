@@ -71,7 +71,15 @@ const ticketSchema = {
   required: ["id", "key", "number", "spaceId", "typeId", "statusId", "title", "version"],
   properties: {
     id: { type: "string" },
-    key: { type: "string", description: "AOS-N: system-wide, never changes, never reused" },
+    key: { type: "string", description: "System-wide ticket key, never changed or reused" },
+    canSetOwner: { type: "boolean" },
+    reworkAvailable: { type: "boolean" },
+    workflowReview: {
+      type: "object",
+      additionalProperties: false,
+      required: ["required", "skipped"],
+      properties: { required: { type: "boolean" }, skipped: { type: "boolean" } },
+    },
     reviewPolicy: { type: "string", enum: ["any", "all"] },
     historyIncomplete: { type: "boolean" },
     importedEstimateReview: { type: "boolean" },
@@ -107,6 +115,7 @@ const ticketSchema = {
     people: {
       type: "object",
       properties: {
+        owner: { anyOf: [personRefSchema, { type: "null" }] },
         customers: { type: "array", items: personRefSchema },
         reviewers: { type: "array", items: personRefSchema },
         assignees: { type: "array", items: personRefSchema },
@@ -174,7 +183,7 @@ const summarySchema = {
 const keyParams = {
   type: "object",
   required: ["key"],
-  properties: { key: { type: "string", maxLength: 64, description: "Ticket key (AOS-12) or id" } },
+  properties: { key: { type: "string", maxLength: 64, description: "Ticket key (TASK-12) or id" } },
 } as const;
 const version = { type: "integer", minimum: 1 } as const;
 const withVersion = (properties: Record<string, unknown>, required: string[] = []) => ({
@@ -507,6 +516,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
             type: "object",
             additionalProperties: false,
             properties: {
+              ownerId: { type: ["string", "null"], minLength: 1, maxLength: 64 },
               assigneeIds: { type: "array", maxItems: 50, items: { type: "string", maxLength: 64 } },
               customerId: { type: ["string", "null"], maxLength: 64 },
               customerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },

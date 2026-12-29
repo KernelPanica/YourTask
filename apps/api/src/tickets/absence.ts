@@ -2,6 +2,8 @@ import type { UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
 import { visibleSql } from "../directory/common.js";
 import { AppError } from "../errors.js";
+import { viewerAssignments, type AppliedGrant } from "../access/assignments.js";
+import { isApplicationAdministrator } from "../access/policy.js";
 
 export const ABSENCE_REASON = "absence_reason";
 export const ABSENCE_TYPE_ID = "type-absence";
@@ -46,8 +48,17 @@ export async function isAbsencePm(db: Database, managerId: string, personId: str
   );
 }
 
-export async function canManageAbsence(db: Database, viewer: UserRow, personId: string): Promise<boolean> {
-  return viewer.role === "superadmin" || viewer.id === personId || (await isAbsencePm(db, viewer.id, personId));
+export async function canManageAbsence(
+  db: Database,
+  viewer: UserRow,
+  personId: string,
+  grants?: readonly AppliedGrant[],
+): Promise<boolean> {
+  return (
+    viewer.id === personId ||
+    (await isAbsenceAdministrator(db, viewer, grants)) ||
+    (await absenceManagers(db, personId)).includes(viewer.id)
+  );
 }
 
 export async function canReadAbsenceReason(
@@ -62,14 +73,16 @@ export async function canReadAbsenceReason(
 }
 
 export async function absencePeople(db: Database, viewer: UserRow): Promise<string[]> {
+  const administrator = await isAbsenceAdministrator(db, viewer);
   return (
     (await db
       .prepare(
         `SELECT u.id FROM users u WHERE u.deactivated_at IS NULL AND ${visibleSql(viewer, "u.is_test")}
     AND (? OR u.id = ? OR EXISTS (SELECT 1 FROM feature_team_members m JOIN feature_teams t ON t.id = m.team_id
-      WHERE m.user_id = u.id AND t.pm_id = ?)) ORDER BY u.name`,
+      WHERE m.user_id = u.id AND t.pm_id = ?) OR EXISTS (SELECT 1 FROM guild_members m JOIN guilds g ON g.id = m.guild_id
+      WHERE m.user_id = u.id AND g.lead_id = ?)) ORDER BY u.name`,
       )
-      .all(viewer.role === "superadmin" ? 1 : 0, viewer.id, viewer.id)) as { id: string }[]
+      .all(administrator ? 1 : 0, viewer.id, viewer.id, viewer.id)) as { id: string }[]
   ).map(({ id }) => id);
 }
 
@@ -136,4 +149,25 @@ export function validAbsenceCapacityValues(
 }
 export function absenceCapacityFieldKeys(db: Database): string[] {
   return Object.values(capacityFields.get(db) ?? {}).filter((key): key is string => typeof key === "string");
+}
+
+/** Batch actions are reserved for organizational managers; ordinary self-service stays singular. */
+export async function canBatchAbsences(db: Database, viewer: UserRow): Promise<boolean> {
+  if (await isAbsenceAdministrator(db, viewer)) return true;
+  return Boolean(
+    await db
+      .prepare("SELECT id FROM feature_teams WHERE pm_id=? UNION SELECT id FROM guilds WHERE lead_id=? LIMIT 1")
+      .get(viewer.id, viewer.id),
+  );
+}
+
+async function isAbsenceAdministrator(
+  db: Database,
+  viewer: UserRow,
+  grants?: readonly AppliedGrant[],
+): Promise<boolean> {
+  return (
+    viewer.role === "superadmin" ||
+    (grants ?? (await viewerAssignments(db, viewer)).grants).some(isApplicationAdministrator)
+  );
 }

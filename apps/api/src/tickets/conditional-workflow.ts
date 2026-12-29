@@ -112,6 +112,15 @@ export function registerConditionalWorkflow(app: FastifyInstance, db: Database) 
             !["in", "out"].includes(requirement.direction) ||
             (requirement.minCount !== undefined &&
               (!Number.isInteger(requirement.minCount) || requirement.minCount < 1 || requirement.minCount > 10000)) ||
+            (requirement.singleTagged !== undefined &&
+              (typeof requirement.singleTagged !== "string" ||
+                !requirement.singleTagged.trim() ||
+                requirement.singleTagged.length > 60 ||
+                (requirement.minCount ?? 1) !== 1)) ||
+            (requirement.targetTypeId !== undefined &&
+              (typeof requirement.targetTypeId !== "string" ||
+                !requirement.targetTypeId ||
+                requirement.targetTypeId.length > 64)) ||
             (requirement.requiredFields !== undefined &&
               (!Array.isArray(requirement.requiredFields) ||
                 requirement.requiredFields.length > 100 ||
@@ -135,6 +144,7 @@ export function registerConditionalWorkflow(app: FastifyInstance, db: Database) 
                 )))
           )
             throw new AppError(400, "validation_failed", "Choose a link direction and completion fields");
+          if (requirement.targetTypeId !== undefined) await types.visibleType(user, requirement.targetTypeId);
           if (!(await db.prepare("SELECT id FROM link_types WHERE id=?").get(requirement.linkTypeId)))
             throw new AppError(400, "validation_failed", "Choose an existing link type");
         }

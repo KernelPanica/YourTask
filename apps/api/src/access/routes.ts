@@ -1,7 +1,7 @@
 import { scopeJoins, scopeFieldName } from "./assignments.js";
 import { registerRoleRoutes } from "./role-routes.js";
 import { lockAssignments, roleDirectory } from "./directory.js";
-import { isManager, mayAssign, workingRights } from "./policy.js";
+import { isManager, mayAssign, profileCapabilities, workingRights } from "./policy.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
@@ -140,7 +140,7 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
       id: row.id,
       key: row.key,
       name: row.name,
-      rights: json<ProfileRights>(row.rights, {}),
+      rights: profileCapabilities(json<ProfileRights>(row.rights, {}), row.is_system === 1),
       system: row.is_system === 1,
       baseRank: row.base_rank,
       grants: row.grants,
@@ -174,7 +174,7 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
            LEFT JOIN spaces s ON s.id = g.space_id
            ${scopeJoins}
            WHERE ${testScope(viewer, "g.is_test")} AND ${where}
-           ORDER BY lower(s.name), g.created_at`,
+           ORDER BY lower(s.name), g.created_at, g.id`,
         )
         .all(...params)) as GrantRow[]
     ).map((row) => ({

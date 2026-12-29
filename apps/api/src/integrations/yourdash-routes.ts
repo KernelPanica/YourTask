@@ -26,6 +26,7 @@ import {
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import {
   readDelegationPublicKey,
+  delegatedReportExport,
   yourDashReportViewerSubject,
   yourDashViewerSubject,
   yourDashWriteViewerSubject,
@@ -60,6 +61,13 @@ const person = {
     subject: { type: "string" },
     name: { type: "string" },
     membership: { type: "object", additionalProperties: true },
+    spaceMemberships: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { spaceId: { type: "string" }, spaceName: { type: "string" }, current: { type: "boolean" } },
+      },
+    },
     coreMembership: {
       type: "object",
       required: ["spaceId", "spaceName", "current"],
@@ -364,7 +372,13 @@ export const yourDashRoutes: FastifyPluginAsync<{
       return {
         ...result,
         canExportReport:
-          result.items.length === ids.length && canExportReport(tickets.access.isAdmin(ctx), ids, access),
+          result.items.length === ids.length &&
+          canExportReport(
+            tickets.access.isAdmin(ctx) ||
+              delegatedReportExport(request.headers.authorization, key, viewer.yourspaceSubject, false),
+            ids,
+            access,
+          ),
         items: result.items.map((item) => {
           if (item.titleOnly) return item;
           const row = byId.get(item.id);
@@ -540,7 +554,15 @@ export const yourDashRoutes: FastifyPluginAsync<{
         return scheduling.apply(viewer, command.input, command.previewId, command.requestId);
       if (command.action === "dates-undo") return scheduling.undo(viewer, command.operationId);
       if (command.action === "roster-export") return rosterExport(db, tickets, viewer, command);
-      if (command.action === "export") return exportSelection(db, tickets, tql, viewer, command.q);
+      if (command.action === "export")
+        return exportSelection(
+          db,
+          tickets,
+          tql,
+          viewer,
+          command.q,
+          delegatedReportExport(request.headers.authorization, key, viewer.yourspaceSubject, true),
+        );
       if (command.action === "field")
         return editing.setField(viewer, command.key, command.version, command.fieldKey, command.value);
       if (command.action === "transition")

@@ -79,6 +79,7 @@ test("SQLite dry-run report reconciles explicit missing source records and roadm
       config,
       JSON.stringify({
         namespace: "reconciliation-fixture",
+        profile: "aos-legacy",
         statusMap: { General: { Backlog: "Backlog", Creation: "Creation" } },
       }),
     );

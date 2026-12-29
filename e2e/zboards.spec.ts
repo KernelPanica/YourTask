@@ -416,7 +416,7 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   await moving.dragTo(cellOf(moving, "Тест"));
   await expect(cellOf(cardOf(page, "Скрипт смены камеры"), "Тест")).toContainText("Скрипт смены камеры");
   const testing = cardOf(page, "Скрипт смены камеры");
-  const cameraKey = await testing.getByRole("link", { name: /^AOS-\d+$/ }).innerText();
+  const cameraKey = await testing.getByRole("link", { name: /^TASK-\d+$/ }).innerText();
   await api(annaPage, "POST", `/api/v1/tickets/${cameraKey}/comments`, { body: "Проверено тестировщиком." });
   await testing.dragTo(cellOf(testing, "Готово"));
   await expect(cellOf(cardOf(page, "Скрипт смены камеры"), "Готово")).toContainText("Выполнено");

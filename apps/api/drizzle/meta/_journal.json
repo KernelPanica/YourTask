@@ -491,6 +491,34 @@
       "when": 1797900021000,
       "tag": "0070_automation_schedule_retries",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "6",
+      "when": 1798500000000,
+      "tag": "0071_status_load",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "6",
+      "when": 1798500001000,
+      "tag": "0072_portable_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1798500002000,
+      "tag": "0073_linked_product_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1798500003000,
+      "tag": "0074_workflow_bindings",
+      "breakpoints": true
     }
   ]
 }

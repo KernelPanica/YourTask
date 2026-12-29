@@ -1,3 +1,4 @@
+import { workflowTypeBindings, workflowFieldKey } from "./workflow-bindings.js";
 import {
   readDescriptionSection,
   writeDescriptionSection,
@@ -10,6 +11,7 @@ import type { accessService } from "../access/service.js";
 import { forbidden } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
+import { requireVisiblePeople } from "../directory/common.js";
 import { AppError } from "../errors.js";
 import { notifier } from "../notifications/service.js";
 import { canonicalTags } from "../tags/service.js";
@@ -26,6 +28,7 @@ import {
   validateAbsencePeriod,
 } from "./absence.js";
 import { basicEdits, rejectFrozenRequirements } from "./basic-edits.js";
+import { historyService } from "./history.js";
 import { sharedTeams } from "./shared-meta.js";
 
 import type { TicketMutation } from "./ticket-mutation.js";
@@ -177,9 +180,12 @@ export function ticketEditing(
       sets.push(["blocked", Number(patch.blocked)], ["blocked_reason", patch.blocked ? reason : null]);
     }
     if (patch.values !== undefined) {
+      const config = (await workflowTypeBindings(db, current.type_id)).config;
+      const decisionKey = await workflowFieldKey(db, current.type_id, config.decision?.fieldId);
       if (
-        patch.values.bug_decision !== undefined &&
-        patch.values.bug_decision !== before.values.bug_decision &&
+        decisionKey &&
+        patch.values[decisionKey] !== undefined &&
+        patch.values[decisionKey] !== before.values[decisionKey] &&
         (await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(current.id))
       ) {
         throw new AppError(403, "forbidden", "Use the feature owner's bug decision action");
@@ -286,12 +292,48 @@ export function ticketEditing(
           previousReviewers.map((person) => person.id),
         )
       : undefined;
+    let ownerBefore: string | null = null;
+    if (peoplePatch?.ownerId !== undefined) {
+      requireRight(acc, "edit");
+      const feature = await get(viewer, current.id);
+      if (feature.people.owner === undefined)
+        throw new AppError(422, "validation_failed", "Only stories have a feature owner");
+      if (!feature.canSetOwner)
+        throw new AppError(403, "forbidden", "Editing this feature is required to change its owner");
+      if (peoplePatch.ownerId) {
+        await requireVisiblePeople(db, viewer, [peoplePatch.ownerId], "people.ownerId");
+        if (!(await db.prepare("SELECT 1 FROM users WHERE id=? AND deactivated_at IS NULL").get(peoplePatch.ownerId)))
+          throw new AppError(422, "validation_failed", "Choose an active feature owner");
+      }
+      ownerBefore = feature.people.owner?.id ?? null;
+    }
     const assignedBefore = new Set(ids("assignees"));
     await bump(current, viewer, sets, before, patch.wipOverride?.reason, async () => {
       if (assignees) await writePeople(current.id, "assignee", assignees);
       if (watchers) await writePeople(current.id, "watcher", watchers);
       if (customer) await writePeople(current.id, "customer", customer);
       if (tester) await writePeople(current.id, "tester", tester);
+      if (peoplePatch?.ownerId !== undefined) {
+        await db
+          .prepare(
+            "INSERT INTO ticket_rework(ticket_id,owner_id) VALUES (?,?) ON CONFLICT(ticket_id) DO UPDATE SET owner_id=excluded.owner_id",
+          )
+          .run(current.id, peoplePatch.ownerId);
+        const historyValue = async (id: string | null) => {
+          if (!id) return null;
+          const person = (await db.prepare("SELECT name FROM users WHERE id=?").get(id)) as
+            | { name: string }
+            | undefined;
+          return { raw: id, text: person?.name ?? id };
+        };
+        await historyService(db).record(current.id, mutation.actorOf(viewer), [
+          {
+            field: "owner",
+            from: await historyValue(ownerBefore),
+            to: await historyValue(peoplePatch.ownerId),
+          },
+        ]);
+      }
     });
     // Назначение (R-2.27): только тем, кого добавили.
     const added = (assignees ?? []).filter((id) => !assignedBefore.has(id));

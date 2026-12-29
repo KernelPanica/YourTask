@@ -3,6 +3,7 @@ import type { UserRow } from "../auth/sessions.js";
 import type { TicketService } from "../tickets/service.js";
 import { designLeads } from "../tickets/design-leads.js";
 import { ABSENCE_TYPE_ID } from "../tickets/absence.js";
+import { planning, calendarPeriods, scheduleTeams } from "./planning-settings.js";
 import { calendarCapacity, workloadCapacityConfiguration } from "./workload-capacity.js";
 export type AvailabilityImpact = {
   key: string;
@@ -19,6 +20,8 @@ export type AvailabilityImpact = {
 export async function roadmapAvailability(db: Database, tickets: TicketService, viewer: UserRow, keys: string[]) {
   const validDay = (v: string) =>
     /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
+  const { schedules } = await planning(db);
+  const scheduleCache = new Map<string, ReturnType<typeof calendarPeriods>>();
   const config = workloadCapacityConfiguration(db),
     impacts: AvailabilityImpact[] = [],
     revisions: unknown[] = [];
@@ -93,7 +96,12 @@ export async function roadmapAvailability(db: Database, tickets: TicketService, 
         | undefined;
       if (config && !identity.personName && person?.name) identity.personName = person.name;
       const calendar = person?.yourspace_subject ? config?.calendars?.[person.yourspace_subject] : undefined;
-      revisions.push([key, actor.role, actor.id, person, calendar]);
+      if (!scheduleCache.has(actor.id)) {
+        const teams = await scheduleTeams(db, [actor.id], schedules);
+        scheduleCache.set(actor.id, calendarPeriods(schedules, actor.id, teams.get(actor.id) ?? [], calendar));
+      }
+      const history = scheduleCache.get(actor.id)!;
+      revisions.push([key, actor.role, actor.id, person, calendar, history]);
       if (!t.startDate || !t.endDate || !validDay(t.startDate) || !validDay(t.endDate) || t.startDate > t.endDate) {
         impacts.push({ ...identity, state: "unknown" });
         continue;
@@ -165,7 +173,15 @@ export async function roadmapAvailability(db: Database, tickets: TicketService, 
       const hours =
         unknown || !person || "availabilityHours" in masks || "timezone" in masks
           ? null
-          : calendarCapacity(calendar, person.availability_hours, person.timezone, periods, t.startDate, t.endDate);
+          : calendarCapacity(
+              calendar,
+              person.availability_hours,
+              person.timezone,
+              periods,
+              t.startDate,
+              t.endDate,
+              history,
+            );
       const common = {
         ...identity,
         ...(periods.length ? { periods } : {}),

@@ -120,6 +120,12 @@ export async function memberships(db: Database, userId?: string) {
   return get;
 }
 
+export async function viewerAssignments(db: Database, viewer: { id: string; isTest: boolean }) {
+  const membership = (await memberships(db, viewer.id))(viewer.id);
+  const grants = subjectGrants(await assignments(db, viewer.isTest, viewer.id), viewer.id, membership);
+  return { membership, grants };
+}
+
 export function subjectGrants(all: readonly Assignment[], userId: string, m: Membership): AppliedGrant[] {
   const result: AppliedGrant[] = [];
   for (const entry of all) {

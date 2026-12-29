@@ -109,6 +109,7 @@ export interface User {
 }
 
 export interface Me {
+  ticketKeyPrefix?: string;
   canEditTicketTypes?: boolean;
   hasWorkspaceAccess?: boolean;
   canAdminister?: boolean;
@@ -335,6 +336,7 @@ export * from "./ticket-types.js";
 export * from "./description-sections.js";
 export * from "./estimates.js";
 export * from "./workflow.js";
+export * from "./workflow-bindings.js";
 export * from "./tickets.js";
 export * from "./history.js";
 export * from "./access.js";

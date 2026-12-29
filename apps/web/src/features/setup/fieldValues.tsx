@@ -14,9 +14,7 @@ export function ValueEditor({
   value: FieldValue;
   onChange(value: FieldValue): void;
 }) {
-  const { t, locale } = useI18n();
-  if (field.key === "test_required")
-    field = { ...field, name: locale === "ru" ? "Требуется проверка" : "Review required" };
+  const { t } = useI18n();
   const scales = useScales();
   const dimensions = useDimensions();
   const people = usePeople();

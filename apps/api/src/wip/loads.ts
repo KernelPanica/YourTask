@@ -7,12 +7,15 @@ import { toPersonRef, type PersonRefRow } from "../directory/common.js";
 import { ABSENCE_TYPE_ID } from "../tickets/absence.js";
 import { AppError } from "../errors.js";
 
-export const ACTIVE_WIP = `t.deleted_at IS NULL AND t.archived_at IS NULL AND t.type_id <> 'type-absence'
-  AND s.category = 'in_progress' AND s.waiting = 0
+const ELIGIBLE = `t.deleted_at IS NULL AND t.archived_at IS NULL AND t.type_id <> 'type-absence'
   AND NOT EXISTS (SELECT 1 FROM ticket_redirects redirect WHERE redirect.source_id=t.id)`;
-// Keep queue and completion labels out of personal load even in custom schemes.
-export const LOAD_WIP = `${ACTIVE_WIP}
-  AND lower(trim(s.name)) NOT IN ('to research','done')
+const IN_PROGRESS = "s.category = 'in_progress' AND s.waiting = 0";
+/** Keep live reports, status histories and personal workload on the same status policy. */
+export const STATUS_COUNTS_LOAD = `COALESCE(s.counts_load, CASE WHEN ${IN_PROGRESS} THEN 1 ELSE 0 END)`;
+export const ACTIVE_WIP = `${ELIGIBLE} AND ${IN_PROGRESS}`;
+const PERSON_LIMIT = `${ACTIVE_WIP} AND s.counts_person_limit = 1 AND (t.outcome IS NULL OR t.outcome <> 'cancelled')`;
+export const LOAD_WIP = `${ELIGIBLE}
+  AND ${STATUS_COUNTS_LOAD} = 1
   AND (t.outcome IS NULL OR t.outcome <> 'cancelled')`;
 
 export async function allLoads(
@@ -20,6 +23,7 @@ export async function allLoads(
   isTest = true,
   now = Date.now(),
   personIds?: readonly string[],
+  mode: "display" | "enforce" = "display",
 ): Promise<PersonLoad[]> {
   if (personIds?.length === 0) return [];
   // Expose small audience cardinalities to PostgreSQL's planner. The JSON table
@@ -69,7 +73,7 @@ export async function allLoads(
     ft.name AS team_name,count(*) AS count FROM assignments p
     JOIN tickets t ON t.id=p.ticket_id JOIN scheme_statuses s ON s.id=t.status_id
     LEFT JOIN feature_teams ft ON ft.id=${jsonExtract(db)}(t.field_values,'$.team')
-    WHERE ${LOAD_WIP} AND (? = 1 OR t.is_test=0)
+    WHERE ${mode === "enforce" ? PERSON_LIMIT : LOAD_WIP} AND (? = 1 OR t.is_test=0)
     GROUP BY p.user_id,${jsonExtract(db)}(t.field_values,'$.team'),ft.name`,
     )
     .all(...scopeParams, +isTest)) as {

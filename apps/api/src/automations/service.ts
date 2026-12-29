@@ -319,7 +319,7 @@ export async function runAutomations(
                     await tickets.update(author, ticketId, { ...patch, version: current.version });
                   switch (step.kind) {
                     case "comment":
-                      await createCommentService(db, keyPrefix, createTickets()).create(author, ticketId, step.body);
+                      await createCommentService(db, createTickets()).create(author, ticketId, step.body);
                       break;
                     case "assign":
                       if (current.people.assignees.length === 1 && current.people.assignees[0]?.id === step.assigneeId)

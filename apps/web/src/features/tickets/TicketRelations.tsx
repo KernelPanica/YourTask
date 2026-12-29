@@ -1,3 +1,4 @@
+import { useTicketKeyExample } from "../../api/ticket-key";
 import { wikiReturnHref } from "./wiki-return";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { ErrorState } from "../../app/states";
@@ -310,6 +311,7 @@ export function RelationsCard({
   allowed: readonly Space[];
 }) {
   const { t } = useI18n();
+  const ticketKeyExample = useTicketKeyExample(201);
   const errorText = useErrorText();
   const addParent = useAddParent(ticket.key);
   const removeParent = useRemoveParent(ticket.key);
@@ -472,7 +474,7 @@ export function RelationsCard({
               : null}
           </Select>
           <Input
-            hint={t("relations.parentByKeyHint")}
+            hint={t("relations.parentByKeyHint", { key: ticketKeyExample })}
             label={t("links.target")}
             maxLength={40}
             onChange={(e) => setTargetKey(e.target.value)}

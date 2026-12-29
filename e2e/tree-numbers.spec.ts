@@ -98,7 +98,7 @@ test("a flow of 10 tasks → two inserted in the middle → numbers recalculated
   await openTicketRelations(page);
   await expect(page.getByRole("heading", { level: 1, name: "Шаг 6" })).toBeVisible();
   await page.getByRole("tab", { name: "Действия" }).click();
-  await expect(page.locator(".history-list").getByText(/Номер \d+\.7 → \d+\.8, вставлен AOS-\d+/)).toBeVisible();
+  await expect(page.locator(".history-list").getByText(/Номер \d+\.7 → \d+\.8, вставлен TASK-\d+/)).toBeVisible();
   await page.goto(`/tickets/${epic.key}`);
   await openTicketRelations(page);
   await page.locator(".comment").getByRole("link", { name: sixth }).click();

@@ -89,6 +89,7 @@ export const TQL_FIELDS: readonly TqlFieldInfo[] = [
   f("created", "datetime", { sortable: true }),
   f("updated", "datetime", { sortable: true }),
   f("archived", "bool"),
+  f("blocked", "bool"),
   f("legacyNumber", "text", { sortable: true }),
   f("involvedTeams", "team", { multi: true }),
   f("coordinator", "person"),

@@ -4,7 +4,7 @@
 
 YourTask — трекер задач для команд. Работа организована по пространствам, доскам и фичекомандам. В карточке хранятся обсуждение, вложения, связи и история изменений.
 
-[Что изменилось](CHANGELOG.md) · [Роли и доступ](docs/roles.md) · [Архитектура](docs/ARCHITECTURE.md) · [Ключи API](docs/API-KEYS.md)
+[Что изменилось](CHANGELOG.md) · [Роли и доступ](docs/roles.md) · [Правила типов](docs/workflow-bindings.md) · [Архитектура](docs/ARCHITECTURE.md) · [Ключи API](docs/API-KEYS.md)
 
 ## С чего начать
 

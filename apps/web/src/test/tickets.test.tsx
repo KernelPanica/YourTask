@@ -138,6 +138,58 @@ function api(overrides: Parameters<typeof mockApi>[0] = {}) {
 }
 
 describe("ticket card", () => {
+  test("copies the canonical ticket URL for a read-only reader and restores menu focus", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      api({
+        "GET /api/v1/tickets/AOS-7": () => ({
+          status: 200,
+          body: {
+            ...ticket,
+            permissions: Object.fromEntries(Object.keys(ticket.permissions).map((key) => [key, false])),
+          },
+        }),
+      });
+      const { container } = renderApp("/tickets/AOS-7?board=local&filter=mine#relations");
+      const button = await screen.findByRole("button", { name: "Скопировать ссылку", hidden: true });
+      const summary = container.querySelector<HTMLElement>(".ticket-overflow > summary")!;
+      fireEvent.click(summary);
+      fireEvent.click(button);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/tickets/AOS-7`));
+      expect(await screen.findByText("Ссылка скопирована")).toBeVisible();
+      expect(summary.parentElement).not.toHaveAttribute("open");
+      expect(summary).toHaveFocus();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  test.each(["unavailable", "denied"])("offers a selected manual link when clipboard is %s", async (mode) => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: mode === "unavailable" ? undefined : { writeText: vi.fn().mockRejectedValue(new Error("Denied")) },
+    });
+    try {
+      api();
+      renderApp("/tickets/AOS-7?filter=mine#relations");
+      fireEvent.click(await screen.findByRole("button", { name: "Скопировать ссылку", hidden: true }));
+      const input = await screen.findByRole("textbox", {
+        name: "Не удалось скопировать ссылку. Скопируйте её вручную.",
+      });
+      expect(input).toHaveValue(`${window.location.origin}/tickets/AOS-7`);
+      expect(input).toHaveFocus();
+      expect((input as HTMLInputElement).selectionEnd).toBe((input as HTMLInputElement).value.length);
+      expect(screen.queryByText("Ссылка скопирована")).not.toBeInTheDocument();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   test("status keeps only its dropdown arrow and overflow closes with Escape and outside pointer", async () => {
     api();
     const { container } = renderApp("/tickets/AOS-7");
@@ -340,7 +392,8 @@ describe("ticket card", () => {
     await userEvent.click(within(workflow).getByRole("button", { name: "Перевести" }));
     const alert = await within(workflow).findByRole("alert");
     expect(alert).toHaveTextContent("поле «Срок»");
-    expect(alert).toHaveTextContent("Статус Test сохраняется на время доработки");
+    expect(alert).toHaveTextContent("Во время доработки статус проверки сохраняется.");
+    expect(alert).not.toHaveTextContent("Статус Test");
     expect(within(workflow).getByLabelText("Срок")).toHaveValue("2027-01-04");
   });
 
@@ -1381,6 +1434,41 @@ describe("effective role controls on the ticket", () => {
     expect(await screen.findByText("Вернуть из архива")).toBeInTheDocument();
     expect(screen.queryByLabelText("Перевести в")).not.toBeInTheDocument();
   });
+});
+
+test("ticket drawer copies an encoded canonical link in English", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    api({ "GET /api/v1/tickets/AOS-7": () => ({ status: 200, body: { ...ticket, key: "AOS special/7" } }) });
+    const onDismiss = vi.fn(),
+      onExpand = vi.fn();
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <I18nProvider locale="en">
+          <MemoryRouter initialEntries={["/tickets/AOS-7?board=local#relations"]}>
+            <Routes>
+              <Route path="/tickets/:key" element={<TicketPage onDismiss={onDismiss} onExpand={onExpand} />} />
+            </Routes>
+          </MemoryRouter>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    const button = await screen.findByRole("button", { name: "Copy link", hidden: true });
+    const summary = container.querySelector<HTMLElement>(".ticket-overflow > summary")!;
+    await userEvent.click(summary);
+    await userEvent.keyboard("{Tab}{Enter}");
+    expect(button).not.toHaveFocus();
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/tickets/AOS%20special%2F7`));
+    expect(await screen.findByText("Link copied")).toBeVisible();
+    expect(summary).toHaveFocus();
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(onExpand).not.toHaveBeenCalled();
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
 });
 
 test("ticket drawer retains close and expand actions after a missing-ticket response", async () => {

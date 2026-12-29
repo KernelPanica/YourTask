@@ -8,7 +8,7 @@ import { sourceLinkRoutes } from "./tickets/source-links.js";
 import { installMaintenanceGate, scheduleMaintenance, maintenanceRoutes, maintenanceService } from "./maintenance.js";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import fastifySwagger from "@fastify/swagger";
@@ -16,6 +16,7 @@ import fastifySwaggerUi from "@fastify/swagger-ui";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { loadConfig, spaceManagesSessions, type AppConfig } from "./config.js";
 import { migrate, openDatabase, orm as createOrm, type Database } from "./db/index.js";
+import { resolveTicketPrefix } from "./tickets/key-prefix.js";
 import { problemResponses, registerErrorHandling, sendProblem } from "./errors.js";
 import { DevYourSpace, devYourSpaceRoutes } from "./auth/dev-yourspace.js";
 import { OidcYourSpace } from "./auth/oidc-provider.js";
@@ -33,6 +34,7 @@ import {
   type YourWiki,
 } from "./integrations/yourwiki.js";
 import { linkRoutes } from "./tickets/links.js";
+import { planningRoutes } from "./integrations/planning-settings.js";
 import { yourDashRoutes } from "./integrations/yourdash-routes.js";
 import { yourSpaceProfileOrgRoutes } from "./integrations/yourspace-profile-org.js";
 import {
@@ -88,6 +90,8 @@ import { fieldRoutes } from "./ticket-types/fields.js";
 import { scaleRoutes } from "./ticket-types/scales.js";
 import { typeRoutes } from "./ticket-types/types.js";
 import { schemeRoutes } from "./ticket-types/schemes.js";
+import { upgradeWorkflowBindings } from "./tickets/workflow-bindings-upgrade.js";
+import { workflowBindingsRoutes } from "./tickets/workflow-bindings-routes.js";
 import { ticketRoutes } from "./tickets/routes.js";
 import { reworkRoutes } from "./tickets/rework.js";
 import { historyRoutes } from "./tickets/comments.js";
@@ -143,7 +147,7 @@ const APP_CONTENT_SECURITY_POLICY = [
 ].join("; ");
 
 export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
-  const config = options.config ?? loadConfig();
+  const config = { ...(options.config ?? loadConfig()) };
   if (config.sessionType !== sessionType) throw new Error("Session provider differs from the installed build");
   const app = Fastify({
     // Field values are a JSON Schema union. Keep strict validation and preserve their original scalar type.
@@ -176,7 +180,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   try {
     if (options.databaseProbe) await options.databaseProbe.migrate(db);
     else await migrate(db);
+    if (config.continueTicketSeries) config.ticketKeyPrefix = await resolveTicketPrefix(db);
     if (config.seedTestData && !(await (await maintenanceService(db)).state()).enabled) await seedTestData(db);
+    await upgradeWorkflowBindings(db);
     await importLegacySpacePolicies(db);
   } catch (error) {
     await db.close();
@@ -664,6 +670,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
 
   await app.register(authRoutes, { db, config, orm, provider, sessions, catalog: catalogSync });
   await app.register(maintenanceRoutes, { db });
+  await app.register(planningRoutes, { db, ...(config.coreSpaceId ? { coreSpaceId: config.coreSpaceId } : {}) });
   await app.register(onboardingRoutes, { db });
   await app.register(apiKeyRoutes, { db, origin: new URL(config.publicUrl).origin, ownerStatus });
   const backups = await backupService(
@@ -749,6 +756,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(fieldRoutes, { db });
   await app.register(typeRoutes, { db });
   await app.register(schemeRoutes, { db });
+  await app.register(workflowBindingsRoutes, { db });
   await app.register(sprintRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   await app.register(automationRoutes, { db, keyPrefix: config.ticketKeyPrefix });
   await app.register(ticketRoutes, { db, keyPrefix: config.ticketKeyPrefix });
@@ -850,14 +858,29 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
 
   const webRoot = options.webRoot ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
   const serveWeb = existsSync(webRoot);
-  if (serveWeb) await app.register(fastifyStatic, { root: webRoot, wildcard: false });
+  const firstOrigin = process.env.YOURTASK_FIRST_SSO_ORIGIN;
+  const firstVisit =
+    firstOrigin === undefined
+      ? ""
+      : `<meta name="yourtask-first-sso-origin" content="${firstOrigin === new URL(config.publicUrl).origin ? firstOrigin : ""}">`;
+  const page =
+    serveWeb && existsSync(webRoot + "/index.html")
+      ? readFileSync(webRoot + "/index.html", "utf8").replace(
+          "<head>",
+          () =>
+            `<head>${firstVisit}<meta name="yws-accent-sharing" content="${encodeURIComponent(process.env.YWS_ACCENT_SHARING ?? "")}">`,
+        )
+      : null;
+  if (serveWeb) await app.register(fastifyStatic, { root: webRoot, wildcard: false, globIgnore: ["index.html"] });
+  if (page)
+    for (const route of ["/", "/index.html"]) app.get(route, (_req, reply) => reply.type("text/html").send(page));
   app.setNotFoundHandler((request, reply) => {
     const isPageNavigation =
       serveWeb &&
       request.method === "GET" &&
       !request.url.startsWith("/api/") &&
       request.headers.accept?.includes("text/html") === true;
-    if (isPageNavigation) return reply.sendFile("index.html");
+    if (isPageNavigation && page) return reply.type("text/html").send(page);
     return sendProblem(
       request,
       reply,

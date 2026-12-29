@@ -1,3 +1,4 @@
+import { useTicketKeyExample } from "../../api/ticket-key";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import {
@@ -57,6 +58,7 @@ export function PermissionCheck({
   pending,
 }: CheckProps) {
   const { t, locale } = useI18n();
+  const ticketKeyExample = useTicketKeyExample(17);
   const ru = locale === "ru";
   const text = useGrantText();
   const [selected, user] = useState("");
@@ -143,7 +145,7 @@ export function PermissionCheck({
       <Input
         required
         label={ru ? "Номер карточки" : "Issue key"}
-        placeholder="AOS-17"
+        placeholder={ticketKeyExample}
         maxLength={40}
         value={key}
         onChange={(e) => ticket(e.target.value)}

@@ -31,6 +31,7 @@ import { TicketPeoplePicker, TicketProperty } from "./TicketDetailControls";
 import type { OnError } from "./ticket-editor-types";
 
 interface PropertiesForm {
+  ownerId: string;
   assigneeIds: string[];
   customerIds: string[];
   reviewPolicy: "any" | "all";
@@ -46,6 +47,7 @@ interface PropertiesForm {
 }
 
 const toForm = (ticket: Ticket): PropertiesForm => ({
+  ownerId: ticket.people.owner?.id ?? "",
   assigneeIds: ticket.people.assignees.map((person) => person.id),
   customerIds: (ticket.people.customers ?? (ticket.people.customer ? [ticket.people.customer] : [])).map(
     (person) => person.id,
@@ -112,17 +114,12 @@ export function PropertiesCard({
       type.fieldIds
         .map((id) => fields.data?.items.find((field) => field.id === id))
         .filter((field): field is TicketField => Boolean(field))
-        .map((field) =>
-          field.key === "test_required"
-            ? { ...field, name: locale === "ru" ? "Требуется проверка" : "Review required" }
-            : field,
-        )
         .filter((field) => !["coordinator", "involvedTeams", "feature_goal", "work_scope"].includes(field.key))
         .filter((field) => !Object.prototype.hasOwnProperty.call(ticket.descriptionSections ?? {}, field.key))
         // Поля под маской зритель не видит и не отправляет (R-2.20).
         .filter((field) => !ticket.masked.includes(field.key))
         .filter((field) => !Object.prototype.hasOwnProperty.call(ticket.documentBindings ?? {}, field.key)),
-    [fields.data, type.fieldIds, ticket.masked, ticket.documentBindings, ticket.descriptionSections, locale],
+    [fields.data, type.fieldIds, ticket.masked, ticket.documentBindings, ticket.descriptionSections],
   );
   const layout = useCardLayout(ticket.typeId, ticket.spaceId);
   const rareFields = typeFields.filter((field) => field.key !== "team" && field.key !== "due_date");
@@ -190,6 +187,7 @@ export function PropertiesCard({
     ...(people.data?.items ?? []),
     ...ticket.people.assignees,
     ...ticket.people.watchers,
+    ...(ticket.people.owner ? [ticket.people.owner] : []),
     ...(ticket.people.customers ?? (ticket.people.customer ? [ticket.people.customer] : [])),
     ...(ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : [])),
   ];
@@ -211,6 +209,7 @@ export function PropertiesCard({
         .map(({ key }) => [key, form.values[key] ?? null]),
     );
     const people = {
+      ...(form.ownerId !== previous.ownerId ? { ownerId: form.ownerId || null } : {}),
       ...(changed(form.assigneeIds, previous.assigneeIds) ? { assigneeIds: form.assigneeIds } : {}),
       ...(changed(form.watcherIds, previous.watcherIds) ? { watcherIds: form.watcherIds } : {}),
       ...(changed(form.customerIds, previous.customerIds) ? { customerIds: form.customerIds } : {}),
@@ -328,6 +327,27 @@ export function PropertiesCard({
               value={form.assigneeIds}
             />
           </fieldset>
+          {ticket.people.owner !== undefined ? (
+            <TicketProperty
+              label={t("rework.owner")}
+              value={options.find((person) => person.id === form.ownerId)?.label ?? t("rework.ownerUnset")}
+              editable={Boolean(ticket.canSetOwner)}
+            >
+              <Select
+                label={t("rework.owner")}
+                value={form.ownerId}
+                disabled={!ticket.canSetOwner}
+                onChange={(event) => edit({ ownerId: event.target.value })}
+              >
+                <option value="">{t("rework.ownerUnset")}</option>
+                {options.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.label}
+                  </option>
+                ))}
+              </Select>
+            </TicketProperty>
+          ) : null}
           {typeFields
             .filter((field) => field.key === "due_date")
             .map((field) => (

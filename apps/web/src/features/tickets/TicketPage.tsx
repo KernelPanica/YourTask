@@ -8,7 +8,7 @@ import { useRework } from "../../api/rework";
 import { ticketReturnBoard } from "../../app/TicketDrawer";
 import { ErrorState, Loading } from "../../app/states";
 import { StudioIcon } from "../../components/StudioIcon";
-import { Badge, Button } from "../../components/ui";
+import { Badge, Button, Input } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice } from "../directory/shared";
 import { MechanicHint } from "../onboarding/MechanicHint";
@@ -167,6 +167,33 @@ function TicketView({
     if (hash === "#relations" && layout.current) focusTransitionEditor(layout.current, "relations");
   }, [hash, ticket.key, ticket.permissions.comment]);
   const [changingType, setChangingType] = useState(false);
+  const [linkFeedback, setLinkFeedback] = useState<"copied" | "manual" | null>(null);
+  const manualLink = useRef<HTMLInputElement>(null);
+  const ticketUrl = new URL(`/tickets/${encodeURIComponent(ticket.key)}`, window.location.origin).href;
+  useEffect(() => {
+    if (linkFeedback === "copied") {
+      const timer = window.setTimeout(() => setLinkFeedback(null), 3000);
+      return () => window.clearTimeout(timer);
+    }
+    if (linkFeedback === "manual") {
+      manualLink.current?.focus();
+      manualLink.current?.select();
+    }
+  }, [linkFeedback]);
+  const copyLink = async (button: HTMLButtonElement) => {
+    const menu = button.closest("details");
+    if (menu) {
+      menu.open = false;
+      menu.querySelector<HTMLElement>("summary")?.focus();
+    }
+    setLinkFeedback(null);
+    try {
+      await navigator.clipboard.writeText(ticketUrl);
+      setLinkFeedback("copied");
+    } catch {
+      setLinkFeedback("manual");
+    }
+  };
   useEffect(() => {
     const close = (event: Event) => {
       for (const menu of document.querySelectorAll<HTMLDetailsElement>(".ticket-overflow[open]")) {
@@ -188,7 +215,7 @@ function TicketView({
   const canChangeType = ticket.permissions.edit && !ticket.archived && type.key.toLowerCase() !== "absence";
   const [conflict, setConflict] = useState<string | null>(null);
   const status = scheme.data?.statuses.find((item) => item.id === ticket.statusId);
-  const rework = useRework(ticket.key, type.key.toLowerCase() === "bug");
+  const rework = useRework(ticket.key, ticket.reworkAvailable === true);
   const ownBug = rework.data?.bugs.find((bug) => bug.ticket.id === ticket.id);
   const responsibleRoles =
     ownBug?.decision === "before_acceptance" && !ticket.outcome && !ticket.archived
@@ -308,6 +335,10 @@ function TicketView({
               <StudioIcon name="DotsThree" size={24} />
             </summary>
             <div className="ticket-header__actions">
+              <Button variant="secondary" onClick={(event) => void copyLink(event.currentTarget)}>
+                <StudioIcon name="Link" size={16} />
+                {t("ticket.copyLink")}
+              </Button>
               {type.key.toLowerCase() !== "absence" ? <CloneTicket space={space} ticket={ticket} /> : null}
               {type.key.toLowerCase() !== "absence" ? <MergeTicket ticket={ticket} /> : null}
               <MilestoneButton done={status?.category === "done"} spaceId={ticket.spaceId} ticketKey={ticket.key} />
@@ -316,6 +347,20 @@ function TicketView({
           </details>
         </div>
       </header>
+      {linkFeedback === "copied" ? (
+        <p className="ui-field__hint" role="status">
+          {t("ticket.linkCopied")}
+        </p>
+      ) : null}
+      {linkFeedback === "manual" ? (
+        <Input
+          label={t("ticket.copyLinkManually")}
+          ref={manualLink}
+          readOnly
+          value={ticketUrl}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      ) : null}
       {canChangeType && changingType ? (
         <ChangeTypeDialog ticket={ticket} onError={onError} onClose={() => setChangingType(false)} />
       ) : null}
@@ -386,7 +431,7 @@ function TicketView({
             <AbsenceDetails ticket={ticket} onError={onError} />
           ) : (
             <>
-              {type.key === "story" || type.key === "bug" ? <ReworkPanel ticket={ticket} /> : null}
+              {ticket.reworkAvailable ? <ReworkPanel ticket={ticket} /> : null}
               <div data-transition-editor="description" tabIndex={-1}>
                 <DescriptionEditor onError={onError} status={status} ticket={ticket} />
               </div>

@@ -12,6 +12,7 @@ export const RIGHTS = [
   "create",
   "edit",
   "status",
+  "archive",
   "assign",
   "dates",
   "move",
@@ -250,9 +251,19 @@ export const STARTER_PROFILE_KEYS = [
   "reader",
 ] as const;
 export type StarterProfileKey = (typeof STARTER_PROFILE_KEYS)[number];
-export const WORKING_RIGHTS = ["view", "comment", "attach", "status", "create", "edit", "assign", "dates"] as const;
+export const WORKING_RIGHTS = [
+  "view",
+  "comment",
+  "attach",
+  "status",
+  "create",
+  "edit",
+  "assign",
+  "dates",
+  "archive",
+] as const;
 const projectRights: Right[] = [
-  ...WORKING_RIGHTS,
+  ...WORKING_RIGHTS.filter((right) => right !== "archive"),
   "move",
   "trash",
   "bulk",
@@ -277,6 +288,7 @@ const ROLE_ACTIONS: Record<StarterProfileKey, readonly Right[]> = {
   // Pre-existing space owners retain their scope, without global catalogue or system access.
   space_admin: [
     ...projectRights,
+    "archive",
     "view_absence_reason",
     "grant",
     "visibility",
@@ -284,7 +296,7 @@ const ROLE_ACTIONS: Record<StarterProfileKey, readonly Right[]> = {
     "assistant",
     "manage_roles",
   ],
-  administrator: [...leadRights, "view_absence_reason", "grant", "org", "purge", "assistant", "administer"],
+  administrator: [...leadRights, "archive", "view_absence_reason", "grant", "org", "purge", "assistant", "administer"],
   superadmin: RIGHTS,
 };
 const managedTicketActions = new Set<Right>([

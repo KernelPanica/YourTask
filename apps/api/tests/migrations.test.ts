@@ -7,6 +7,7 @@ import BetterSqlite3 from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate as drizzleMigrate } from "drizzle-orm/better-sqlite3/migrator";
 import { migrate, migrationsFolder, openDatabase } from "../src/db/index.js";
+import { verifyBoardReleaseUpgrade } from "./board-upgrade-fixture.js";
 
 const journal = JSON.parse(await readFile(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as {
   entries: { tag: string }[];
@@ -18,6 +19,23 @@ async function schemaOf(db: ReturnType<typeof openDatabase>) {
 }
 
 describe("versioned migrations", () => {
+  test("can upgrade the deployed board layout twice without replaying column migrations", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "yourtask-board-release-"));
+    const db = openDatabase(":memory:");
+    try {
+      const entries = journal.entries.filter(({ tag }) => tag < "0071_");
+      await mkdir(join(dir, "meta"));
+      await writeFile(join(dir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+      for (const { tag } of entries) await copyFile(join(migrationsFolder, `${tag}.sql`), join(dir, `${tag}.sql`));
+      await db.migrate(dir);
+      await verifyBoardReleaseUpgrade(db);
+      expect(await db.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("apply on a clean database and a second run changes nothing", async () => {
     const directory = await mkdtemp(join(tmpdir(), "yourtask-migrations-"));
     const path = join(directory, "yourtask.db");

@@ -221,6 +221,16 @@ describe("change log", () => {
 });
 
 describe("comments", () => {
+  test("mentions retain valid keys from an earlier installation prefix", async () => {
+    const { ticket } = await story();
+    const other = (await story()).ticket;
+    await app.db.prepare("UPDATE tickets SET key='PREV-44' WHERE id=?").run(other.id);
+    const created = await send<TicketComment>(admin, "POST", `/api/v1/tickets/${ticket.key}/comments`, {
+      body: "PREV-44, UNKNOWN-45",
+    });
+    expect(created.body.mentions.tickets.map((item) => item.key)).toEqual(["PREV-44"]);
+  });
+
   test("Markdown with mentions of a person and a ticket; links resolve for the viewer", async () => {
     const { ticket } = await story();
     const other = (await story()).ticket;

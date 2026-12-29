@@ -15,6 +15,7 @@ import { assertTicketRequirements } from "./ticket-requirements.js";
 
 import type { TicketRow } from "./ticket-row.js";
 import { conditionalTargets } from "./workflow-conditions.js";
+import { workflowSchemeBindings } from "./workflow-bindings.js";
 import type { TicketMutation } from "./ticket-mutation.js";
 
 /** Status progression and cancellation share the same workflow and rework restrictions. */
@@ -33,18 +34,22 @@ export function ticketWorkflow(db: Database, access: ReturnType<typeof accessSer
     const hasTestBugs = Boolean(
       await db.prepare("SELECT 1 FROM ticket_rework WHERE feature_id = ? LIMIT 1").get(current.id),
     );
+    const reviewId =
+      managed || hasTestBugs
+        ? (await workflowSchemeBindings(db, current.type_id, current.space_id)).statuses.review
+        : null;
 
     return async (target: WorkflowStatus, outcome?: string) => {
       if (isAbsenceType(current.type_id) && target.category === "in_progress") {
         throw new AppError(422, "transition_blocked", "Absences cannot be in progress");
       }
       if (
-        (managed || hasTestBugs) &&
-        currentStatus?.name === "Test" &&
+        currentStatus &&
+        currentStatus.id === reviewId &&
         scheme.statuses.indexOf(target) < scheme.statuses.indexOf(currentStatus)
       ) {
-        throw new AppError(422, "transition_blocked", "Use the rework actions while keeping the bug in Test", [
-          { field: "rework_test", message: "rework stays in Test" },
+        throw new AppError(422, "transition_blocked", "Use the rework actions during review", [
+          { field: "rework_test", message: "The current review status is preserved during rework" },
         ]);
       }
       if (managed && target.category === "done" && outcome === "fixed") {

@@ -1,4 +1,4 @@
-import { designLeadsSql } from "./design-leads.js";
+import { featureOwnerSql } from "./feature-owner.js";
 import { DESCRIPTION_SECTIONS } from "../access/field-masks.js";
 import { isPostgresDatabase } from "../db/capabilities.js";
 import { jsonEach, jsonExtract } from "../db/product-sql.js";
@@ -82,20 +82,27 @@ interface CustomField {
 /** Компилятор одного запроса: зритель нужен для me(), myTeams(), myGuilds() и тестовых данных. */
 export async function compileTql(db: Database, tickets: TicketService, viewer: UserRow, ctx: ViewerContext) {
   const postgres = isPostgresDatabase(db);
-  const BUG_DECISION = `COALESCE((SELECT rw.decision FROM ticket_rework rw WHERE rw.ticket_id = t.id),
-  CASE ${jsonExtract(db)}(t.field_values, '$.bug_decision')
-    WHEN 'field-bug-decision-before' THEN 'before_acceptance'
-    WHEN 'field-bug-decision-later' THEN 'later'
-    WHEN 'field-bug-decision-wont-fix' THEN 'wont_fix' END)`;
+  const decisionRows = (await db
+    .prepare(
+      "SELECT w.type_id,w.config_json,f.id,f.key FROM workflow_type_bindings w JOIN ticket_type_fields tf ON tf.type_id=w.type_id JOIN ticket_fields f ON f.id=tf.field_id",
+    )
+    .all()) as { type_id: string; config_json: string; id: string; key: string }[];
+  const literal = (v: string) => `'${v.replaceAll("'", "''")}'`;
+  const decisions = decisionRows.flatMap((row) => {
+    const binding = JSON.parse(row.config_json).decision as { fieldId: string; options: Record<string, string> } | null;
+    if (!binding || binding.fieldId !== row.id) return [];
+    return [
+      `WHEN t.type_id=${literal(row.type_id)} THEN CASE ${jsonExtract(db)}(t.field_values,${literal("$.".concat(row.key))}) ${Object.entries(
+        binding.options,
+      )
+        .map(([role, option]) => `WHEN ${literal(option)} THEN ${literal(role)}`)
+        .join(" ")} END`,
+    ];
+  });
+  const BUG_DECISION = `COALESCE((SELECT rw.decision FROM ticket_rework rw WHERE rw.ticket_id=t.id),${decisions.length ? `CASE ${decisions.join(" ")} END` : "NULL"})`;
   const REWORK_ROUNDS =
     "(SELECT rw.rework_rounds FROM ticket_rework rw WHERE rw.ticket_id = t.id AND rw.feature_id IS NOT NULL)";
-  const FEATURE_OWNER = `CASE WHEN (SELECT ty.key FROM ticket_types ty WHERE ty.id = t.type_id) = 'story' THEN COALESCE(
-  (SELECT rw.owner_id FROM ticket_rework rw JOIN users u ON u.id = rw.owner_id
-    WHERE rw.ticket_id = t.id AND u.deactivated_at IS NULL),
-  (SELECT p.user_id FROM ticket_people p JOIN users u ON u.id = p.user_id
-    WHERE p.ticket_id = t.id AND p.role = 'customer' AND u.deactivated_at IS NULL ORDER BY p.position LIMIT 1),
-  (${designLeadsSql(db, "ticket")} LIMIT 1)
-) END`;
+  const FEATURE_OWNER = await featureOwnerSql(db);
 
   const { access } = tickets;
   const customFields = async () =>
@@ -718,11 +725,13 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
           );
         }
         return compare(DUE_SHIFTS, op, Number(text(value as TqlValue)));
+      case "blocked":
       case "archived": {
         const raw = normalize(text(value as TqlValue));
         if (!["true", "false", "yes", "no", "да", "нет"].includes(raw))
           throw problem("unknown_value", raw, { detail: "true, false" });
         const yes = ["true", "yes", "да"].includes(raw) !== (op === "!=");
+        if (info.name === "blocked") return sql(yes ? "t.blocked = 1" : "t.blocked = 0");
         return sql(yes ? "t.archived_at IS NOT NULL" : "t.archived_at IS NULL");
       }
       case "legacyNumber": {

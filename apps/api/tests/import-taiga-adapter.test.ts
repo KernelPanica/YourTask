@@ -11,6 +11,7 @@ const card = (ref: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const options: TaigaOptions = {
+  profile: "aos-legacy",
   namespace: "fixture",
   statusMap: { General: { Testing: "Test", "To Research": "Backlog" }, Core: { Testing: "Test" } },
 };
@@ -99,6 +100,7 @@ test("R-2.31 project decisions and roadmap conversion are explicit", () => {
       { name: "Roadmap", user_stories: [card(1)] },
     ],
     {
+      profile: "aos-legacy",
       priorWork: { production: "archive" },
       statusMap: { Production: { Testing: "Test" }, Roadmap: { Testing: "Test" } },
     },
@@ -106,9 +108,9 @@ test("R-2.31 project decisions and roadmap conversion are explicit", () => {
   );
   expect(output.tickets[0]).toMatchObject({ archiveReason: "postponed", spaceSlug: "production" });
   expect(output.tickets[1]).toMatchObject({ typeKey: "epic" });
-  expect(suggestTaigaProject("Рэднек Сенситив").space).toBe("Дирекция");
-  expect(suggestTaigaProject("Архив").archiveReason).toBe("не размечено");
-  expect(suggestTaigaStatus("Testing").name).toBe("Test");
+  expect(suggestTaigaProject("Рэднек Сенситив", "aos-legacy").space).toBe("Дирекция");
+  expect(suggestTaigaProject("Архив", "aos-legacy").archiveReason).toBe("не размечено");
+  expect(suggestTaigaStatus("Testing", "aos-legacy").name).toBe("Test");
 });
 
 test("cross-project epic refs resolve slugs and duplicate source refs are reported", () => {
@@ -233,4 +235,22 @@ test("skipped comment and history source keys reuse source IDs rather than list 
     ).toBe(true);
   }
   expect(entries.some((entry) => entry.kind === "attachment" && entry.sourceKey.endsWith(":97"))).toBe(true);
+});
+
+test("neutral imports never infer a department or status from organization names", async () => {
+  const { previewTaiga } = await import("../src/import/taiga.js");
+  expect(suggestTaigaProject("Core")).toMatchObject({ space: null, requiresDecision: true });
+  expect(suggestTaigaStatus("Testing")).toEqual({ name: "Testing", archiveReason: null });
+  const projects = [{ name: "General", tasks: [card(1, { status: "Unknown" })] }];
+  expect(previewTaiga(projects, {})).toMatchObject([
+    { mapping: null, statuses: [{ source: "Unknown", target: null, requiresDecision: true }] },
+  ]);
+  expect(normalizeTaiga(projects, {}, () => {}).tickets).toEqual([]);
+  expect(
+    normalizeTaiga(
+      projects,
+      { projectMap: { General: { spaceSlug: "team" } }, statusMap: { General: { Unknown: "Review" } } },
+      () => {},
+    ).tickets[0],
+  ).toMatchObject({ spaceSlug: "team", statusName: "Review" });
 });

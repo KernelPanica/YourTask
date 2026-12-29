@@ -1,5 +1,6 @@
 import type { WorkloadCapacityConfig } from "./integrations/workload-capacity.js";
 import { readWorkloadCapacityConfig } from "./integrations/workload-capacity.js";
+import { DEFAULT_TICKET_PREFIX, TICKET_PREFIX } from "./tickets/key-prefix.js";
 import { oidcStatusUrl } from "@yourworkspace/service/identity-freshness";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -68,8 +69,9 @@ export interface AppConfig {
   workloadCapacity?: WorkloadCapacityConfig | undefined;
   /** Separate Ed25519 verification key for delegated YourSpace profile organization reads. */
   yourSpaceDelegationPublicKey: string;
-  /** Префикс ключей тикетов AOS-N; задаётся при установке (R-2.6). */
+  /** Префикс новых карточек. Ранее выданные ключи неизменны. */
   ticketKeyPrefix: string;
+  continueTicketSeries?: boolean;
   /** YourWiki: заглушка (разработка), API по контракту WK-02 или выключено (docs/adr/0018). */
   yourwiki: YourWikiConfig;
   /** Заголовки ссылок с адресов внутренней сети (только разработка и тесты: защита от SSRF). */
@@ -285,7 +287,7 @@ export function validateConfig(config: AppConfig): AppConfig {
   if (!Number.isFinite(config.catalogPollSeconds) || config.catalogPollSeconds < 0) {
     throw new ConfigError("YOURTASK_CATALOG_POLL_SECONDS must be 0 or a positive number of seconds");
   }
-  if (!/^[A-Z][A-Z0-9]{0,9}$/.test(config.ticketKeyPrefix)) {
+  if (!TICKET_PREFIX.test(config.ticketKeyPrefix)) {
     throw new ConfigError("YOURTASK_KEY_PREFIX must be 1–10 Latin capitals or digits, starting with a letter");
   }
   const spaceAuthoritative = spaceManagesSessions(config);
@@ -429,7 +431,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     workloadCapacity: readWorkloadCapacityConfig(env.YOURTASK_WORKLOAD_CAPACITY),
     ...(env.YOURTASK_CORE_SPACE_ID?.trim() ? { coreSpaceId: env.YOURTASK_CORE_SPACE_ID.trim() } : {}),
     yourSpaceDelegationPublicKey: env.YOURTASK_YOURSPACE_DELEGATION_PUBLIC_KEY?.trim() ?? "",
-    ticketKeyPrefix: env.YOURTASK_KEY_PREFIX ?? "AOS",
+    ticketKeyPrefix: env.YOURTASK_KEY_PREFIX || DEFAULT_TICKET_PREFIX,
+    continueTicketSeries: !env.YOURTASK_KEY_PREFIX,
     yourwiki: yourwikiFrom(env, profile),
     linkPreviewPrivate: bool(env.YOURTASK_LINK_PREVIEW_PRIVATE, profile !== "production"),
     attachmentsPath:

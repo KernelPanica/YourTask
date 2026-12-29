@@ -4,6 +4,7 @@ import type { ScheduledRuleInput } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 import { scheduledAutomationService } from "../src/automations/schedules.js";
 import { localScheduleTime } from "../src/automations/schedule-time.js";
+import { grantManagement } from "./role-fixtures.js";
 let app: FastifyInstance, admin: Client;
 beforeEach(async () => {
   app = await createTestApp();
@@ -79,6 +80,42 @@ test("schedule creation is disabled, canonical preview rolls back, enabling requ
   expect(await app.db.prepare("SELECT result FROM automation_schedule_runs").all()).toEqual([{ result: "applied" }]);
   expect((await actor.request("GET", `${base}/${rule.id}/runs`)).statusCode).toBe(200);
   expect(user.id).toBeTruthy();
+});
+
+test("the project manager can preview and run a Friday Task once, then read the result in the journal", async () => {
+  const pm = (await signIn(app, { login: "anna" })).user;
+  const id = (await pm.request("GET", "/api/v1/me")).json().user.id;
+  await grantManagement(admin, id, "profile-team-pm");
+  const rule = await post(base, input, "POST", pm);
+  expect(rule.statusCode, rule.body).toBe(201);
+  const path = base + "/" + rule.json().id;
+  if (input.action.kind !== "create") throw new Error("Expected a Task creation rule");
+  const { title } = input.action;
+  const count = async () =>
+    app.db.prepare("SELECT count(*) AS n FROM tickets WHERE title=? AND type_id='type-task'").get(title);
+  const runs = async () => {
+    const response = await pm.request("GET", path + "/runs");
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().items;
+  };
+  const preview = await post(path + "/preview", {}, "POST", pm);
+  expect(preview.statusCode, preview.body).toBe(200);
+  expect(preview.json().items[0]?.result).toBe("ready");
+  expect(await count()).toEqual({ n: 0 });
+  expect(await runs()).toHaveLength(0);
+  const enabled = await post(path, { ...input, enabled: true, version: 1 }, "PUT", pm);
+  expect(enabled.statusCode, enabled.body).toBe(200);
+  const service = scheduledAutomationService(app.db, "AOS");
+  const friday = Date.parse("2026-12-25T09:00:00Z");
+  await service.tick(friday - 60000);
+  expect(await count()).toEqual({ n: 0 });
+  await service.tick(friday);
+  await service.tick(friday + 60000);
+  expect(await count()).toEqual({ n: 1 });
+  expect(await runs()).toMatchObject([{ result: "applied" }]);
+  await service.tick(friday + 7 * 86400000);
+  expect(await count()).toEqual({ n: 2 });
+  expect(await runs()).toHaveLength(2);
 });
 
 test("date-field absence completion waits until after the inclusive last day and preserves history with deduplicated runs", async () => {

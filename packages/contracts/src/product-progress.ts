@@ -2,7 +2,13 @@
 export type ProgressMode = "note" | "add" | "set";
 export type ProgressSourceKind = "git" | "sale" | "custom";
 export type ProductStageKind = "stage" | "release";
+export type ProductProgressMode = "metric" | "linked_work";
+export interface LinkedWorkProgress {
+  completed: number;
+  total: number;
+}
 export interface ProductDefinition {
+  progressMode?: ProductProgressMode;
   name: string;
   metric: string;
   unit: string;
@@ -48,6 +54,7 @@ export interface ProductMeasure {
   value: string;
 }
 export interface ProgressSummary extends ProductSummary {
+  linkedWork?: LinkedWorkProgress;
   value: string | null;
   series: ProductMeasure[];
 }

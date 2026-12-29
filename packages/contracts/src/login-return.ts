@@ -5,6 +5,7 @@ export function isTaskLoginScreen(pathname: string): boolean {
   if (
     [
       "/",
+      "/spaces",
       "/boards",
       "/products",
       "/trash",
@@ -13,6 +14,7 @@ export function isTaskLoginScreen(pathname: string): boolean {
       "/process-hints",
       "/access",
       "/settings/notifications",
+      "/settings/planning",
       "/settings/sessions",
       "/settings/backup",
       "/settings/maintenance",

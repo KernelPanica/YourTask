@@ -20,7 +20,14 @@ const object = (properties: Record<string, unknown>, required = Object.keys(prop
   properties,
   required,
 });
-const definition = { name: field(140), metric: field(100), unit: field(32), target: field(28) };
+const definition = {
+  name: field(140),
+  metric: field(100),
+  unit: field(32),
+  target: field(28),
+  progressMode: { enum: ["metric", "linked_work"] },
+};
+const definitionRequired = ["name", "metric", "unit", "target"];
 const base = "/api/v1/tracked-products";
 export const progressReceiver = "/api/v1/progress-events/";
 interface Params {
@@ -74,7 +81,7 @@ export function registerProductManagement(
   app.get(base, { schema: { tags } }, async (r, reply) => catalogue(await viewer(r, reply, false)));
   app.post<{ Body: ProductDefinition & { spaceId: string } }>(
     base,
-    { schema: { tags, body: object({ ...definition, spaceId: field() }) } },
+    { schema: { tags, body: object({ ...definition, spaceId: field() }, [...definitionRequired, "spaceId"]) } },
     async (r, reply) => {
       const result = await service.create(await viewer(r, reply, true), r.body.spaceId, r.body);
       return reply.code(201).send(result);
@@ -87,7 +94,12 @@ export function registerProductManagement(
   );
   app.patch<{ Params: Params; Body: ProductDefinition & { version: number } }>(
     base + "/:id",
-    { schema: { tags, body: object({ ...definition, version: { type: "integer", minimum: 1 } }) } },
+    {
+      schema: {
+        tags,
+        body: object({ ...definition, version: { type: "integer", minimum: 1 } }, [...definitionRequired, "version"]),
+      },
+    },
     async (r, reply) => service.update(await viewer(r, reply, true), r.params.id, r.body),
   );
   app.post<{ Params: Params; Body: CreateProductStage }>(

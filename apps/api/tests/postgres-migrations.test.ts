@@ -1,4 +1,5 @@
 import { verifyManagerUpgrade } from "./manager-upgrade-fixture.js";
+import { verifyBoardReleaseUpgrade } from "./board-upgrade-fixture.js";
 import { importLegacySpacePolicies } from "../src/access/upgrade.js";
 import { createFixtureSchema } from "./postgres-test-schema.js";
 import { copyFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -29,6 +30,16 @@ async function inMigrationSchema(run: (db: PostgresDatabase, folder: string, sch
     rmSync(folder, { recursive: true, force: true });
   }
 }
+
+test.skipIf(!url)("upgrades the deployed board ledger without replaying column migrations", () =>
+  inMigrationSchema(async (db, folder) => {
+    for (const name of readdirSync(postgresMigrationsFolder).filter((f) => f.endsWith(".sql") && f < "0034_")) {
+      copyFileSync(join(postgresMigrationsFolder, name), join(folder, name));
+    }
+    await migratePostgres(db, folder);
+    await verifyBoardReleaseUpgrade(db);
+  }),
+);
 
 test.skipIf(!url)("migration ledger upgrades atomically, is repeatable and rejects modified history", () =>
   inMigrationSchema(async (db, folder, schema) => {

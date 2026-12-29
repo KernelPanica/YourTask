@@ -5,6 +5,20 @@ import { describe, expect, test } from "vitest";
 import { loadConfig } from "../src/config.js";
 
 describe("configuration profiles", () => {
+  test("an unset prefix continues the existing series or starts with TASK on a clean installation", () => {
+    for (const prefix of [undefined, ""]) {
+      expect(loadConfig({ NODE_ENV: "test", YOURTASK_KEY_PREFIX: prefix })).toMatchObject({
+        ticketKeyPrefix: "TASK",
+        continueTicketSeries: true,
+      });
+    }
+    expect(loadConfig({ NODE_ENV: "test", YOURTASK_KEY_PREFIX: "NEW7" })).toMatchObject({
+      ticketKeyPrefix: "NEW7",
+      continueTicketSeries: false,
+    });
+    expect(() => loadConfig({ NODE_ENV: "test", YOURTASK_KEY_PREFIX: "no-dashes" })).toThrow("YOURTASK_KEY_PREFIX");
+  });
+
   test.each(["YOURTASK_DATABASE_TYPE", "YOURTASK_SESSION_TYPE"])(
     "rejects an unavailable %s before opening a file",
     (name) => {

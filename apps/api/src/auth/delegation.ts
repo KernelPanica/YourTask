@@ -73,11 +73,31 @@ export function yourSpaceProfileViewerSubject(authorization: unknown, key: KeyOb
   return delegationViewerSubject(authorization, key, YOURSPACE_PROFILE_ORG_ASSERTION, subject);
 }
 
+/** Only a verified Dash assertion for this exact viewer and operation carries its site decision. */
+export function delegatedReportExport(
+  authorization: unknown,
+  key: KeyObject | null | undefined,
+  subject: string | null,
+  write: boolean,
+) {
+  if (!key || !subject) return false;
+  return (
+    delegationViewerSubject(
+      authorization,
+      key,
+      write ? YOURDASH_WRITE_ASSERTION : YOURDASH_WORK_ASSERTION,
+      undefined,
+      true,
+    ) === subject
+  );
+}
+
 function delegationViewerSubject(
   authorization: unknown,
   key: KeyObject,
   purpose: { issuer: string; audience: string; scope: string },
   targetSubject?: string,
+  requireExport = false,
 ): string | null {
   if (typeof authorization !== "string" || authorization.length > 2048) return null;
   const compact = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/i.exec(authorization);
@@ -96,7 +116,7 @@ function delegationViewerSubject(
       return null;
 
     const claims = decodeObject(encodedClaims);
-    if (!claims) return null;
+    if (!claims || (requireExport && claims.report_export !== true)) return null;
     const { iss, aud, scope, sub, iat, exp } = claims;
     const now = Math.floor(Date.now() / 1000);
     if (

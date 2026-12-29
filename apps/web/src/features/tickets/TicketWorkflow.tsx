@@ -10,6 +10,7 @@ import {
   CANCELLED_OUTCOME,
   canTransition,
   missingRequirements,
+  reviewTarget,
   type ArchiveReason,
   type StatusScheme,
   type Ticket,
@@ -156,7 +157,8 @@ export function StatusCard({
     setOutcome("");
     setAction(null);
   }, [ticket.statusId]);
-  const targetStatus = scheme.statuses.find((status) => status.id === target);
+  const selectedStatus = scheme.statuses.find((status) => status.id === target);
+  const targetStatus = selectedStatus && reviewTarget(selectedStatus, ticket.workflowReview);
   const doneOutcomes = (targetStatus?.outcomes ?? []).filter((key) => key !== CANCELLED_OUTCOME);
   const fieldName = (key: string) => fields.data?.items.find((field) => field.key === key)?.name ?? key;
   const transitionFields = (fields.data?.items ?? []).filter((field) => type.fieldIds.includes(field.id));

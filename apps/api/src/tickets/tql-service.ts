@@ -165,17 +165,17 @@ export function tqlService(db: Database, tickets: TicketService) {
     if (options.page && readScope) {
       const { limit, offset } = options.page;
       const signature = () => JSON.stringify([from, pageParams, orderSql, limit, offset]);
-      let cacheKey: string | undefined;
+      let revision: string | undefined;
       if (!postgres && !db.inTransaction && limit > 0 && limit <= 200) {
         // data_version detects other connections; total_changes detects writes via this connection.
         // Never reuse results inside a transaction, where the reads may see uncommitted changes.
-        const revision = `${await db.pragma("data_version", { simple: true })}:${await localChanges!.get()}`;
+        revision = `${await db.pragma("data_version", { simple: true })}:${await localChanges!.get()}`;
         if (revision !== pageRevision) {
           recentPages.clear();
           pageRevision = revision;
         }
-        cacheKey = signature();
       }
+      const cacheKey = revision === undefined ? undefined : `${revision}:${signature()}`;
       let result = cacheKey === undefined ? undefined : recentPages.get(cacheKey);
       if (!result) {
         const read = async () => {
@@ -207,8 +207,9 @@ export function tqlService(db: Database, tickets: TicketService) {
             : 0;
           return { total, ids: page.map(({ id }) => id), hiddenDone };
         };
-        result = options.batch ? await options.batch.page(signature(), read) : await read();
-        if (cacheKey !== undefined) {
+        result = options.batch ? await options.batch.page(cacheKey ?? signature(), read) : await read();
+        // A slower concurrent reader must not repopulate the next revision's cache.
+        if (cacheKey !== undefined && revision === pageRevision) {
           if (recentPages.size === 24) recentPages.delete(recentPages.keys().next().value!);
           recentPages.set(cacheKey, result);
         }
@@ -585,11 +586,12 @@ export function tqlService(db: Database, tickets: TicketService) {
     subscribed?: number;
   }
 
-  /** Править общий фильтр может автор и тот, у кого право «Настраивать доски пространства» без ограничения. */
+  /** Shared filters follow the current board permission, including after an author's role changes. */
   async function toFilter(viewer: UserRow, row: FilterRow, ctx: ViewerContext): Promise<SavedFilter> {
-    const own = row.owner_id === viewer.id;
-    const admin =
-      row.shared === 1 && row.space_id ? (await access.spaceRights(viewer, row.space_id, ctx)).has("configure") : false;
+    const canEdit =
+      row.shared === 1
+        ? Boolean(row.space_id && (await access.spaceRights(viewer, row.space_id, ctx)).has("boards_space"))
+        : row.owner_id === viewer.id;
     return {
       id: row.id,
       name: row.name,
@@ -597,8 +599,7 @@ export function tqlService(db: Database, tickets: TicketService) {
       spaceId: row.space_id,
       shared: row.shared === 1,
       owner: row.owner_id ? { id: row.owner_id, name: row.owner_name ?? "" } : null,
-      canEdit:
-        !(row.space_id && ctx.deletedSpaces?.has(row.space_id)) && (own || admin || viewer.role === "superadmin"),
+      canEdit: !(row.space_id && ctx.deletedSpaces?.has(row.space_id)) && canEdit,
       updatedAt: new Date(row.updated_at).toISOString(),
       subscribed: Boolean(row.subscribed),
     };

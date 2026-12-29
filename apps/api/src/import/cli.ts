@@ -5,12 +5,13 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { eq, or, sql } from "drizzle-orm";
 import { migrate, openDatabase, orm, type Database } from "../db/index.js";
+import { resolveTicketPrefix } from "../tickets/key-prefix.js";
 import { users } from "../db/schema.js";
 import { writeTaigaAttachments } from "./attachments.js";
 import type { ImportEntry, TaigaImport, TaigaOptions } from "./model.js";
 import { importRoadmap, readOdsRoadmap, type RoadmapOptions } from "./roadmap.js";
 import { writeTaiga } from "./taiga-writer.js";
-import { normalizeTaiga } from "./taiga.js";
+import { normalizeTaiga, previewTaiga } from "./taiga.js";
 
 interface ImportConfiguration extends TaigaOptions {
   peopleMap?: Record<string, string>;
@@ -67,13 +68,37 @@ async function main() {
       assets: { type: "string" },
       attachments: { type: "string" },
       report: { type: "string" },
+      preview: { type: "boolean", default: false },
       apply: { type: "boolean", default: false },
       help: { type: "boolean" },
     },
   });
   if (values.help) {
     process.stdout.write(
-      "import:taiga (--db FILE | --database-url-env NAME) [--taiga PROJECT.json ...] [--roadmap FILE --actor ADMIN [--roadmap-sheet NAME]] [--config FILE] [--assets MANIFEST.json] [--attachments DIR] [--report NEW.json] [--apply]\nSQLite defaults to an isolated dry run. PostgreSQL requires --apply and --attachments; rehearse on a pg_dump/pg_restore copy with copied attachment storage. --apply writes to the specified database.\n",
+      "import:taiga --preview --taiga PROJECT.json [--config FILE] (read-only preview, no database)\nimport:taiga (--db FILE | --database-url-env NAME) [--taiga PROJECT.json ...] [--roadmap FILE --actor ADMIN [--roadmap-sheet NAME]] [--config FILE] [--assets MANIFEST.json] [--attachments DIR] [--report NEW.json] [--apply]\nSQLite defaults to an isolated dry run. PostgreSQL requires --apply and --attachments; rehearse on a pg_dump/pg_restore copy with copied attachment storage. --apply writes to the specified database.\n",
+    );
+    return;
+  }
+  if (values.preview) {
+    if (!values.taiga.length) throw new Error("--preview requires at least one --taiga input");
+    if (values.apply || values.roadmap)
+      throw new Error("--preview only reads Taiga JSON; it cannot be combined with --apply or --roadmap");
+    const config = values.config ? readJson<ImportConfiguration>(values.config) : {};
+    const entries: ImportEntry[] = [];
+    const projects = values.taiga.flatMap((path) => readJson<unknown[]>(path));
+    const data = normalizeTaiga(projects, config, (entry) => entries.push(entry));
+    process.stdout.write(
+      JSON.stringify({
+        preview: true,
+        projects: previewTaiga(projects, config),
+        entries,
+        tickets: data.tickets.map((ticket) => ({
+          sourceKey: ticket.sourceKey,
+          project: ticket.project,
+          statusName: ticket.statusName,
+          spaceSlug: ticket.spaceSlug,
+        })),
+      }) + "\n",
     );
     return;
   }
@@ -115,7 +140,6 @@ async function main() {
     : undefined;
   if (roadmap !== undefined && !values.actor)
     throw new Error("Roadmap import requires --actor with a superadmin ID or email");
-  const keyPrefix = process.env.YOURTASK_KEY_PREFIX ?? "AOS";
   const entries: ImportEntry[] = [];
   const report = (entry: ImportEntry) => entries.push(entry);
   const data = normalizeTaiga(projects, config, report);
@@ -136,6 +160,7 @@ async function main() {
     }
     db = openDatabase(targetPath, databaseUrl);
     await migrate(db);
+    const keyPrefix = await resolveTicketPrefix(db, process.env.YOURTASK_KEY_PREFIX);
     const admins = values.actor
       ? await orm(db)
           .select()

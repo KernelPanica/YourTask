@@ -5,6 +5,7 @@ import type { HistoryValue } from "@yourtask/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "../db/index.js";
 import { historyService } from "../tickets/history.js";
+import { resolveTicketPrefix } from "../tickets/key-prefix.js";
 import { numberingService } from "../tickets/numbering.js";
 import { treeStore } from "../tickets/tree.js";
 import type { ImportKind, ReportImport, TaigaImport, TaigaOptions, TaigaTicket } from "./model.js";
@@ -30,8 +31,7 @@ export async function writeTaiga(
   report: ReportImport,
   options: TaigaWriterOptions = {},
 ) {
-  const keyPrefix = options.keyPrefix ?? "AOS";
-  if (!/^[A-Z][A-Z0-9_]*$/.test(keyPrefix)) throw new Error("Invalid ticket key prefix");
+  const keyPrefix = await resolveTicketPrefix(db, options.keyPrefix);
   if (options.createSpaces !== undefined && typeof options.createSpaces !== "boolean")
     throw new Error("createSpaces must be a boolean");
   if (

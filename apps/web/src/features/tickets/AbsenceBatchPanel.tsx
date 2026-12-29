@@ -34,7 +34,7 @@ export function AbsenceBatchPanel({ spaceId, canBatch }: { spaceId: string; canB
   const options = useQuery({
     queryKey: ["absence-batch-options", spaceId],
     queryFn: () => api<{ typeId: string }>(`/api/v1/absence/batches/options?spaceId=${encodeURIComponent(spaceId)}`),
-    enabled: open && canBatch,
+    enabled: canBatch,
   });
   const saveFilter = useSaveFilter();
   const input: AbsenceBatchInput =
@@ -87,7 +87,7 @@ export function AbsenceBatchPanel({ spaceId, canBatch }: { spaceId: string; canB
     options.data && startDate && endDate
       ? `type = ${JSON.stringify(options.data.typeId)} and space = ${JSON.stringify(spaceId)} and start <= ${JSON.stringify(endDate)} and due >= ${JSON.stringify(startDate)}`
       : "";
-  if (!canBatch) return null;
+  if (!canBatch || !options.data) return null;
   const pending = apply.isPending || preview.isPending || undo.isPending;
   return (
     <Card>

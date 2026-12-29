@@ -252,7 +252,10 @@ for (const width of [1366, 390])
       page.locator(".rework-panel").getByRole("heading", { name: "Баги из теста", exact: true }),
     ).toBeVisible();
     await expect(page.locator(".rework-panel")).toContainText("Багов из теста пока нет.");
-    await expect(page.locator(".rework-panel")).toContainText("Владелец");
+    await expect(
+      page.locator(".ticket-properties-grid > form summary").filter({ hasText: "Владелец фичи" }),
+    ).toBeVisible();
+    await expect(page.locator(".rework-panel")).not.toContainText("Владелец фичи");
     await expect(priority.locator("summary")).toBeVisible();
     await page.screenshot({ path: `${output}/task-card-priority-qa-${width}.png`, fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

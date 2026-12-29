@@ -67,6 +67,31 @@ export function wholeSpace(grant: PolicyGrant, id: string, policy?: SpacePolicy)
   return applies(grant, id, policy) && grant.branchId === null && grant.fieldKey === null && grant.fieldValue === null;
 }
 
+function managesSpaceRoles(rights: ProfileRights) {
+  return rights.grant?.includes("all") === true && rights.manage_roles?.includes("all") === true;
+}
+
+/** Describe the legacy capability of built-in profiles. Do not write it into grants. */
+export function profileCapabilities(rights: ProfileRights, system: boolean): ProfileRights {
+  if (
+    system &&
+    rights.archive === undefined &&
+    rights.edit?.includes("all") &&
+    rights.status?.includes("all") &&
+    (rights.administer?.includes("all") || managesSpaceRoles(rights))
+  )
+    return { ...rights, archive: ["all"] };
+  return rights;
+}
+
+/** Only a whole, applicable grant can confer administrative archive authority. */
+export function archiveAuthority(grant: PolicyGrant, id: string, policy?: SpacePolicy) {
+  return (
+    wholeSpace(grant, id, policy) &&
+    (isApplicationAdministrator(grant) || (grant.spaceId === id && managesSpaceRoles(grant.rights)))
+  );
+}
+
 /** Global management is reserved for personal application administrators. */
 export function managementFor(grants: readonly PolicyGrant[], system: boolean, spaceId: string, policy?: SpacePolicy) {
   return authority(
@@ -101,6 +126,12 @@ export function effectiveSpaceRights(
   const manager = managementFor(relevant, system, spaceId, policy);
   if (system) return manager.rights;
   const rights = mergeRights(relevant.map((g) => g.rights));
+  if (
+    rights.edit?.includes("all") &&
+    rights.status?.includes("all") &&
+    relevant.some((grant) => archiveAuthority(grant, spaceId, policy))
+  )
+    rights.archive = ["all"];
   for (const right of ["delegate", "grant", "manage_roles"] as const) {
     if (!manager.rights[right]?.includes("all") || policy !== "open") delete rights[right];
   }

@@ -1,4 +1,5 @@
 import { reportComplexity } from "./report-complexity.js";
+import { STATUS_COUNTS_LOAD } from "../wip/loads.js";
 import { visibleTestBugs } from "./quality-report.js";
 import { AppError } from "../errors.js";
 import type { HistoryValue } from "@yourtask/contracts";
@@ -265,6 +266,9 @@ function project(row: Detail, assignees: Assignment[], history: Entry[], compact
       ...(historyIncomplete ? { historyIncomplete } : {}),
       ...(Number.isFinite(cutoff)
         ? {
+            // Activity exclusions apply only to WIP. Other report metrics may
+            // include completed work on those types (for instance, an epic).
+            reportIncluded: row.archived_at === null && !absence && row.outcome !== "cancelled",
             wipIncluded:
               row.archived_at === null &&
               !absence &&
@@ -305,7 +309,6 @@ export async function readActivityPage(
               "Refine the selection to the requested report limit (at most 10000 tickets)",
             );
           const asOf = Date.now();
-          const complexity = await reportComplexity(db, tickets, ids, accs);
           const rows = [];
           for (let i = 0; i < ids.length; i += 100)
             rows.push(
@@ -322,18 +325,27 @@ export async function readActivityPage(
               )),
             );
           const bugs = await visibleTestBugs(db, tickets, viewer, ctx, accs, ids, asOf);
-          // History records status names/categories, but not whether the step was
-          // waiting. Resolve that flag using the current workflow in this same
-          // transaction. A removed status has an unknown flag, never "active".
+          const closures = new Map<string, number>();
+          for (const row of rows) {
+            if (!("status" in row) || !row.status || row.status.historyIncomplete) continue;
+            const last = row.status.items.at(-1);
+            if (last?.category === "done" && last.leftAt === null && last.outcome !== "cancelled")
+              closures.set(row.key, Date.parse(last.enteredAt));
+          }
+          const complexity = await reportComplexity(db, tickets, ids, accs, closures);
+          // History has no snapshots of workload settings. As with waiting, use the
+          // current status policy in this transaction. Removed statuses are not active.
           const statusIds = new Set(
             rows.flatMap((row) => ("status" in row && row.status ? row.status.items.map((p) => p.statusId) : [])),
           );
           const flags = statusIds.size
             ? ((await db
-                .prepare(`SELECT s.id,s.waiting FROM scheme_statuses s JOIN ${jsonEach(db)}(?) j ON j.value=s.id`)
-                .all(JSON.stringify([...statusIds]))) as { id: string; waiting: number }[])
+                .prepare(
+                  `SELECT s.id,s.waiting,${STATUS_COUNTS_LOAD} AS counts_load FROM scheme_statuses s JOIN ${jsonEach(db)}(?) j ON j.value=s.id`,
+                )
+                .all(JSON.stringify([...statusIds]))) as { id: string; waiting: number; counts_load: number }[])
             : [];
-          const waiting = new Map(flags.map((s) => [s.id, !!s.waiting]));
+          const policy = new Map(flags.map((s) => [s.id, { waiting: !!s.waiting, countsLoad: s.counts_load === 1 }]));
           const items = rows.map((row) => {
             if (row.titleOnly) return { key: row.key, titleOnly: true };
             if ("status" in row && row.status)
@@ -342,9 +354,13 @@ export async function readActivityPage(
                 titleOnly: false,
                 status: {
                   ...row.status,
-                  items: row.status.items.map((p) => ({ ...p, waiting: waiting.get(p.statusId) ?? null })),
+                  items: row.status.items.map((p) => ({
+                    ...p,
+                    ...(policy.get(p.statusId) ?? { waiting: null, countsLoad: false }),
+                  })),
                   asOf: new Date(asOf).toISOString(),
                   sizeValues: complexity.values.get(row.key) ?? {},
+                  closureSizeValues: complexity.closureValues.get(row.key) ?? {},
                   ...(bugs.has(row.key)
                     ? { testBugs: bugs.get(row.key)!.bugs, testBugsComplete: bugs.get(row.key)!.complete }
                     : {}),

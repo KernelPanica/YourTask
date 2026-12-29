@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EntryRequirement, FieldValue, TicketType } from "@yourtask/contracts";
 import { api } from "../../api/client";
-import { useFields, useLinkTypes, useScheme, useSpaces } from "../../api/hooks";
+import { useFields, useLinkTypes, useScheme, useSpaces, useTicketTypes } from "../../api/hooks";
 import { Button, Card, Dialog, Input, Select } from "../../components/ui";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
 import { useI18n } from "../../i18n";
@@ -47,6 +47,7 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
   const client = useQueryClient();
   const fields = useFields();
   const links = useLinkTypes();
+  const types = useTicketTypes();
   const scheme = useScheme(type.id, space || null);
   const path = `/api/v1/ticket-types/${type.id}/transition-rules${space ? `?spaceId=${space}` : ""}`;
   const key = ["transition-rules", type.id, space];
@@ -61,6 +62,8 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
   const [requiredFields, setRequiredFields] = useState<string[]>([]);
   const [kinds, setKinds] = useState<string[]>([]);
   const [linkType, setLinkType] = useState("");
+  const [singleTagged, setSingleTagged] = useState("");
+  const [targetTypeId, setTargetTypeId] = useState("");
   const [direction, setDirection] = useState<"in" | "out">("out");
   const [evidence, setEvidence] = useState<string[]>([]);
   const typeFields = (fields.data?.items ?? []).filter((field) => type.fieldIds.includes(field.id));
@@ -82,6 +85,9 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
     setRequiredFields([]);
     setKinds([]);
     setLinkType("");
+    setDirection("out");
+    setSingleTagged("");
+    setTargetTypeId("");
     setEvidence([]);
   };
   const save = useMutation({
@@ -95,7 +101,16 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
               : ({ kind } as EntryRequirement),
         ),
         ...(linkType
-          ? [{ kind: "linked_complete" as const, linkTypeId: linkType, direction, requiredFields: evidence }]
+          ? [
+              {
+                kind: "linked_complete" as const,
+                linkTypeId: linkType,
+                direction,
+                requiredFields: evidence,
+                ...(singleTagged.trim() ? { singleTagged: singleTagged.trim() } : {}),
+                ...(targetTypeId ? { targetTypeId } : {}),
+              },
+            ]
           : []),
       ];
       const previousField = Object.keys(editing?.fieldsEqual ?? {})[0];
@@ -121,6 +136,11 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
             ? { ...previousLinked, ...item }
             : item,
       );
+      for (const item of merged) {
+        if (item.kind !== "linked_complete") continue;
+        if (!singleTagged.trim()) delete item.singleTagged;
+        if (!targetTypeId) delete item.targetTypeId;
+      }
       const extraLinked =
         editing?.requirements.filter((item) => item.kind === "linked_complete" && item !== previousLinked) ?? [];
       return api<Rule>(path, {
@@ -174,6 +194,8 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
       ),
     );
     const linked = rule.requirements.find((item) => item.kind === "linked_complete");
+    setSingleTagged(linked?.singleTagged ?? "");
+    setTargetTypeId(linked?.targetTypeId ?? "");
     setLinkType(linked?.kind === "linked_complete" ? linked.linkTypeId : "");
     setDirection(linked?.kind === "linked_complete" ? linked.direction : "out");
     setEvidence(linked?.kind === "linked_complete" ? (linked.requiredFields ?? []) : []);
@@ -317,6 +339,31 @@ function Rules({ type, space }: { type: TicketType; space: string }) {
                   <option value="out">{locale === "ru" ? "Исходящая" : "Outgoing"}</option>
                   <option value="in">{locale === "ru" ? "Входящая" : "Incoming"}</option>
                 </Select>
+                <Select
+                  label={locale === "ru" ? "Тип связанной карточки" : "Linked ticket type"}
+                  value={targetTypeId}
+                  onChange={(event) => setTargetTypeId(event.target.value)}
+                >
+                  <option value="">{locale === "ru" ? "Любой тип" : "Any type"}</option>
+                  {(types.data?.items ?? []).map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </Select>
+                <Input
+                  label={
+                    locale === "ru" ? "Метка единственной проверяемой карточки" : "Tag selecting one linked ticket"
+                  }
+                  value={singleTagged}
+                  maxLength={60}
+                  onChange={(event) => setSingleTagged(event.target.value)}
+                />
+                <small>
+                  {locale === "ru"
+                    ? "Без метки проверяются все связанные карточки. С меткой должна быть ровно одна."
+                    : "Leave blank to check all linked tickets. Otherwise exactly one must carry this tag."}
+                </small>
                 <CheckboxPicker
                   label={
                     locale === "ru" ? "Поля доказательств в связанных задачах" : "Evidence fields on linked tickets"

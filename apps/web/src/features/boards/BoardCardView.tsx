@@ -277,7 +277,7 @@ export function CardView({
               </Link>
               <small>
                 {bug.statusName}
-                {bug.statusName === "Test"
+                {bug.inReview
                   ? ` · ${t(bug.fixState === "waiting_review" ? "board.rework.waitingReview" : "board.rework.waitingFix")}`
                   : ""}
                 {bug.rounds ? ` · ${t("board.rework.round", { count: bug.rounds })}` : ""}

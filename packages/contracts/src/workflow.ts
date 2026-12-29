@@ -39,6 +39,9 @@ export type EntryRequirement =
       linkTypeId: string;
       direction: "in" | "out";
       minCount?: number;
+      /** If set, exactly one active linked card must carry this tag. */
+      singleTagged?: string;
+      targetTypeId?: string;
       requiredFields?: string[];
       fieldsEqual?: Record<string, FieldValue>;
     }
@@ -50,6 +53,9 @@ export interface WorkflowStatus {
   category: StatusCategory;
   /** Статус-буфер: метрики видят простой, в WIP не считается. */
   waiting: boolean;
+  /** Null follows category and waiting. Independent of WIP enforcement. */
+  countsLoad?: boolean | null;
+  countsPersonLimit?: boolean;
   /** Исходы, с которыми тикет может стоять в завершённом статусе. */
   outcomes: string[];
   requirements: EntryRequirement[];
@@ -143,6 +149,7 @@ export function cancelTarget(scheme: Pick<StatusScheme, "statuses">) {
 /** Тикет глазами проверки входа в статус. */
 export interface RequirementSubject {
   documentBindings?: Record<string, boolean>;
+  workflowReview?: { required: boolean; skipped: boolean };
   values: Record<string, unknown>;
   description: string;
   checklist: readonly { done: boolean }[];
@@ -165,6 +172,19 @@ export function isDocumentUrl(value: unknown): value is string {
   if (typeof value !== "string" || !/^https?:\/\//i.test(value) || !URL.canParse(value)) return false;
   const url = new URL(value);
   return Boolean(url.hostname) && !url.username && !url.password;
+}
+
+/** Apply only to the base scheme, before adding mandatory conditional rules. */
+export function reviewTarget(
+  status: WorkflowStatus,
+  review: { required: boolean; skipped: boolean } | undefined,
+): WorkflowStatus {
+  if (status.category !== "done" || !review?.skipped) return status;
+  if (status.requirements.some((item) => item.kind === "people" && item.role === "tester")) return status;
+  return {
+    ...status,
+    requirements: status.requirements.filter((item) => item.kind !== "comment" || item.role !== "tester"),
+  };
 }
 
 /** Какие требования входа не выполнены. Пусто — можно входить. */
@@ -196,7 +216,7 @@ export function missingRequirements(status: Pick<WorkflowStatus, "requirements">
       case "bug_report":
         return ticket.workflowChecks ? !ticket.workflowChecks.bugReportComplete : false;
       case "tester_if_required":
-        return ticket.values.test_required === "field-test-required-yes" && !filled(ticket.people.tester);
+        return Boolean(ticket.workflowReview?.required) && !filled(ticket.people.tester);
       case "linked_complete":
         return ticket.workflowChecks?.linkedComplete
           ? !ticket.workflowChecks.linkedComplete[JSON.stringify(requirement)]

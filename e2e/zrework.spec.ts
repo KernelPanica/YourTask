@@ -35,6 +35,36 @@ async function signIn(page: Page, login: "admin" | "anna" | "ben" | "olga") {
   }
 }
 
+test("AOS-5230: choose the feature owner in the main properties and keep it after reload", async ({ page }) => {
+  await signIn(page, "admin");
+  const story = await api<Ticket>(page, "POST", "/api/v1/tickets", {
+    title: "Приёмка владельца фичи",
+    typeId: "type-story",
+    spaceId: "space-production",
+  });
+  const path = `/tickets/${story.key}`;
+  const people = await api<{ items: { id: string; name: string; catalog?: { username: string } }[] }>(
+    page,
+    "GET",
+    "/api/v1/people",
+  );
+  const owner = people.items.find((p) => p.catalog?.username === "ben")!;
+  await page.goto(path);
+  const form = page.locator(".ticket-properties-grid > form");
+  const row = form.locator("summary").filter({ hasText: "Владелец фичи" });
+  await row.click();
+  await form.getByLabel("Владелец фичи", { exact: true }).selectOption(owner.id);
+  const saved = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api/v1" + path,
+  );
+  await form.getByRole("button", { name: "Сохранить", exact: true }).click();
+  expect((await saved).status()).toBe(200);
+  await page.reload();
+  await expect(row).toContainText(owner.name);
+  await expect(page.getByRole("button", { name: "Назначить владельца" })).toHaveCount(0);
+  expect((await api<ReworkView>(page, "GET", "/api/v1" + path + "/rework")).owner?.id).toBe(owner.id);
+});
+
 test("YT-23: QA reports, owner decides in the bell, two reviewers reject two rounds and story reaches Done", async ({
   page,
   browser,
@@ -82,7 +112,7 @@ test("YT-23: QA reports, owner decides in the bell, two reviewers reject two rou
     await qa.getByRole("button", { name: "Нашёл проблему" }).click();
     await qa.getByLabel("Кратко о проблеме").fill("Камера дёргается");
     await qa.getByLabel("Что произошло").fill("Заметный рывок в верхней точке прыжка.");
-    await qa.getByRole("checkbox", { name: "Критичный", exact: true }).check();
+    await qa.getByRole("combobox", { name: "Критичность" }).selectOption({ label: "Критичный" });
     await qa.getByRole("button", { name: "Создать баг", exact: true }).click();
     await expect(qa.getByText("Приёмку блокируют баги")).toBeVisible();
     const view = await api<ReworkView>(qa, "GET", `/api/v1${storyPath}/rework`);

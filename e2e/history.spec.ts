@@ -155,10 +155,10 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
   await comment.getByLabel("Исполнитель").selectOption({ label: "Ben Tester" });
   await comment.getByRole("button", { name: "Создать задачу" }).click();
   await expect(comment.getByText("Backlog")).toBeVisible();
-  await comment.getByRole("link", { name: /^Задача AOS-/ }).click();
+  await comment.getByRole("link", { name: /^Задача TASK-/ }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Озвучить прыжок жабы" })).toBeVisible();
   await expect(page.locator(".md-preview blockquote")).toContainText("Нужен звук");
-  await expect(page.getByRole("link", { name: /^AOS-\d+$/ }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /^TASK-\d+$/ }).first()).toBeVisible();
 
   // Упоминание тикета ведёт по ссылке.
   await page.goBack();

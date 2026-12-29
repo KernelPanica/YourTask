@@ -1,3 +1,4 @@
+import { useTicketKeyExample } from "../../api/ticket-key";
 import "./tql-reference.css";
 import { Plus, TextT, X, SquaresFour } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -590,6 +591,7 @@ function ConditionForm({
   vocabulary: TqlVocabulary | undefined;
 }) {
   const { t } = useI18n();
+  const ticketKeyExample = useTicketKeyExample(201);
   const listId = useId();
   const fieldNames = useMemo(
     () => [
@@ -700,7 +702,7 @@ function ConditionForm({
                 save();
               }
             }}
-            placeholder={isFunction ? "AOS-201" : (suggestions[0]?.name ?? "")}
+            placeholder={isFunction ? ticketKeyExample : (suggestions[0]?.name ?? "")}
             value={input}
           />
           {suggestions.length ? (

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { migrate, openDatabase, type Database } from "../src/db/index.js";
 import { writeTaiga } from "../src/import/taiga-writer.js";
+import { resolveTicketPrefix } from "../src/tickets/key-prefix.js";
 import type { ImportEntry, TaigaImport, TaigaTicket } from "../src/import/model.js";
 
 let db: Database;
@@ -50,6 +51,21 @@ const run = async (input: TaigaImport) => {
   const ids = await writeTaiga(db, input, (entry) => report.push(entry));
   return { report, ids };
 };
+
+test("a new installation uses TASK and existing installations continue their series without rewriting old keys", async () => {
+  expect(await resolveTicketPrefix(db)).toBe("TASK");
+  await run(data());
+  expect(await db.prepare("SELECT key FROM tickets").get()).toMatchObject({ key: "TASK-1" });
+  await writeTaiga(db, data([ticket("taiga:2")]), () => {}, { keyPrefix: "APP9" });
+  expect(await resolveTicketPrefix(db)).toBe("APP9");
+  await run(data([ticket("taiga:3")]));
+  expect(await db.prepare("SELECT key FROM tickets ORDER BY number").all()).toEqual([
+    { key: "TASK-1" },
+    { key: "APP9-2" },
+    { key: "APP9-3" },
+  ]);
+  await expect(resolveTicketPrefix(db, "invalid!")).rejects.toThrow("Invalid ticket key prefix");
+});
 
 test("historical people, comments, status periods, aliases and timestamps survive repeated runs", async () => {
   const first = await run(data());

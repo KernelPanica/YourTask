@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Trash } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import "./scheme-page.css";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   canTransition,
   RESPONSIBLE_ROLES,
@@ -117,6 +117,7 @@ function SchemeEditor({
   type: TicketType;
 }) {
   const { t, locale } = useI18n();
+  const useAdminBindings = useCanAdministerTask();
   const copy =
     locale === "ru"
       ? {
@@ -224,7 +225,10 @@ function SchemeEditor({
         "bug_report",
       ] as const
     ).map((id) => ({ id, label: t(`scheme.req.${id}`) })),
-    ...(typeFields.some(({ key }) => key === "test_required")
+    ...(typeFields.some(({ id }) => id === type.reviewFieldId) ||
+    scheme.statuses.some((status) =>
+      status.requirements.some((requirement) => requirement.kind === "tester_if_required"),
+    )
       ? [{ id: "tester_if_required", label: t("scheme.req.tester_if_required") }]
       : []),
     { id: "comment:assignees", label: t("scheme.req.commentAssignees") },
@@ -302,6 +306,24 @@ function SchemeEditor({
   );
   return (
     <Card className="scheme-editor scheme-compact">
+      {useAdminBindings ? (
+        <Link
+          to={`/types/${type.id}/workflow-bindings${scheme.spaceId ? `?space=${encodeURIComponent(scheme.spaceId)}` : ""}`}
+          onClick={(event) => {
+            if (
+              dirty.current &&
+              !window.confirm(
+                locale === "ru"
+                  ? "Несохранённые изменения схемы будут потеряны. Продолжить?"
+                  : "Unsaved scheme changes will be lost. Continue?",
+              )
+            )
+              event.preventDefault();
+          }}
+        >
+          {locale === "ru" ? "Правила типа" : "Workflow rules"}
+        </Link>
+      ) : null}
       {scheme.inherited ? (
         <div className="converter__inherited">
           <p>{t("scheme.inherited")}</p>
@@ -496,6 +518,31 @@ function SchemeEditor({
                                 type="checkbox"
                               />
                               {t("scheme.waiting")}
+                            </label>
+                            {status.category === "in_progress" && !status.waiting && (
+                              <label className="checkbox-inline">
+                                <input
+                                  type="checkbox"
+                                  checked={status.countsPersonLimit ?? true}
+                                  onChange={(e) => patch(index, { countsPersonLimit: e.target.checked })}
+                                />
+                                {t("scheme.personalLimit")}
+                              </label>
+                            )}
+                            <label>
+                              {t("scheme.personalLoad")}
+                              <select
+                                value={status.countsLoad == null ? "auto" : String(status.countsLoad)}
+                                onChange={(e) =>
+                                  patch(index, {
+                                    countsLoad: e.target.value === "auto" ? null : e.target.value === "true",
+                                  })
+                                }
+                              >
+                                <option value="auto">{t("scheme.loadAuto")}</option>
+                                <option value="true">{t("scheme.loadYes")}</option>
+                                <option value="false">{t("scheme.loadNo")}</option>
+                              </select>
                             </label>
                             <label className="checkbox-inline">
                               <input

@@ -1,3 +1,4 @@
+import { delegatedReportExport } from "../src/auth/delegation.js";
 import { AsyncResource } from "node:async_hooks";
 import { activityReport, readActivityReport } from "@yourworkspace/client/activity-report";
 import { insertLoadTickets } from "./load-tickets.js";
@@ -30,6 +31,25 @@ function assertion(
   })}`;
   return `Bearer ${content}.${sign(null, Buffer.from(content), key).toString("base64url")}`;
 }
+
+test("Dash approvals are signed, scoped to a viewer and specific to report read or export", () => {
+  const read = { aud: "urn:yourtask:yourdash:work", scope: "work:read", report_export: true };
+  const subject = "linked-dash-viewer";
+  expect(delegatedReportExport(assertion(read), signer.publicKey, subject, false)).toBe(true);
+  expect(delegatedReportExport(assertion(read), signer.publicKey, subject, true)).toBe(false);
+  expect(delegatedReportExport(assertion(read), signer.publicKey, "other", false)).toBe(false);
+  expect(delegatedReportExport(assertion({ ...read, report_export: false }), signer.publicKey, subject, false)).toBe(
+    false,
+  );
+  expect(
+    delegatedReportExport(
+      assertion({ ...read, aud: "urn:yourtask:yourdash:work-write", scope: "work:write" }),
+      signer.publicKey,
+      subject,
+      true,
+    ),
+  ).toBe(true);
+});
 
 test("the route is disabled without a pinned YourDash public key", async () => {
   const app = await createTestApp();
@@ -208,6 +228,7 @@ test("YourDash work delegation reuses viewer ACL for search and history", async 
     const visibleListItem = result.json().items.find((item: { key: string }) => item.key === visible.key);
     expect(visibleListItem.timeline).toMatchObject({
       statusName: expect.any(String),
+      dimensions: { countsLoad: expect.any(Boolean) },
       startDate: "2026-12-01",
       endDate: "2026-12-12",
       observedStart: null,
@@ -388,10 +409,16 @@ test("activity reads one bounded ACL snapshot, excludes hidden aliases and refre
                 titleOnly,
                 status: {
                   ...status,
-                  items: status.items.map((item) => ({ ...item, waiting: expect.any(Boolean) })),
+                  items: status.items.map((item) => ({
+                    ...item,
+                    waiting: expect.any(Boolean),
+                    countsLoad: expect.any(Boolean),
+                  })),
                   wipIncluded: true,
+                  reportIncluded: true,
                   asOf: snapshot.asOf,
                   sizeValues: {},
+                  closureSizeValues: {},
                 },
               },
         ),

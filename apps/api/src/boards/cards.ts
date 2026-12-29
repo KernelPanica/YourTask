@@ -9,6 +9,7 @@ import {
 import type { ViewerContext } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
+import { LOAD_WIP } from "../wip/loads.js";
 import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import { toPersonRef, type PersonRefRow } from "../directory/common.js";
 import type { schemeService } from "../ticket-types/schemes.js";
@@ -104,7 +105,7 @@ export function boardCards(
     const shown = (await db
       .prepare(
         `SELECT ${SUMMARY_COLUMNS}, t.version, t.tags, t.start_date, t.end_date, t.field_values,
-                s.name AS status_name, s.category AS status_category, s.waiting AS status_waiting, ${AGED_SQL} AS aged
+                s.name AS status_name, s.category AS status_category, s.waiting AS status_waiting, CASE WHEN ${LOAD_WIP} THEN 1 ELSE 0 END AS counts_load, ${AGED_SQL} AS aged
          FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.id = j.value JOIN scheme_statuses s ON s.id = t.status_id
          ORDER BY j.key`,
       )
@@ -113,6 +114,7 @@ export function boardCards(
         status_name: string;
         status_category: BoardStatusOption["category"];
         status_waiting: number;
+        counts_load: number;
         aged: number | boolean;
       })[];
     const overflow = total - shown.length;
@@ -385,6 +387,7 @@ export function boardCards(
         statusName: item.status_name,
         category: item.status_category,
         waiting: item.status_waiting === 1,
+        countsLoad: item.counts_load === 1,
         aged: item.aged === 1 || item.aged === true,
         outcome: item.outcome,
         scheme,
@@ -420,8 +423,11 @@ export function boardCards(
     const cardsById = new Map(result.map((card) => [card.id, card]));
     const reworkRows = (await db
       .prepare(
-        `SELECT r.ticket_id, r.feature_id, r.decision, r.fix_state, r.rework_rounds
+        `SELECT r.ticket_id, r.feature_id, r.decision, r.fix_state, r.rework_rounds,
+           CASE WHEN s.id=${jsonExtract(db)}(w.roles_json,'$.review') THEN 1 ELSE 0 END AS in_review
          FROM ticket_rework r JOIN ${jsonEach(db)}(?) j ON j.value = r.feature_id
+         JOIN tickets b ON b.id=r.ticket_id JOIN scheme_statuses s ON s.id=b.status_id
+         LEFT JOIN workflow_scheme_bindings w ON w.scheme_id=s.scheme_id
          WHERE r.feature_id IS NOT NULL`,
       )
       .all(list)) as {
@@ -430,6 +436,7 @@ export function boardCards(
       decision: "before_acceptance" | "later" | "wont_fix" | null;
       fix_state: "waiting_fix" | "waiting_review";
       rework_rounds: number;
+      in_review: number;
     }[];
     for (const item of reworkRows) {
       const feature = cardsById.get(item.feature_id);
@@ -445,6 +452,7 @@ export function boardCards(
         key: bug.key,
         title: bug.title,
         statusName: bug.statusName,
+        inReview: item.in_review === 1,
         version: bug.version,
         decision: item.decision,
         fixState: item.fix_state,

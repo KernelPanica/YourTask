@@ -1,7 +1,7 @@
 import { filterSeries } from "../db/series.js";
 import { jsonEach } from "../db/product-sql.js";
 import { canSeeOverload } from "./audience.js";
-import { type Ticket, type WipBlocked } from "@yourtask/contracts";
+import { zoneKeyResolver, type BoardZone, type Ticket, type WipBlocked } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import type { UserRow } from "../auth/sessions.js";
 import { accessService } from "../access/service.js";
@@ -59,7 +59,7 @@ export async function enforceWip(
     )
     .get(after.spaceId, typeof after.values.team === "string" ? after.values.team : "");
   if (!mode) return;
-  const loads = await allLoads(db, viewer.isTest);
+  const loads = await allLoads(db, viewer.isTest, Date.now(), added, "enforce");
   const people = loads
     .filter((x) => added.includes(x.person.id) && x.level === "over")
     .map((x) => ({ id: x.person.id, name: x.person.name, load: x.load, norm: x.norm }));
@@ -90,20 +90,15 @@ export async function enforceWip(
   if (isActive && boards.length) {
     const internal = { ...viewer, role: "superadmin" } as UserRow;
     for (const board of boards) {
-      const zones = JSON.parse(board.zones) as {
-        id: string;
-        name: string;
-        parentId: string | null;
-        statuses: string[];
-        wipLimit: number | null;
-      }[];
+      const zones = JSON.parse(board.zones) as BoardZone[];
       if (!zones.some((x) => x.wipLimit !== null)) continue;
       const members = await matchBoard(internal, board.query, after.spaceId);
       if (!members.includes(after.id)) continue;
       const statusName = async (id: string) =>
         ((await db.prepare("SELECT name FROM scheme_statuses WHERE id=?").get(id)) as { name: string }).name;
-      const newName = await statusName(after.statusId);
-      const oldName = before ? await statusName(before.statusId) : null;
+      const keyOf = zoneKeyResolver(zones);
+      const newName = keyOf(after.statusId, await statusName(after.statusId));
+      const oldName = before ? keyOf(before.statusId, await statusName(before.statusId)) : null;
       for (const zone of zones) {
         if (zone.wipLimit === null) continue;
         const statuses = new Set(zone.statuses);
@@ -115,13 +110,16 @@ export async function enforceWip(
         };
         visit(zone.id);
         if (!statuses.has(newName) || (wasActive && !moved && oldName && statuses.has(oldName))) continue;
+        const allBindings = zones.flatMap((z) => z.bindings ?? []);
+        const ids = allBindings.filter((b) => statuses.has(b.label)).flatMap((b) => b.ids);
+        for (const b of allBindings) statuses.delete(b.label);
         const n = (
           (await db
             .prepare(
               `SELECT count(*) AS n FROM tickets t JOIN scheme_statuses s ON s.id=t.status_id
-          JOIN ${jsonEach(db)}(?) j ON j.value=t.id WHERE ${ACTIVE_WIP} AND s.name IN (SELECT value FROM ${jsonEach(db)}(?))`,
+          JOIN ${jsonEach(db)}(?) j ON j.value=t.id WHERE ${ACTIVE_WIP} AND (s.name IN (SELECT value FROM ${jsonEach(db)}(?)) OR s.id IN (SELECT value FROM ${jsonEach(db)}(?)))`,
             )
-            .get(JSON.stringify(members), JSON.stringify([...statuses]))) as { n: number }
+            .get(JSON.stringify(members), JSON.stringify([...statuses]), JSON.stringify(ids))) as { n: number }
         ).n;
         if (n > zone.wipLimit) {
           zoneBlocked = { name: zone.name, count: n, limit: zone.wipLimit };

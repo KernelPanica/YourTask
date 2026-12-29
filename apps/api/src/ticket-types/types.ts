@@ -3,7 +3,7 @@ import { workCategories, type WorkCategory } from "@yourworkspace/client/activit
 import { forEachSeries } from "../db/series.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { canEditTicketTypes } from "../access/type-editor.js";
-import { rowIdentity } from "../db/product-sql.js";
+import { jsonExtract, rowIdentity } from "../db/product-sql.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
@@ -124,6 +124,7 @@ const typeSchema = {
     icon: { type: "string", enum: TYPE_ICONS },
     iconColor: { anyOf: [{ type: "null" }, { type: "string", pattern: COLOR_PATTERN }] },
     fieldIds: { type: "array", items: { type: "string" }, description: "Fields in card order" },
+    reviewFieldId: { type: "string" },
     documentFieldIds: { type: "array", items: { type: "string" } },
     rollups: { ...rollupsSchema, required: ["status", "progress", "progressByEstimate", "dates", "estimates"] },
     allowedParentTypeIds: {
@@ -236,10 +237,14 @@ export function typeService(db: Database) {
     const marks = placeholders(ids);
     const typeFields = (await db
       .prepare(
-        `SELECT tf.type_id AS "typeId", tf.field_id AS "fieldId", tf.document_purpose AS purpose FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
+        `SELECT tf.type_id AS "typeId", tf.field_id AS "fieldId", tf.document_purpose AS purpose,
+           CASE WHEN tf.field_id=${jsonExtract(db)}(${jsonExtract(db)}(w.config_json,'$.review'),'$.fieldId') AND f.kind='list' THEN 1 ELSE 0 END AS review
+         FROM ticket_type_fields tf JOIN ticket_fields f ON f.id = tf.field_id
+         LEFT JOIN workflow_type_bindings w ON w.type_id=tf.type_id
          WHERE tf.type_id IN (${marks}) AND ${visibleSql(viewer, "f.is_test")} ORDER BY tf.position`,
       )
-      .all(...ids)) as { typeId: string; fieldId: string; purpose: number }[];
+      .all(...ids)) as { typeId: string; fieldId: string; purpose: number; review: number }[];
+    const reviewFields = new Map(typeFields.filter((f) => f.review).map((f) => [f.typeId, f.fieldId]));
     const parents = (await db
       .prepare(
         `SELECT p.type_id AS "typeId", p.parent_type_id AS "parentId" FROM ticket_type_parents p JOIN ticket_types t ON t.id = p.parent_type_id
@@ -267,6 +272,7 @@ export function typeService(db: Database) {
       ...(row.is_system ? {} : { activityCategory: row.activity_category ?? "task" }),
       documentFieldIds: typeFields.filter((item) => item.typeId === row.id && item.purpose).map((item) => item.fieldId),
       fieldIds: typeFields.filter((item) => item.typeId === row.id).map((item) => item.fieldId),
+      ...(reviewFields.has(row.id) ? { reviewFieldId: reviewFields.get(row.id)! } : {}),
       rollups: { ...DEFAULT_ROLLUPS, ...json<Partial<RollupSettings>>(row.rollups, {}) },
       outcomes: json<Outcome[]>(row.outcomes, DEFAULT_OUTCOMES),
       allowedParentTypeIds: parents.filter((item) => item.typeId === row.id).map((item) => item.parentId),

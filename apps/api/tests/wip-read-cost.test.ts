@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, expect, test } from "vitest";
 import { SqliteDatabase } from "../src/db/sqlite.js";
 import { allLoads } from "../src/wip/loads.js";
@@ -25,6 +26,8 @@ test("assignment-first WIP preserves role deduplication, exclusions and scoped t
       ('done',' Done ','in_progress',0),('research',' TO RESEARCH ','in_progress',0),('queue','Queue','todo',0);
     INSERT INTO feature_teams VALUES ('team','Team','two');
   `);
+  await db.exec(readFileSync(new URL("../drizzle/0071_status_load.sql", import.meta.url), "utf8"));
+  await db.exec("UPDATE scheme_statuses SET name='New queue label' WHERE id='research'");
   for (let i = 0; i < 12; i++) {
     await db
       .prepare(`INSERT INTO tickets(id,status_id,type_id,field_values,is_test) VALUES (?,'active','type-task',?,0)`)

@@ -18,11 +18,13 @@ export async function reportComplexity(
   tickets: TicketService,
   ids: string[],
   accs: Map<string, TicketAccess>,
+  closures: Map<string, number> = new Map(),
 ) {
   const allowed = ids.filter((id) => accs.get(id)?.level === "full");
   const metadata = new Map<string, ReportComplexityField>(),
     values = new Map<string, Record<string, string | null>>();
-  if (!allowed.length) return { fields: [], values };
+  const closureValues = new Map<string, Record<string, string | null>>();
+  if (!allowed.length) return { fields: [], values, closureValues };
   const masks = await tickets.access.maskedFieldsFor(new Map(allowed.map((id) => [id, accs.get(id)!.profiles])));
   const rows = (await db
     .prepare(
@@ -47,6 +49,36 @@ export async function reportComplexity(
         )
         .all(JSON.stringify(scaleIds))) as { id: string; scale_id: string; label: string }[])
     : [];
+  // Only recorded values prove an estimate at closure. Initial values absent from
+  // the journal and deleted/unresolvable scale entries remain unknown.
+  const keys = new Map(
+    rows
+      .filter((row) => closures.has(row.key) && !masks.get(row.id)?.has(row.field_key))
+      .map((row) => [row.id, row.key]),
+  );
+  const history = keys.size
+    ? ((await db
+        .prepare(
+          `SELECT h.ticket_id,h.at,h.field,h.to_value FROM ticket_history h JOIN ${jsonEach(db)}(?) j ON j.value=h.ticket_id
+           WHERE h.field IN (SELECT 'values.' || f.key FROM ticket_fields f WHERE f.kind='estimate')
+           ORDER BY h.at,h.id`,
+        )
+        .all(JSON.stringify([...keys.keys()]))) as {
+        ticket_id: string;
+        at: number;
+        field: string;
+        to_value: string | null;
+      }[])
+    : [];
+  const historical = new Map<string, Map<string, unknown>>();
+  for (const event of history) {
+    const key = keys.get(event.ticket_id);
+    const cutoff = key ? closures.get(key) : undefined;
+    if (cutoff === undefined || event.at > cutoff) continue;
+    const entry = historical.get(event.ticket_id) ?? new Map<string, unknown>();
+    entry.set(event.field.slice(7), json<{ raw?: unknown } | null>(event.to_value ?? "null", null)?.raw);
+    historical.set(event.ticket_id, entry);
+  }
   for (const row of rows) {
     if (masks.get(row.id)?.has(row.field_key)) continue;
     const field = metadata.get(row.field_id) ?? {
@@ -67,6 +99,19 @@ export async function reportComplexity(
       value = String(amount);
       if (!field.values.some((v) => v.id === value)) field.values.push({ id: value, label: value });
     }
+    const closedRaw = historical.get(row.id)?.get(row.field_key);
+    let closedValue: string | null = null;
+    if (row.kind === "ordinal" && typeof closedRaw === "string" && field.values.some((v) => v.id === closedRaw))
+      closedValue = closedRaw;
+    const closedAmount =
+      typeof closedRaw === "number" || (typeof closedRaw === "string" && closedRaw.trim()) ? Number(closedRaw) : NaN;
+    if (row.kind === "numeric" && Number.isFinite(closedAmount) && closedAmount >= 0) {
+      closedValue = String(closedAmount);
+      if (!field.values.some((v) => v.id === closedValue)) field.values.push({ id: closedValue, label: closedValue });
+    }
+    const closedEntry = closureValues.get(row.key) ?? {};
+    closedEntry[field.id] = closedValue;
+    closureValues.set(row.key, closedEntry);
     const entry = values.get(row.key) ?? {};
     entry[field.id] = value;
     values.set(row.key, entry);
@@ -77,5 +122,6 @@ export async function reportComplexity(
       values: field.kind === "numeric" ? field.values.sort((a, b) => Number(a.id) - Number(b.id)) : field.values,
     })),
     values,
+    closureValues,
   };
 }

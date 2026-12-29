@@ -56,6 +56,23 @@ async function create(title: string, typeId = "type-task", extra: Record<string,
 }
 const read = (q = "", actor = viewer) =>
   readYourDashWorkload(app.db, ticketService(app.db, "AOS"), actor, { q, from: "2027-01-01", to: "2027-01-31" });
+test("workload follows the status policy after renames, including explicit overrides", async () => {
+  const task = await create("Status load policy", "type-task", { people: { assigneeIds: [annaId] } });
+  const current = async () => (await read(`key = ${task.key}`)).items[0]?.countsLoad;
+  await app.db
+    .prepare(
+      "UPDATE scheme_statuses SET name='Исследование', category='in_progress', waiting=0, counts_load=0 WHERE id=?",
+    )
+    .run(task.statusId);
+  expect(await current()).toBe(false);
+  await app.db.prepare("UPDATE scheme_statuses SET name='To Research', counts_load=NULL WHERE id=?").run(task.statusId);
+  expect(await current()).toBe(true);
+  await app.db.prepare("UPDATE scheme_statuses SET waiting=1 WHERE id=?").run(task.statusId);
+  expect(await current()).toBe(false);
+  await app.db.prepare("UPDATE scheme_statuses SET counts_load=1 WHERE id=?").run(task.statusId);
+  expect(await current()).toBe(true);
+});
+
 test("workload keeps typed norms, stable reviewer IDs and overlapping completed absences without private reasons", async () => {
   const task = await create("Shared assignment", "type-task", {
     startDate: "2027-01-02",

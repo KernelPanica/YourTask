@@ -10,65 +10,73 @@ function latch() {
   return { wait, open };
 }
 
-test("only equal pages in the same waiting cohort share an active scan, never the projected response", async () => {
-  const db = { dialect: "postgres", inTransaction: false } as const;
-  const schedule = searchQueue(db);
-  const writer = latch(),
-    running = latch(),
-    finish = latch();
-  const saved = ticketWrite(db, () => writer.wait);
-  const scans: string[] = [];
-  let canSeePrivate = true;
-  const read = (user: string) =>
-    schedule("same text", async (batch) => {
-      const scope = user === "lead" || canSeePrivate ? "all" : "member";
-      const load = async () => {
-        scans.push(scope);
-        running.open();
-        await finish.wait;
-        return { ids: [scope], total: 1, hiddenDone: 0 };
-      };
-      const page = batch ? await batch.page(scope, load) : await load();
-      return [user, ...page.ids];
-    });
-  const requests = [read("one"), read("two"), read("lead")];
-  canSeePrivate = false;
-  writer.open();
-  await saved;
-  await running.wait;
-  expect(scans).toEqual(["member"]);
-  const late = read("late");
-  finish.open();
-  expect(await Promise.all(requests)).toEqual([
-    ["one", "member"],
-    ["two", "member"],
-    ["lead", "all"],
-  ]);
-  expect(await late).toEqual(["late", "member"]);
-  expect(scans.sort()).toEqual(["all", "member", "member"]);
-  await read("next");
-  expect(scans).toHaveLength(4);
-});
+test.each(["sqlite", "postgres"] as const)(
+  "%s shares equal scans in a waiting cohort, never the projected response",
+  async (dialect) => {
+    const db = { dialect, inTransaction: false } as const;
+    const schedule = searchQueue(db);
+    const writer = latch(),
+      running = latch(),
+      finish = latch();
+    const saved = ticketWrite(db, () => writer.wait);
+    const scans: string[] = [];
+    let canSeePrivate = true;
+    const read = (user: string) =>
+      schedule("same text", async (batch) => {
+        const scope = user === "lead" || canSeePrivate ? "all" : "member";
+        const load = async () => {
+          scans.push(scope);
+          running.open();
+          await finish.wait;
+          return { ids: [scope], total: 1, hiddenDone: 0 };
+        };
+        const page = batch ? await batch.page(scope, load) : await load();
+        return [user, ...page.ids];
+      });
+    const requests = [read("one"), read("two"), read("lead")];
+    canSeePrivate = false;
+    writer.open();
+    await saved;
+    await running.wait;
+    expect(scans).toEqual(["member"]);
+    const late = read("late");
+    finish.open();
+    expect(await Promise.all(requests)).toEqual([
+      ["one", "member"],
+      ["two", "member"],
+      ["lead", "all"],
+    ]);
+    expect(await late).toEqual(["late", "member"]);
+    expect(scans.sort()).toEqual(["all", "member", "member"]);
+    await read("next");
+    expect(scans).toHaveLength(4);
+  },
+);
 
-test("failed pages release the slot and do not cancel another scope or a later retry", async () => {
-  const db = { dialect: "postgres" as const, inTransaction: false };
-  const schedule = searchQueue(db);
-  const load = async () => ({ ids: ["ok"], total: 1, hiddenDone: 0 });
-  const bad = () =>
-    schedule("group", async (batch) =>
-      batch!.page("bad", async () => {
-        throw new Error("cancelled");
-      }),
+test.each(["sqlite", "postgres"] as const)(
+  "%s releases failed pages without cancelling another scope or a later retry",
+  async (dialect) => {
+    const db = { dialect, inTransaction: false };
+    const schedule = searchQueue(db);
+    const load = async () => ({ ids: ["ok"], total: 1, hiddenDone: 0 });
+    const bad = () =>
+      schedule("group", async (batch) =>
+        batch!.page("bad", async () => {
+          throw new Error("cancelled");
+        }),
+      );
+    const other = schedule("group", async (batch) => batch!.page("other", load));
+    const results = await Promise.allSettled([bad(), bad(), other]);
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected", "fulfilled"]);
+    await expect(schedule("group", async (batch) => (batch ? batch.page("bad", load) : load()))).resolves.toMatchObject(
+      {
+        ids: ["ok"],
+      },
     );
-  const other = schedule("group", async (batch) => batch!.page("other", load));
-  const results = await Promise.allSettled([bad(), bad(), other]);
-  expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected", "fulfilled"]);
-  await expect(schedule("group", async (batch) => (batch ? batch.page("bad", load) : load()))).resolves.toMatchObject({
-    ids: ["ok"],
-  });
-  db.inTransaction = true;
-  await expect(schedule("group", async (batch) => batch)).resolves.toBeUndefined();
-});
+    db.inTransaction = true;
+    await expect(schedule("group", async (batch) => batch)).resolves.toBeUndefined();
+  },
+);
 
 test("a failed insert releases the queue and later inserts cannot starve the next scan", async () => {
   const db = { dialect: "postgres", inTransaction: false } as const;
@@ -134,22 +142,25 @@ test.each(["sqlite", "postgres"] as const)(
   },
 );
 
-test("one ready-turn cohort shares an equivalent scan without caching it for later arrivals", async () => {
-  const schedule = searchQueue({ dialect: "postgres", inTransaction: false });
-  let scans = 0;
-  const read = (user: string) =>
-    schedule("same page", async (batch) => {
-      const load = async () => {
-        scans++;
-        await new Promise((resolve) => setImmediate(resolve));
-        return { ids: ["visible"], total: 1, hiddenDone: 0 };
-      };
-      const page = batch ? await batch.page("same current SQL scope", load) : await load();
-      return { user, ids: page.ids };
-    });
-  const users = ["a", "b", "c", "d", "e"];
-  expect(await Promise.all(users.map(read))).toEqual(users.map((user) => ({ user, ids: ["visible"] })));
-  expect(scans).toBe(1);
-  await read("later");
-  expect(scans).toBe(2);
-});
+test.each(["sqlite", "postgres"] as const)(
+  "%s shares an equivalent scan without caching it for later arrivals",
+  async (dialect) => {
+    const schedule = searchQueue({ dialect, inTransaction: false });
+    let scans = 0;
+    const read = (user: string) =>
+      schedule("same page", async (batch) => {
+        const load = async () => {
+          scans++;
+          await new Promise((resolve) => setImmediate(resolve));
+          return { ids: ["visible"], total: 1, hiddenDone: 0 };
+        };
+        const page = batch ? await batch.page("same current SQL scope", load) : await load();
+        return { user, ids: page.ids };
+      });
+    const users = ["a", "b", "c", "d", "e"];
+    expect(await Promise.all(users.map(read))).toEqual(users.map((user) => ({ user, ids: ["visible"] })));
+    expect(scans).toBe(1);
+    await read("later");
+    expect(scans).toBe(2);
+  },
+);

@@ -12,6 +12,7 @@ import type {
   ProgressEntry,
   ProgressSummary,
 } from "@yourtask/contracts";
+import { CANCELLED_OUTCOME } from "@yourtask/contracts";
 import { effectiveSpaceRights } from "../access/policy.js";
 import { forbidden, type ViewerContext } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
@@ -39,6 +40,7 @@ interface ProductRow extends ProductDefinition {
   id: string;
   space_id: string;
   version: number;
+  progress_mode: "metric" | "linked_work";
 }
 interface StageRow {
   product_id: string;
@@ -60,6 +62,7 @@ function definition(input: ProductDefinition): ProductDefinition {
   const goal = decimal(input.target);
   if (goal <= 0n) invalid("target", "The target must be positive");
   return {
+    ...(input.progressMode ? { progressMode: input.progressMode } : {}),
     name: label(input.name, "name"),
     unit: label(input.unit, "unit", 32),
     metric: label(input.metric, "metric", 100),
@@ -95,6 +98,7 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
       metric: row.metric,
       target: row.target,
       version: row.version,
+      progressMode: row.progress_mode,
       ...rights,
     };
   }
@@ -198,6 +202,53 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
     }
     return items;
   }
+  /** Traverse only fully visible paths. Hidden stages and children cannot affect even the denominator. */
+  async function linkedWork(viewer: UserRow, item: ProductSummary, visible: ProductStage[], ctx: ViewerContext) {
+    const anchors = visible.flatMap((stage) => (stage.ticketKey ? [stage.ticketKey] : []));
+    const seeds = anchors.length
+      ? ((await db
+          .prepare(
+            `SELECT t.id FROM ${jsonEach(db)}(?) j JOIN tickets t ON t.key=j.value WHERE t.space_id=? AND t.deleted_at IS NULL`,
+          )
+          .all(JSON.stringify(anchors), item.spaceId)) as { id: string }[])
+      : [];
+    const seen = new Set(seeds.map((row) => row.id));
+    let frontier = [...seen],
+      completed = 0,
+      total = 0;
+    while (frontier.length) {
+      const rows = (await db
+        .prepare(
+          `SELECT DISTINCT t.id,t.outcome,s.category FROM ${jsonEach(db)}(?) j
+         JOIN ticket_parents p ON p.parent_id=j.value JOIN tickets t ON t.id=p.child_id
+         JOIN scheme_statuses s ON s.id=t.status_id
+         WHERE t.space_id=? AND t.deleted_at IS NULL AND ${visibleSql(viewer, "t.is_test")}`,
+        )
+        .all(JSON.stringify(frontier), item.spaceId)) as { id: string; outcome: string | null; category: string }[];
+      const candidates = rows.filter((row) => !seen.has(row.id));
+      const rights = await access.evaluateMany(
+        viewer,
+        candidates.map((row) => row.id),
+        ctx,
+      );
+      frontier = [];
+      for (const row of candidates) {
+        seen.add(row.id);
+        if (rights.get(row.id)?.level !== "full") continue;
+        frontier.push(row.id);
+        total++;
+        if (row.category === "done" && row.outcome !== null && row.outcome !== CANCELLED_OUTCOME) completed++;
+      }
+    }
+    return {
+      metric: "Linked work completed",
+      unit: "%",
+      target: "100",
+      value: total ? String(Math.round((completed / total) * 10000) / 100) : null,
+      series: [],
+      linkedWork: { completed, total },
+    };
+  }
   async function overview(
     viewer: UserRow,
     id: string,
@@ -267,6 +318,7 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
       nextCursor: page.nextCursor,
       value: page.value,
       series: page.series,
+      ...(item.progressMode === "linked_work" ? await linkedWork(viewer, item, visible, ctx) : {}),
     };
   }
   async function verifiedSource(id: string, token: string, locked = false) {
@@ -323,7 +375,17 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
       for (const row of rows) {
         if (!row.stage_id || allowed.has(row.stage_id)) totals.get(row.product_id)!.add(row);
       }
-      return items.map((item): ProgressSummary => ({ ...item, ...totals.get(item.id)!.summary() }));
+      return Promise.all(
+        items.map(
+          async (item): Promise<ProgressSummary> => ({
+            ...item,
+            ...totals.get(item.id)!.summary(),
+            ...(item.progressMode === "linked_work"
+              ? await linkedWork(viewer, item, visible.get(item.id) ?? [], ctx)
+              : {}),
+          }),
+        ),
+      );
     },
     async create(viewer: UserRow, spaceId: string, input: ProductDefinition) {
       const data = definition(input);
@@ -334,9 +396,19 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
           const id = randomUUID();
           await db
             .prepare(
-              "INSERT INTO tracked_products (id,space_id,name,metric,unit,target,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)",
+              "INSERT INTO tracked_products (id,space_id,name,metric,unit,target,progress_mode,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             )
-            .run(id, spaceId, data.name, data.metric, data.unit, data.target, viewer.id, Date.now());
+            .run(
+              id,
+              spaceId,
+              data.name,
+              data.metric,
+              data.unit,
+              data.target,
+              data.progressMode ?? "metric",
+              viewer.id,
+              Date.now(),
+            );
           await access.log(viewer, "product.create", { id, spaceId });
           return (await load(viewer, id)).item;
         })
@@ -349,6 +421,13 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
           const { item } = await load(viewer, id, "plan");
           if (input.version !== item.version)
             throw new AppError(409, "conflict", "This product was changed. Refresh and retry.");
+          // Linked reads expose percentage units. Retain the original journal definition
+          // when editing the name, so switching back to measurements restores its units.
+          if (item.progressMode === "linked_work" && (data.progressMode ?? item.progressMode) === "linked_work") {
+            data.metric = item.metric;
+            data.unit = item.unit;
+            data.target = item.target;
+          }
           if (
             (data.unit !== item.unit || data.metric !== item.metric) &&
             (await db
@@ -357,8 +436,17 @@ export function progressService(db: Database, keyPrefix: string, ownerCheck?: Ow
           )
             invalid("unit", "A measured product retains its metric and units");
           await db
-            .prepare("UPDATE tracked_products SET name=?,metric=?,unit=?,target=?,version=version+1 WHERE id=?")
-            .run(data.name, data.metric, data.unit, data.target, id);
+            .prepare(
+              "UPDATE tracked_products SET name=?,metric=?,unit=?,target=?,progress_mode=?,version=version+1 WHERE id=?",
+            )
+            .run(
+              data.name,
+              data.metric,
+              data.unit,
+              data.target,
+              data.progressMode ?? item.progressMode ?? "metric",
+              id,
+            );
           await access.log(viewer, "product.update", { id });
           return (await load(viewer, id)).item;
         })

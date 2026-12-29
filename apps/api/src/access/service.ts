@@ -2,10 +2,11 @@ import { deletedSpaceIds } from "../spaces/lifecycle-state.js";
 import { maskedFieldsFor } from "./field-masks.js";
 import { sqlReadScope } from "./sql-read-scope.js";
 import type { PermissionExplanation } from "@yourtask/contracts";
-import { assignments, memberships, subjectGrants, type AppliedGrant } from "./assignments.js";
+import { viewerAssignments, type AppliedGrant } from "./assignments.js";
 import {
   applies,
   effectiveSpaceRights,
+  archiveAuthority,
   isApplicationAdministrator,
   managesCatalogue,
   managementFor,
@@ -80,6 +81,7 @@ const RIGHT_TEXT: Record<Right, string> = {
   view: "You cannot see this ticket",
   comment: "You cannot comment on this ticket",
   attach: "You cannot attach files to this ticket",
+  archive: "You cannot archive or restore this ticket",
   delegate: "You cannot assign roles in this space",
   manage_roles: "You cannot manage roles in this space",
   manage_types: "You cannot manage the shared ticket type catalogue",
@@ -126,8 +128,7 @@ export function accessService(db: Database) {
   async function context(viewer: UserRow): Promise<ViewerContext> {
     const snapshot = readContext.get(viewer);
     if (snapshot) return snapshot;
-    const membership = (await memberships(db, viewer.id))(viewer.id);
-    const grants = subjectGrants(await assignments(db, viewer.isTest, viewer.id), viewer.id, membership);
+    const { membership, grants } = await viewerAssignments(db, viewer);
     return {
       deletedSpaces: await deletedSpaceIds(db),
       userId: viewer.id,
@@ -240,14 +241,7 @@ export function accessService(db: Database) {
       if (!placeMatches(ctx, grant, ticket)) continue;
       profiles.add(grant.profileId);
       // Never combine partial grants or branch permissions into space administration.
-      if (
-        isApplicationAdministrator(grant) ||
-        (grant.spaceId === ticket.spaceId &&
-          wholeSpace(grant, ticket.spaceId, ctx.policies.get(ticket.spaceId)) &&
-          grant.rights.grant?.includes("all") &&
-          grant.rights.manage_roles?.includes("all"))
-      )
-        archiveAdmin = true;
+      if (archiveAuthority(grant, ticket.spaceId, ctx.policies.get(ticket.spaceId))) archiveAdmin = true;
       // Editing text alone must never reassign a card, including for a PM who is also a member.
       if (
         rightAllows(grant.rights, "edit", grant.scope, ticket.scope) &&
@@ -280,6 +274,8 @@ export function accessService(db: Database) {
       }
     }
     const firstTeam = anyTeam ? ("all" as const) : targets.size ? [...targets] : undefined;
+    // Older administrator profiles predate the separate archive action.
+    if (archiveAdmin && rights.has("edit") && rights.has("status")) rights.add("archive");
     return { rights, profiles, firstTeam, editTeam, archiveAdmin };
   }
 
@@ -331,7 +327,7 @@ export function accessService(db: Database) {
         item.restrictions.map((restriction) => ({ ...restriction, exempt: exempt(restriction.sourceId) })),
       );
       if (level === "full" && item.absentPerson !== undefined) {
-        const managed = item.absentPerson && (await canManageAbsence(db, viewer, item.absentPerson));
+        const managed = item.absentPerson && (await canManageAbsence(db, viewer, item.absentPerson, ctx.grants));
         rights.delete("assign");
         // Being the subject or manager narrows the available actions. It never grants
         // access the person's roles do not carry (in particular, a reader stays read-only).
@@ -341,6 +337,7 @@ export function accessService(db: Database) {
           rights.delete("status");
           rights.delete("move");
           rights.delete("trash");
+          rights.delete("archive");
         }
       }
       result.set(

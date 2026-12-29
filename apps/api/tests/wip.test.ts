@@ -76,7 +76,7 @@ test("personal load deduplicates all assignees and tester, excludes waiting, and
   expect(admin.panel.map((x) => x.person.id)).toContain(f.personId);
 });
 
-test("Done and To Research never contribute to personal load, search or notifications", async () => {
+test("explicit status policy survives renames and drives personal load, search and notifications", async () => {
   const f = await fixture();
   const done = (await app.db
     .prepare(
@@ -107,11 +107,14 @@ test("Done and To Research never contribute to personal load, search or notifica
     .prepare("INSERT INTO ticket_redirects(source_id,target_id,created_by,created_at) VALUES (?,?,?,?)")
     .run(redirected.id, kept[0]!.id, f.adminId, 1);
   const active = [await f.make(), await f.make()];
+  await app.db
+    .prepare("UPDATE scheme_statuses SET name='To Research' WHERE id=(SELECT status_id FROM tickets WHERE id=?)")
+    .run(active[0]!.id);
   const next = await f.make();
   const research = await f.make();
   await app.db
     .prepare(
-      "UPDATE scheme_statuses SET name='To Research',category='in_progress',waiting=0 WHERE id='status-task-backlog'",
+      "UPDATE scheme_statuses SET name='Renamed queue',category='in_progress',waiting=0,counts_load=0,counts_person_limit=0 WHERE id='status-task-backlog'",
     )
     .run();
   await app.db.prepare("UPDATE tickets SET status_id='status-task-backlog' WHERE id=?").run(research.id);

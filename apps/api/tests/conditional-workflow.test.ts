@@ -5,7 +5,12 @@ import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 let app: FastifyInstance;
 afterEach(async () => app?.close());
 
-test("template tags activate configured completion checks permanently even after labels are removed", async () => {
+test("template tags activate configured completion checks permanently even after labels are removed", () =>
+  exerciseCompletion());
+test("only one explicitly designated Task qualifies, independent of other linked attempts", () =>
+  exerciseCompletion("approved-candidate"));
+
+async function exerciseCompletion(singleTagged?: string) {
   app = await createTestApp();
   const admin = (await signIn(app, { login: "admin" })).user;
   const get = async <T>(path: string) => (await admin.request("GET", path)).json() as T;
@@ -26,7 +31,13 @@ test("template tags activate configured completion checks permanently even after
     statusIds: [done.id],
     requirements: [
       { kind: "field", fieldKey: "feature_goal" },
-      { kind: "linked_complete", linkTypeId: link.id, direction: "out", requiredFields: ["feature_goal"] },
+      {
+        kind: "linked_complete",
+        linkTypeId: link.id,
+        direction: "out",
+        requiredFields: ["feature_goal"],
+        ...(singleTagged ? { singleTagged, targetTypeId: task.id } : {}),
+      },
     ],
   };
   expect((await send(admin, "POST", `/api/v1/ticket-types/${story.id}/transition-rules`, rule)).statusCode).toBe(200);
@@ -98,6 +109,28 @@ test("template tags activate configured completion checks permanently even after
     JSON.stringify({ feature_goal: "Version v1 verified and delivered" }),
     work.id,
   );
+  if (singleTagged) {
+    expect(await readiness()).toContain("linked_complete");
+    const other = await create(task.id);
+    await app.db
+      .prepare(
+        "INSERT INTO ticket_links(id,from_id,to_id,type_id,created_by,created_at) SELECT ?,from_id,?,type_id,created_by,created_at FROM ticket_links WHERE id=?",
+      )
+      .run("second-attempt", other.id, "synthetic-conditional-link");
+    await app.db
+      .prepare("UPDATE tickets SET tags=? WHERE id IN (?,?)")
+      .run(JSON.stringify([singleTagged.toUpperCase()]), work.id, other.id);
+    expect(await readiness()).toContain("linked_complete");
+    await app.db.prepare("UPDATE tickets SET tags='[]' WHERE id=?").run(other.id);
+    for (const outcome of [null, "cancelled"]) {
+      await app.db.prepare("UPDATE tickets SET outcome=? WHERE id=?").run(outcome, work.id);
+      expect(await readiness()).toContain("linked_complete");
+    }
+    await app.db.prepare("UPDATE tickets SET outcome=? WHERE id=?").run(
+      workDone.outcomes.find((item) => item !== "cancelled"),
+      work.id,
+    );
+  }
   expect(await readiness()).toEqual([]);
   expect((await send(admin, "POST", `/api/v1/tickets/${release.key}/transition`, transition)).statusCode).toBe(200);
   const ordinary = await create(story.id, ordinaryTemplate.id);
@@ -109,7 +142,7 @@ test("template tags activate configured completion checks permanently even after
       })
     ).statusCode,
   ).toBe(200);
-});
+}
 
 test("field-triggered checks survive reasoned requirement changes and cannot be bypassed by type conversion", async () => {
   app = await createTestApp();
