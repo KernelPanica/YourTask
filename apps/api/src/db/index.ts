@@ -4,7 +4,13 @@ import * as schema from "./schema.js";
 import type { PostgresDatabase } from "./postgres.js";
 import type { SqliteDatabase } from "./sqlite.js";
 
-export { openDatabase, migrate } from "./installed-database.js";
+import { migrate as migrateStorage } from "./installed-database.js";
+import { upgradeStoredColumns } from "../boards/zones.js";
+export { openDatabase } from "./installed-database.js";
+export async function migrate(db: Database) {
+  await migrateStorage(db);
+  await upgradeStoredColumns(db);
+}
 export type Database = SqliteDatabase | PostgresDatabase;
 
 type Statements = Pick<SqliteRemoteDatabase<typeof schema>, "select" | "insert" | "update" | "delete">;

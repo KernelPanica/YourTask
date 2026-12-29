@@ -119,8 +119,8 @@ export function BoardSharedFilters({
       {canEdit && (
         <details open={editorOpen} onToggle={(event) => setEditorOpen(event.currentTarget.open)}>
           <summary>{ru ? "Управление общими фильтрами" : "Manage shared filters"}</summary>
-          <div className="form-stack board-shared-filters__editor">
-            <div className="form-row board-shared-filters__catalog">
+          <div className="board-shared-filters__editor">
+            <div className="board-shared-filters__catalog">
               <Select
                 label={ru ? "Из общего справочника" : "From the shared catalog"}
                 value={picked}
@@ -135,7 +135,12 @@ export function BoardSharedFilters({
                     </option>
                   ))}
               </Select>
-              <Button type="button" disabled={!picked || attach.isPending} onClick={() => attach.mutate()}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={!picked || attach.isPending}
+                onClick={() => attach.mutate()}
+              >
                 {ru ? "Добавить на доску" : "Attach to board"}
               </Button>
             </div>
@@ -146,46 +151,49 @@ export function BoardSharedFilters({
               maxLength={200}
             />
             <QueryEditor value={query} onChange={setQuery} onSubmit={setQuery} vocabulary={vocabulary.data} />
-            <Button type="button" disabled={!name.trim() || save.isPending} onClick={() => save.mutate()}>
-              {editing
-                ? ru
-                  ? "Сохранить изменения"
-                  : "Save changes"
-                : ru
-                  ? "Создать общий фильтр"
-                  : "Create shared filter"}
-            </Button>
-            {editing && (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={remove.isPending}
-                onClick={() =>
-                  remove.mutate(editing.id, {
-                    onSuccess: () => {
-                      setEditing(null);
-                      setName("");
-                      setQuery("");
-                    },
-                  })
-                }
-              >
-                {ru ? "Удалить из справочника" : "Delete from catalog"}
+            <div className="board-shared-filters__actions">
+              <Button type="button" disabled={!name.trim() || save.isPending} onClick={() => save.mutate()}>
+                {editing
+                  ? ru
+                    ? "Сохранить изменения"
+                    : "Save changes"
+                  : ru
+                    ? "Создать общий фильтр"
+                    : "Create shared filter"}
               </Button>
-            )}
-            {editing && (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setEditing(null);
-                  setName("");
-                  setQuery("");
-                }}
-              >
-                {ru ? "Отмена" : "Cancel"}
-              </Button>
-            )}
+              {editing && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditing(null);
+                    setName("");
+                    setQuery("");
+                  }}
+                >
+                  {ru ? "Отмена" : "Cancel"}
+                </Button>
+              )}
+              {editing && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="board-shared-filters__delete"
+                  disabled={remove.isPending}
+                  onClick={() =>
+                    remove.mutate(editing.id, {
+                      onSuccess: () => {
+                        setEditing(null);
+                        setName("");
+                        setQuery("");
+                      },
+                    })
+                  }
+                >
+                  {ru ? "Удалить из справочника" : "Delete from catalog"}
+                </Button>
+              )}
+            </div>
           </div>
         </details>
       )}

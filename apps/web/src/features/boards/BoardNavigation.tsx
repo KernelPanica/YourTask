@@ -12,6 +12,7 @@ export function BoardNavigation({
   visible,
   total,
   filtered,
+  hideEmptyColumns = false,
   panel,
   show,
   planning,
@@ -23,6 +24,7 @@ export function BoardNavigation({
   visible: number;
   total: number;
   filtered: boolean;
+  hideEmptyColumns?: boolean;
   panel: BoardPanel | null;
   show(panel: BoardPanel): void;
   planning: boolean;
@@ -58,6 +60,7 @@ export function BoardNavigation({
   const base = slug ? "/spaces/" + encodeURIComponent(slug) : "";
   const query = selectionQuery ? `q=${encodeURIComponent(selectionQuery)}` : "";
   const filterLabel = ru ? "Фильтры" : "Filters";
+  const activeFilters = filtered || hideEmptyColumns;
   const viewLabel = ru ? "Вид доски" : "Board view";
   const planningLabel = ru ? "Спринты и бэклог" : "Sprints and backlog";
   return (
@@ -153,10 +156,10 @@ export function BoardNavigation({
           title={filterLabel}
           aria-haspopup="dialog"
           aria-expanded={panel === "filters"}
-          data-active={filtered}
+          data-active={activeFilters}
           onClick={() => show("filters")}
         >
-          <StudioIcon name="FunnelSimple" size={18} filled={filtered} />
+          <StudioIcon name="FunnelSimple" size={18} filled={activeFilters} />
           <span>{filterLabel}</span>
         </button>
         <button
@@ -176,11 +179,21 @@ export function BoardNavigation({
   );
 }
 
+/** A shared column is in waiting only when every underlying status is in waiting. */
+export function waitingColumns(options: BoardStatusOption[]) {
+  const grouped = new Map<string, boolean>();
+  for (const status of options) {
+    const key = status.columnKey ?? status.name;
+    grouped.set(key, status.waiting && grouped.get(key) !== false);
+  }
+  return new Set([...grouped].filter(([, waiting]) => waiting).map(([key]) => key));
+}
+
 export function automaticZoneColor(statuses: string[], options: BoardStatusOption[]) {
-  const actual = options.filter((status) => statuses.includes(status.name));
+  const actual = options.filter((status) => statuses.includes(status.columnKey ?? status.name));
   if (!actual.length) return "#8993a3";
   if (actual.every((s) => s.category === "done")) return "#3da87a";
-  if (actual.every((s) => s.waiting || /^(test|review|проверка|тест)$/i.test(s.name))) return "#d6a342";
+  if (actual.every((s) => s.waiting)) return "#d6a342";
   if (actual.some((s) => s.category === "in_progress")) return "#6098da";
   return "#8993a3";
 }

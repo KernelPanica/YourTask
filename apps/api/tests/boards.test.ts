@@ -353,20 +353,28 @@ describe("boards are TQL filters", () => {
     const frogsBoard = await board(admin, "Жабы", "team = Frogs");
     const anna = (await signIn(app, { login: "anna" })).user;
     const prefs = {
-      detail: 3,
+      detail: 2,
       collapsed: ["Discovery"],
       hiddenLevels: [1],
       density: "compact",
       chipsOff: ["type:type-bug"],
       lanes: "assignee",
       lanesCollapsed: [],
+      hideEmptyColumns: true,
     };
     const saved = await send(anna, "PUT", `/api/v1/boards/${frogsBoard.id}/prefs`, prefs);
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     expect((await view(anna, frogsBoard.id)).prefs).toMatchObject(prefs);
     // У админа — стартовые настройки, у доски — своя раскладка.
     const theirs = await view(admin, frogsBoard.id);
-    expect(theirs.prefs).toMatchObject({ detail: 2, collapsed: [], hiddenLevels: [], density: "normal", lanes: null });
+    expect(theirs.prefs).toMatchObject({
+      detail: 3,
+      collapsed: [],
+      hiddenLevels: [],
+      density: "normal",
+      lanes: null,
+      hideEmptyColumns: false,
+    });
     expect(theirs.board.lanes).toBe("none");
     // Детализация 1 / 2 / 3 по стартовому дереву R-5.1.
     const zones = theirs.board.zones;

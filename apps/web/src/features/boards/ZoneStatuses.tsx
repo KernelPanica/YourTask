@@ -1,18 +1,39 @@
 import { DotsSixVertical } from "@phosphor-icons/react";
 import { useState } from "react";
+import type { BoardZoneInput } from "@yourtask/contracts";
 import { TextField } from "@yourworkspace/ui";
+import { changeZoneColumns, editZoneStatuses, zoneColumnActions, type ZoneColumnStatus } from "./zoneColumns";
+import "./board-zone-columns.css";
 
 interface Props {
   legend: string;
   russian: boolean;
   disabled: boolean;
-  statuses: string[];
+  zone: BoardZoneInput;
+  zones: BoardZoneInput[];
+  catalog: ZoneColumnStatus[];
   options: string[];
   catalogReady: boolean;
-  onChange: (next: string[]) => void;
+  onChange: (next: Pick<BoardZoneInput, "statuses" | "bindings">) => void;
 }
 
-export function ZoneStatuses({ legend, russian, disabled, statuses, options, catalogReady, onChange }: Props) {
+export function ZoneStatuses({
+  legend,
+  russian,
+  disabled,
+  zone,
+  zones,
+  catalog,
+  options,
+  catalogReady,
+  onChange: patch,
+}: Props) {
+  const { statuses } = zone;
+  const actions = zoneColumnActions(zone, catalog);
+  const bound = new Set(
+    zone.bindings?.filter((b) => b.ids.every((id) => catalog.some((source) => source.id === id))).map((b) => b.label),
+  );
+  const onChange = (next: string[]) => patch(editZoneStatuses(zone, next, zones, catalog));
   const [query, setQuery] = useState("");
   const [drag, setDrag] = useState<{ source: string; target: string } | null>(null);
   const term = query.trim().toLocaleLowerCase();
@@ -20,6 +41,44 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, cat
   const selected = statuses.filter(matches);
   const available = options.filter((name) => !statuses.includes(name) && matches(name));
   const sortable = statuses.length > 1 && !term;
+
+  function columnAction(label: string) {
+    const action = actions.get(label);
+    if (!action) return null;
+    const split = action.kind === "split";
+    const text = russian
+      ? split
+        ? "Разделить по типам"
+        : "Объединить колонки"
+      : split
+        ? "Split by type"
+        : "Merge columns";
+    return (
+      <button
+        className="board-zone-columns__action"
+        type="button"
+        disabled={disabled}
+        aria-label={`${text}: ${action.stage}`}
+        title={action.types.join(", ")}
+        data-column-stage={action.stage}
+        onClick={(event) => {
+          const fieldset = event.currentTarget.closest("fieldset");
+          setQuery("");
+          patch(changeZoneColumns(zone, action, catalog, zones));
+          // Splitting replaces the row. Keep keyboard focus on the inverse operation.
+          requestAnimationFrame(() => {
+            const next = [...(fieldset?.querySelectorAll<HTMLButtonElement>("[data-column-stage]") ?? [])].find(
+              (button) => button.dataset.columnStage === action.stage,
+            );
+            (next ?? fieldset?.querySelector<HTMLInputElement>("input[type=checkbox]"))?.focus();
+          });
+        }}
+      >
+        {text}
+        <span className="board-zone-columns__count">{split ? action.types.length : action.labels.length}</span>
+      </button>
+    );
+  }
 
   function move(source: string, to: number) {
     const from = statuses.indexOf(source);
@@ -96,9 +155,13 @@ export function ZoneStatuses({ legend, russian, disabled, statuses, options, cat
               />
               <span>
                 {name}
-                {catalogReady && !options.includes(name) && (russian ? " (вне схемы)" : " (outside scheme)")}
+                {catalogReady &&
+                  !options.includes(name) &&
+                  !bound.has(name) &&
+                  (russian ? " (вне схемы)" : " (outside scheme)")}
               </span>
             </label>
+            {columnAction(name)}
             {sortable && (
               <div className="board-zone-order__buttons">
                 {([-1, 1] as const).map((delta) => (

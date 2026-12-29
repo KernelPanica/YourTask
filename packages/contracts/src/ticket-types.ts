@@ -3,6 +3,7 @@ import type { Outcome } from "./workflow.js";
 
 /** Only the effective column choices for a board. Transition rules stay on the full scheme endpoint. */
 export interface ZoneStatusList {
+  statusIds?: string[];
   typeId: string;
   typeName: string;
   statuses: string[];

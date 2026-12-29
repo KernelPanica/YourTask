@@ -138,6 +138,7 @@ export function useMoveCard(id: string) {
                       rank,
                       statusId: status.id,
                       statusName: status.name,
+                      columnKey: status.columnKey ?? status.name,
                       category: status.category,
                       waiting: status.waiting,
                     }

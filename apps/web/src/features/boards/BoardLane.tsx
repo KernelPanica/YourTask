@@ -13,7 +13,7 @@ interface Props {
   prefs: BoardPrefs;
   setPrefs(patch: Partial<BoardPrefs>): void;
   columns: BoardColumn[];
-  columnIndex: Map<string, number>;
+  columnIds: ReadonlyMap<string, string>;
   grid: CSSProperties;
   moves: Pick<
     ReturnType<typeof useBoardMoves>,
@@ -31,7 +31,7 @@ export function BoardLane({
   prefs,
   setPrefs,
   columns,
-  columnIndex,
+  columnIds,
   grid,
   moves,
   createButton,
@@ -69,8 +69,10 @@ export function BoardLane({
       ) : null}
       {collapsed ? null : (
         <div className="board-row" style={grid}>
-          {columns.map((column, index) => {
-            const entries = lane.cards.filter((entry) => columnIndex.get(entry.card.statusName) === index);
+          {columns.map((column) => {
+            const entries = lane.cards.filter(
+              ({ card }) => columnIds.get(card.columnKey ?? card.statusName) === column.id,
+            );
             const cards = entries.map(({ card }) => card);
             const allowed = canDrop(column, cards);
             const feedback = moves.columnFeedback(column, cards);

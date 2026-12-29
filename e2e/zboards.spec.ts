@@ -103,6 +103,99 @@ test("board column titles, counts and create buttons align across mixed levels a
   await checkAlignment();
 });
 
+test("shared board filter controls stay aligned and usable on desktop and phone", async ({ page }) => {
+  await signIn(page, "admin", "123456");
+  const board = await api<{ id: string }>(page, "POST", "/api/v1/boards", {
+    name: "Выравнивание общих фильтров",
+    spaceId: "space-production",
+    query: 'space = "production"',
+  });
+  await page.goto(`/boards/${board.id}`);
+  const filters = page.getByRole("region", { name: "Общие фильтры доски" });
+  await filters.getByText("Управление общими фильтрами", { exact: true }).click();
+  await page.evaluate(() => document.fonts.ready);
+  const catalog = filters.getByLabel("Из общего справочника");
+  const attach = filters.getByRole("button", { name: "Добавить на доску" });
+  const aligned = async (controls: Locator[]) => {
+    const boxes = await Promise.all(controls.map((control) => control.boundingBox()));
+    expect(boxes.every(Boolean)).toBe(true);
+    const bottoms = boxes.map((box) => box!.y + box!.height);
+    expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(1);
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(catalog).toBeVisible();
+  await aligned([catalog, attach]);
+  expect(Math.abs((await catalog.boundingBox())!.height - (await attach.boundingBox())!.height)).toBeLessThanOrEqual(1);
+
+  await filters.getByRole("button", { name: "условие", exact: true }).click();
+  const condition = filters.getByRole("group", { name: "Условие", exact: true });
+  const field = condition.getByLabel("Поле", { exact: true });
+  await field.selectOption("priority");
+  const operator = condition.getByLabel("Оператор", { exact: true });
+  const value = condition.getByLabel("Значение", { exact: true });
+  const save = condition.getByRole("button", { name: /Сохранить/ });
+  const cancel = condition.getByRole("button", { name: "Отмена", exact: true });
+  await aligned([field, operator, value, save, cancel]);
+
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const control of [catalog, attach, field, operator, value, save, cancel]) {
+      await expect(control).toBeVisible();
+      const bounds = await control.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        let left = 0;
+        let right = window.innerWidth;
+        for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+          const overflow = getComputedStyle(parent).overflowX;
+          if (overflow !== "visible") {
+            const box = parent.getBoundingClientRect();
+            left = Math.max(left, box.left);
+            right = Math.min(right, box.right);
+          }
+        }
+        return { left: rect.left - left, right: right - rect.right };
+      });
+      expect(bounds.left).toBeGreaterThanOrEqual(-1);
+      expect(bounds.right).toBeGreaterThanOrEqual(-1);
+    }
+    await aligned([save, cancel]);
+  }
+});
+
+test("revealing empty columns keeps the dragged card under the pointer up to its right edge", async ({ page }) => {
+  await signIn(page, "admin", "123456");
+  const ticket = await api<{ key: string }>(page, "POST", "/api/v1/tickets", {
+    spaceId: "space-production",
+    typeId: "type-task",
+    title: "Захват карточки за правый край",
+  });
+  const board = await api<{ id: string }>(page, "POST", "/api/v1/boards", {
+    name: "Пустые колонки при переносе",
+    spaceId: "space-production",
+    query: 'space = "production"',
+  });
+  const query = new URLSearchParams({ detail: "3", hideEmpty: "1", q: `key = ${ticket.key}` });
+  await page.goto(`/boards/${board.id}?${query}`);
+  const cells = page.locator(".board-cell");
+  const card = cardOf(page, "Захват карточки за правый край");
+  await expect(cells).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const before = (await card.boundingBox())!;
+  const x = before.x + before.width - 40;
+  await page.mouse.move(x, before.y + 16);
+  await page.mouse.down();
+  await page.mouse.move(x, before.y + 30, { steps: 6 });
+  await expect(cells.nth(1)).toBeAttached();
+  const during = (await card.boundingBox())!;
+  expect(Math.abs(during.x - before.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(during.width - before.width)).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(cells).toHaveCount(1);
+  await expect(card).toBeVisible();
+});
+
 test("board filter presets fill the draft and select the intended tickets after save", async ({ page }) => {
   await signIn(page, "admin", "123456");
   const { items: people } = await api<{ items: { id: string; catalog?: { username?: string } }[] }>(
@@ -260,7 +353,10 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   await createForm.getByLabel("Дорожки:").selectOption("parent");
   await createForm.getByRole("button", { name: "Создать доску", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Жабы — поток", level: 1 })).toBeVisible();
-  const boardUrl = page.url();
+  // This scenario drops into an entire zone, deliberately selecting the second detail level.
+  const boardUrl = new URL(page.url());
+  boardUrl.searchParams.set("detail", "2");
+  await page.goto(boardUrl.href);
 
   // 2. Создание карточки прямо с доски: команда берётся из фильтра, карточка сразу на доске (всего 16 задач).
   const lane = page.getByRole("region", { name: /Боевая система e2e/ });
@@ -275,7 +371,7 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
 
   // Анна открывает ту же доску у себя.
   const annaPage = await asUser(browser, "anna", baseURL);
-  await annaPage.goto(boardUrl);
+  await annaPage.goto(boardUrl.href);
   await expect(cardOf(annaPage, "Скрипт смены камеры")).toBeVisible();
 
   // 3. Перенос стори в «Производство»: выбор Creation или Implementation на месте броска.
@@ -308,7 +404,7 @@ test("a working flow of 16 Frogs tasks: create → move through zones → header
   await page.getByRole("dialog").getByRole("button", { name: "1", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(headers(page)).toHaveCount(3);
-  // У Анны доска не поменялась: её детализация — стартовая 2.
+  // У Анны сохранилась детализация 2 из ссылки.
   await annaPage.reload();
   await expect(headers(annaPage).filter({ hasText: "Производство" })).toBeVisible();
   await page.getByRole("button", { name: "Вид доски", exact: true }).click();

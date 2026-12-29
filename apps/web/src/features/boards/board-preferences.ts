@@ -19,6 +19,7 @@ export function readUrl(prefs: BoardPrefs, params: URLSearchParams): BoardPrefs 
   const on = params.get("on");
   const lanesCollapsed = params.get("lc");
   const bugsSeparate = params.get("bugs");
+  const hideEmpty = params.get("hideEmpty");
   return {
     ...prefs,
     ...((DETAIL_LEVELS as readonly number[]).includes(detail) ? { detail: detail as DetailLevel } : {}),
@@ -31,6 +32,7 @@ export function readUrl(prefs: BoardPrefs, params: URLSearchParams): BoardPrefs 
     ...(on !== null ? { tqlOn: on ? on.split(",") : [] } : {}),
     ...(lanesCollapsed !== null ? { lanesCollapsed: lanesCollapsed ? lanesCollapsed.split(",") : [] } : {}),
     ...(bugsSeparate !== null ? { bugsSeparate: bugsSeparate === "1" } : {}),
+    ...(hideEmpty === "1" || hideEmpty === "0" ? { hideEmptyColumns: hideEmpty === "1" } : {}),
   };
 }
 
@@ -47,5 +49,6 @@ export function writeUrl(params: URLSearchParams, prefs: BoardPrefs) {
   next.set("on", prefs.tqlOn.join(","));
   next.set("lc", prefs.lanesCollapsed.join(","));
   next.set("bugs", prefs.bugsSeparate ? "1" : "0");
+  next.set("hideEmpty", prefs.hideEmptyColumns ? "1" : "0");
   return next;
 }

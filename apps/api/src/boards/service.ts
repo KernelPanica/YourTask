@@ -7,6 +7,7 @@ import {
   isBoardLanes,
   starterZones,
   zoneStatusNames,
+  zoneKeyResolver,
   type Board,
   type BoardOrderInput,
   type BoardChip,
@@ -45,7 +46,7 @@ import { filterForLane, laneMismatch, lanePatch, matchesLane } from "./lane-crea
 import { priorityFromQuery } from "../tickets/tql-compiler.js";
 import { MINE_QUERY, type BoardRow } from "./model.js";
 import { boardRanks } from "./ranks.js";
-import { normalizeBoardZones } from "./zones.js";
+import { bindBoardZones, normalizeBoardZones } from "./zones.js";
 export { CARD_LIMIT, MINE_QUERY } from "./model.js";
 
 /**
@@ -175,22 +176,15 @@ export function boardService(db: Database, keyPrefix: string) {
 
   /** Стартовая личная доска «Мои задачи» (R-2.18): есть у каждого, создаётся при первом обращении. */
   async function ensureMine(viewer: UserRow) {
+    if (await db.prepare("SELECT id FROM boards WHERE kind='mine' AND owner_id=?").get(viewer.id)) return;
+    const initial = bindBoardZones(starterZones(), await schemes.zoneStatuses(viewer, null), true);
     const now = Date.now();
     await db
       .prepare(
         `INSERT INTO boards (id, name, kind, owner_id, query, lanes, sort, done_days, chips, zones, is_test, created_by, created_at, updated_at)
        VALUES (?, 'Мои задачи', 'mine', ?, ?, 'none', 'manual', 14, '["type"]', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
       )
-      .run(
-        randomUUID(),
-        viewer.id,
-        MINE_QUERY,
-        JSON.stringify(starterZones()),
-        createdAsTest(viewer),
-        viewer.id,
-        now,
-        now,
-      );
+      .run(randomUUID(), viewer.id, MINE_QUERY, JSON.stringify(initial), createdAsTest(viewer), viewer.id, now, now);
   }
 
   async function prefsOf(boardId: string, userId: string): Promise<BoardPrefs> {
@@ -295,8 +289,13 @@ export function boardService(db: Database, keyPrefix: string) {
           const ids = new Set(members.map((t) => t.id));
           result.cards = result.cards.filter((card) => ids.has(card.id));
         }
+        const boardView = await toBoard(viewer, row, ctx);
+        const resolveKey = zoneKeyResolver(boardView.zones);
+        for (const card of result.cards) card.columnKey = resolveKey(card.statusId, card.statusName, card.typeId);
+        for (const [scheme, statuses] of Object.entries(result.schemes))
+          for (const status of statuses) status.columnKey = resolveKey(status.id, status.name, scheme.split(":")[0]);
         return {
-          board: await toBoard(viewer, row, ctx),
+          board: boardView,
           // Personal boards can span spaces and do not show member workload.
           wip: row.space_id
             ? await workload(db, viewer, row.space_id, ctx)
@@ -346,7 +345,9 @@ export function boardService(db: Database, keyPrefix: string) {
           JSON.stringify(input.chips ?? ["type"]),
           JSON.stringify(input.tqlLanes ?? []),
           JSON.stringify(input.tqlChips ?? []),
-          JSON.stringify(starterZones()),
+          JSON.stringify(
+            bindBoardZones(starterZones(), await schemes.zoneStatuses(viewer, input.spaceId ?? null), !input.spaceId),
+          ),
           createdAsTest(viewer),
           viewer.id,
           now,
@@ -384,7 +385,26 @@ export function boardService(db: Database, keyPrefix: string) {
     async setZones(viewer: UserRow, id: string, input: BoardZoneInput[]): Promise<Board> {
       const row = await load(viewer, id);
       await requireEdit(viewer, row);
-      const zones = normalizeBoardZones(input);
+      const stored = JSON.parse(row.zones) as BoardZone[];
+      const previous = new Map(stored.flatMap((zone) => (zone.bindings ?? []).map((b) => [b.label, b] as const)));
+      const draft = normalizeBoardZones(input);
+      const selected = new Set(draft.flatMap((zone) => (zone.bindings ?? []).flatMap((b) => b.ids)));
+      // Older editors submit only names. Keep their bindings unless an explicit split/merge moved the IDs.
+      for (const zone of draft) {
+        const bindings = zone.bindings ?? [];
+        for (const label of zone.statuses) {
+          if (bindings.some((b) => b.label === label)) continue;
+          const old = previous.get(label);
+          if (old && !old.ids.some((id) => selected.has(id))) bindings.push(old);
+        }
+        zone.bindings = bindings;
+      }
+      const zones = bindBoardZones(
+        draft,
+        await schemes.zoneStatuses(viewer, row.space_id),
+        row.space_id === null,
+        stored,
+      );
       await db
         .prepare("UPDATE boards SET zones = ?, updated_at = ? WHERE id = ?")
         .run(JSON.stringify(zones), Date.now(), id);
@@ -417,6 +437,7 @@ export function boardService(db: Database, keyPrefix: string) {
         lanesCollapsed: [...new Set(prefs.lanesCollapsed)].slice(0, 500),
         tqlOn: [...new Set(prefs.tqlOn ?? [])].slice(0, 50),
         bugsSeparate: Boolean(prefs.bugsSeparate),
+        hideEmptyColumns: Boolean(prefs.hideEmptyColumns),
       };
       await db
         .prepare(
@@ -457,7 +478,11 @@ export function boardService(db: Database, keyPrefix: string) {
           input.zoneId === UNMAPPED_ZONE &&
           order.length &&
           (!input.statusId || input.statusId === current.status_id) &&
-          !board.zones.some((item) => item.statuses.includes(currentStatus.name))
+          !board.zones.some((item) =>
+            item.statuses.includes(
+              zoneKeyResolver(board.zones)(current.status_id, currentStatus.name, current.type_id),
+            ),
+          )
         ) {
           await tickets.writeVersion(viewer, current, []);
           await writeRanks(row.id, order);
@@ -473,7 +498,10 @@ export function boardService(db: Database, keyPrefix: string) {
         }
         const names = new Set(zoneStatusNames(board.zones, zone.id));
         const scheme = await schemes.get(viewer, current.type_id, current.space_id);
-        const options = scheme.statuses.filter((status) => names.has(status.name));
+        const columnKey = zoneKeyResolver(board.zones);
+        const options = scheme.statuses.filter((status) =>
+          names.has(columnKey(status.id, status.name, current.type_id)),
+        );
         const typeName = (
           (await db.prepare("SELECT name FROM ticket_types WHERE id = ?").get(current.type_id)) as { name: string }
         ).name;
@@ -665,7 +693,9 @@ export function boardService(db: Database, keyPrefix: string) {
             zone &&
               input.statusId === ticket.statusId &&
               currentStatus &&
-              zoneStatusNames(board.zones, zone.id).includes(currentStatus.name),
+              zoneStatusNames(board.zones, zone.id).includes(
+                zoneKeyResolver(board.zones)(currentStatus.id, currentStatus.name, ticket.typeId),
+              ),
           );
           // Creating in the initial status only needs create permission.
           if (!alreadyInColumn) {

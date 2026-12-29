@@ -2,6 +2,7 @@ import { automaticZoneColor } from "./BoardNavigation";
 import { boardZonePreview } from "./board-zone-preview";
 import "./board-zone-preview.css";
 import { ZoneStatuses } from "./ZoneStatuses";
+import { availableZoneStatusNames } from "./zoneColumns";
 import { BoardCardSettings } from "./BoardCardSettings";
 import type { BoardPersonal } from "./board-personal";
 import { FilterTemplates } from "../search/FilterTemplates";
@@ -118,12 +119,22 @@ export function BoardSettings({
     }
     return { workflows: [...links.values()], statusNames: [...names] };
   }, [schemeCatalog.data, ownerSpaceId, data.cards, data.schemes]);
+  const catalog = useMemo(
+    () =>
+      (schemeCatalog.data?.items ?? []).flatMap((type) =>
+        type.statuses.flatMap((name, i) =>
+          type.statusIds?.[i] ? [{ name, id: type.statusIds[i]!, typeId: type.typeId, type: type.typeName }] : [],
+        ),
+      ),
+    [schemeCatalog.data],
+  );
   const [previewParams] = useSearchParams();
   const preview = useMemo(
     () => boardZonePreview(board.zones, zones, readUrl(data.prefs, previewParams), data.cards),
     [board.zones, zones, data.prefs, data.cards, previewParams],
   );
-  const unmapped = statusNames.filter((status) => !zones.some((zone) => zone.statuses.includes(status)));
+  const choices = availableZoneStatusNames(statusNames, zones, catalog);
+  const unmapped = choices.filter((status) => !zones.some((zone) => zone.statuses.includes(status)));
   const [saved, setSaved] = useState<"general" | "zones" | null>(null);
   const generalDirty = useRef(false);
   const zonesDirty = useRef(false);
@@ -169,7 +180,18 @@ export function BoardSettings({
     registerCloseGuard?.(requestClose);
     return () => registerCloseGuard?.(null);
   });
-  const zonePayload = () => zones.map((zone) => ({ ...zone, wipLimit: zone.wipLimit || null }));
+  const zonePayload = () =>
+    zones.map((zone) => ({
+      ...zone,
+      ...(zone.bindings
+        ? {
+            bindings: zone.bindings
+              .filter((b) => zone.statuses.includes(b.label))
+              .map(({ label, ids, groupLabel }) => ({ label, ids, ...(groupLabel ? { groupLabel } : {}) })),
+          }
+        : {}),
+      wipLimit: zone.wipLimit || null,
+    }));
   const saveAndClose = async () => {
     setCloseError(null);
     try {
@@ -500,8 +522,8 @@ export function BoardSettings({
                 <fieldset className="board-settings__fields" disabled={busy} aria-busy={busy}>
                   <p className="board-hint">
                     {locale === "ru"
-                      ? "Перетащите зону за ручку слева. Для вложения отпустите её в центре группы. Стрелки меняют порядок внутри группы."
-                      : "Drag the grip: top and bottom place before or after; the middle nests inside a group. Use ↑ ↓ to move among siblings. Open a column to edit statuses and limits."}
+                      ? "Откройте зону, чтобы разделить или объединить колонки по типам. Меняйте порядок стрелками или перетаскивайте за ручку слева. Для вложения отпустите зону в центре группы."
+                      : "Open a zone to split or merge columns by type. Use the arrows or drag a handle to reorder. Drop a zone in the center of a group to nest it."}
                   </p>
                   {unmapped.length ? (
                     <Banner
@@ -737,10 +759,12 @@ export function BoardSettings({
                                 legend={t("board.zoneStatuses")}
                                 russian={locale === "ru"}
                                 disabled={busy}
-                                statuses={zone.statuses}
-                                options={statusNames}
+                                zone={zone}
+                                zones={zones}
+                                catalog={catalog}
+                                options={choices}
                                 catalogReady={schemeCatalog.isSuccess}
-                                onChange={(statuses) => patchZone(index, { statuses })}
+                                onChange={(patch) => patchZone(index, patch)}
                               />
                               <Input
                                 label={t("board.zoneWip")}
@@ -844,6 +868,12 @@ export function BoardSettings({
           <Banner tone="success" title={t("board.saved")} />
         ) : null}
         <div className="board-settings__actions">
+          {section === "zones" && (
+            <span className="board-zone-columns__total" role="status">
+              {locale === "ru" ? "Колонок на 3-м уровне" : "Level 3 columns"} · {preview.levelThreeCount}
+              {preview.columns.some((column) => column.unmapped) && ` + «${t("board.unmapped")}»`}
+            </span>
+          )}
           {section === "general" ? (
             <Button
               disabled={busy}

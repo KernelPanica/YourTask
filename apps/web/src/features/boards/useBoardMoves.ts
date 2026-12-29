@@ -23,7 +23,7 @@ export function useBoardMoves({
   schemes,
   shown,
   columns,
-  columnIndex,
+  columnIds,
   typeOf,
   setNotice,
 }: {
@@ -31,7 +31,7 @@ export function useBoardMoves({
   schemes: LoadedBoard["schemes"];
   shown: BoardCard[];
   columns: BoardColumn[];
-  columnIndex: Map<string, number>;
+  columnIds: ReadonlyMap<string, string>;
   typeOf: (id: string) => TicketType | undefined;
   setNotice: (notice: NoticeState) => void;
 }) {
@@ -89,10 +89,9 @@ export function useBoardMoves({
         : [{ column, status }],
     );
 
-  const columnCards = (column: BoardColumn) => {
-    const index = columns.indexOf(column);
-    return shown.filter((card) => columnIndex.get(card.statusName) === index);
-  };
+  const columnIdFor = (card: BoardCard) => columnIds.get(card.columnKey ?? card.statusName);
+  const inColumn = (card: BoardCard, column: BoardColumn) => columnIdFor(card) === column.id;
+  const columnCards = (column: BoardColumn) => shown.filter((card) => inColumn(card, column));
 
   const orderFor = (card: BoardCard, column: BoardColumn, beforeKey: string | null) =>
     reorderCards(
@@ -237,10 +236,8 @@ export function useBoardMoves({
           choice.status.id !== card.statusId &&
           all.findIndex((item) => item.status.id === choice.status.id && item.outcome === choice.outcome) === index,
       );
-    const column = columns[columnIndex.get(card.statusName) ?? -1];
-    const neighbours = laneCards?.filter(
-      (item) => columnIndex.get(item.statusName) === columnIndex.get(card.statusName),
-    );
+    const column = columns.find((item) => inColumn(card, item));
+    const neighbours = laneCards?.filter((item) => columnIdFor(item) === columnIdFor(card));
     const at = neighbours?.findIndex((item) => item.id === card.id) ?? -1;
     setChooser({
       card,
@@ -270,8 +267,6 @@ export function useBoardMoves({
     if (order) saveOrder(chooser.card, cards, order);
   };
 
-  const inColumn = (card: BoardCard, column: BoardColumn) =>
-    columnIndex.get(card.statusName) === columns.indexOf(column);
   const canDrop = (column: BoardColumn, laneCards?: BoardCard[]) =>
     !drag ||
     (inColumn(drag, column)
@@ -318,7 +313,7 @@ export function useBoardMoves({
     const rect = hit.getBoundingClientRect();
     const target = cards.find((item) => item.key === hit.dataset.boardKey);
     if (!target) return empty;
-    const swap = target.canMove && target.statusName === drag.statusName && cards.some((item) => item.id === drag.id);
+    const swap = target.canMove && target.statusId === drag.statusId && cards.some((item) => item.id === drag.id);
     return {
       ...empty,
       key: target.key,

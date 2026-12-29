@@ -1,10 +1,40 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import { BoardSharedFilters } from "../features/boards/BoardSharedFilters";
 import { mockApi } from "./utils";
+
+test("the builder keeps unfinished groups open and includes the negation on new conditions", async () => {
+  const user = userEvent.setup();
+  mockApi({
+    "GET /api/v1/boards/board/shared-filters": () => ({ status: 200, body: { items: [] } }),
+    "GET /api/v1/board-filter-catalog": () => ({ status: 200, body: { items: [] } }),
+  });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <I18nProvider locale="ru">
+        <BoardSharedFilters boardId="board" canEdit currentQuery="" onApply={vi.fn()} />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+  await user.click(screen.getByText("Управление общими фильтрами"));
+  await user.click(screen.getByRole("button", { name: "Конструктор" }));
+  await user.click(screen.getByRole("button", { name: "группа" }));
+  const group = within(screen.getByRole("group", { name: "Группа условий" }));
+  await user.click(group.getByRole("button", { name: "условие" }));
+  const form = within(group.getByRole("group", { name: "Условие" }));
+  await user.selectOptions(form.getByLabelText("Поле"), "type");
+  await user.type(form.getByLabelText("Значение"), "task");
+  await user.click(form.getByLabelText("не"));
+  await user.click(form.getByRole("button", { name: "Сохранить" }));
+  await user.click(group.getByRole("button", { name: "группа" }));
+  await user.click(screen.getByRole("button", { name: "Текст" }));
+  expect(screen.getByLabelText("Запрос TQL")).toHaveValue("(not type = task)");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 test("colleagues apply and reset attached filters in one click and cannot edit the catalog", async () => {
   const apply = vi.fn();
   const calls = mockApi({

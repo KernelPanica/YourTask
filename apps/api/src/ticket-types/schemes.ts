@@ -1,3 +1,4 @@
+import { loadZoneStatusCatalog, preserveBoardColumns } from "../boards/zones.js";
 import { forEachSeries } from "../db/series.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
@@ -17,7 +18,7 @@ import {
 import type { Database } from "../db/index.js";
 import { AppError, problemResponses } from "../errors.js";
 import { requireAuth, type UserRow } from "../auth/sessions.js";
-import { idParams, visibleSql } from "../directory/common.js";
+import { idParams } from "../directory/common.js";
 import { requireVisibleSpace } from "../spaces/service.js";
 import { json } from "./common.js";
 import { typeService } from "./types.js";
@@ -170,11 +171,13 @@ export function schemeService(db: Database) {
 
   /** Переносит тикеты со старых статусов на новые по правилу смены типа: имя, категория, первый подходящий. */
   async function remapTickets(typeId: string, spaceId: string | null, from: WorkflowStatus[], to: WorkflowStatus[]) {
+    const replacements = new Map<string, string | null>();
     const scope = ticketScope(typeId, spaceId);
     for (const status of from) {
       if (to.some((item) => item.id === status.id)) continue;
       const mapping = mapStatusOnTypeChange(status, to);
       const target = mapping.kind === "ask" ? mapping.candidates[0] : mapping.statusId;
+      replacements.set(status.id, target ?? null);
       if (!target) continue;
       const targetStatus = to.find((item) => item.id === target)!;
       const done = targetStatus.category === "done";
@@ -203,36 +206,14 @@ export function schemeService(db: Database) {
         ]);
       }
     }
+    return replacements;
   }
 
   const service = {
     // Zone configuration must include types which have no cards in the current selection.
     // Read names in a single query with the same space precedence and type visibility as get().
     async zoneStatuses(viewer: UserRow, spaceId: string | null): Promise<ZoneStatusList[]> {
-      const rows = (await db
-        .prepare(
-          `
-        SELECT t.id AS type_id, t.name AS type_name, s.name AS status_name
-        FROM ticket_types t
-        LEFT JOIN status_schemes base ON base.type_id = t.id AND base.space_id IS NULL
-        LEFT JOIN status_schemes own ON own.type_id = t.id AND own.space_id = ?
-        JOIN scheme_statuses s ON s.scheme_id = COALESCE(own.id, base.id)
-        WHERE ${visibleSql(viewer, "t.is_test")}
-        ORDER BY t.is_system DESC, t.created_at, t.id, s.position
-      `,
-        )
-        .all(spaceId)) as { type_id: string; type_name: string; status_name: string }[];
-      const result = new Map<string, ZoneStatusList>();
-      for (const row of rows) {
-        const entry = result.get(row.type_id) ?? {
-          typeId: row.type_id,
-          typeName: row.type_name,
-          statuses: [] as string[],
-        };
-        entry.statuses.push(row.status_name);
-        result.set(row.type_id, entry);
-      }
-      return [...result.values()];
+      return loadZoneStatusCatalog(db, spaceId, viewer.isTest);
     },
     /** Действующая схема: своя у пространства или по умолчанию. */
     async get(viewer: UserRow, typeId: string, spaceId: string | null): Promise<StatusScheme> {
@@ -294,6 +275,7 @@ export function schemeService(db: Database) {
       const now = Date.now();
       await db.transaction(async () => {
         let row = await schemeRow(typeId, spaceId);
+        const inherited = !row;
         if (!row) {
           const id = randomUUID();
           await db
@@ -336,6 +318,13 @@ export function schemeService(db: Database) {
             freezeRequirements: status.freezeRequirements,
           };
         });
+        const changedIds = new Map<string, string | null>();
+        for (const previous of before.statuses) {
+          const index = input.statuses.findIndex((x) => x.id === previous.id);
+          if (index < 0) changedIds.set(previous.id, null);
+          else if (inherited || saved[index]!.name !== previous.name) changedIds.set(previous.id, saved[index]!.id);
+        }
+        if (changedIds.size) await preserveBoardColumns(db, spaceId, typeId, changedIds);
         // Сначала уводим старые имена, чтобы не упереться в уникальность при перестановке.
         await db
           .prepare("UPDATE scheme_statuses SET name = id, position = position + 10000 WHERE scheme_id = ?")
@@ -385,7 +374,8 @@ export function schemeService(db: Database) {
       const before = await statuses(own.id);
       const fallback = (await service.get(viewer, typeId, null)).statuses;
       await db.transaction(async () => {
-        await remapTickets(typeId, spaceId, before, fallback);
+        const replacements = await remapTickets(typeId, spaceId, before, fallback);
+        await preserveBoardColumns(db, spaceId, typeId, replacements);
         await db.prepare("DELETE FROM status_schemes WHERE id = ?").run(own.id);
       })();
       return await service.get(viewer, typeId, spaceId);
@@ -436,6 +426,7 @@ export const schemeRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
                   properties: {
                     typeId: { type: "string" },
                     typeName: { type: "string" },
+                    statusIds: { type: "array", items: { type: "string" } },
                     statuses: { type: "array", items: { type: "string" } },
                   },
                 },

@@ -16,7 +16,7 @@ import {
   type TqlProblem,
 } from "@yourtask/contracts";
 import "@yourworkspace/tokens/styles.css";
-import { Button, Dialog, Disclosure } from "@yourworkspace/ui";
+import { Button, Checkbox, Dialog, Disclosure } from "@yourworkspace/ui";
 import "@yourworkspace/ui/styles.css";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -43,14 +43,21 @@ import { BoardDrawer, useCompactBoard } from "./BoardDrawer";
 import { BoardFilterChips } from "./BoardFilterChips";
 import { BoardWorkload, PersonalReworkRow } from "./BoardIndicators";
 import { BoardLane } from "./BoardLane";
-import { BoardNavigation, ColumnControls, ColumnPager, automaticZoneColor, type BoardPanel } from "./BoardNavigation";
+import {
+  BoardNavigation,
+  ColumnControls,
+  ColumnPager,
+  automaticZoneColor,
+  waitingColumns,
+  type BoardPanel,
+} from "./BoardNavigation";
 import { BoardSettings } from "./BoardSettings";
 import { StatusChooser } from "./BoardStatusChooser";
 import { CreateOnBoard } from "./CreateOnBoard";
 import { SprintPanel } from "./SprintPanel";
 import { WipExceptionDialog } from "./WipExceptionDialog";
 import "./board-create.css";
-import { filterBoardCards } from "./board-filtering";
+import { boardColumnIds, filterBoardCards, populatedBoardLayout } from "./board-filtering";
 import "./board-filters.css";
 import "./board-mobile.css";
 import { useBoardPersonal } from "./board-personal";
@@ -139,7 +146,6 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
       boardArea.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
     }
   }, [returnLocation.key]);
-  const boardPan = useBoardPan();
   const [createTarget, setCreateTarget] = useState<{ columnId: string; target?: CreationTarget } | null>(null);
 
   const typeOf = (id: string) => types.data?.items.find((item) => item.id === id);
@@ -164,14 +170,12 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         }))
       : [];
 
-  const layout = useMemo(
-    () => boardLayout(board.zones, prefs, [...new Set(cards.map((card) => card.statusName))]),
+  const fullLayout = useMemo(
+    () => boardLayout(board.zones, prefs, [...new Set(cards.map((card) => card.columnKey ?? card.statusName))]),
     [board.zones, prefs, cards],
   );
-  const waiting = useMemo(
-    () => new Set(Object.values(schemes).flatMap((list) => list.filter((s) => s.waiting).map((s) => s.name))),
-    [schemes],
-  );
+  const schemeOptions = useMemo(() => Object.values(schemes).flat(), [schemes]);
+  const waiting = useMemo(() => waitingColumns(schemeOptions), [schemeOptions]);
 
   const fieldName = (key: string) => data.dimensions.find((item) => item.key === key)?.name ?? key;
   const tqlOn = prefs.tqlOn.filter((id) => board.tqlChips.some((chip) => chip.id === id));
@@ -212,16 +216,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     [filtered, filteredIds, prefs.bugsSeparate],
   );
 
-  /** Колонка карточки: первая колонка, где есть её статус. */
-  const columnIndex = useMemo(() => {
-    const map = new Map<string, number>();
-    layout.columns.forEach((column, index) =>
-      column.statuses.forEach((status) => {
-        if (!map.has(status)) map.set(status, index);
-      }),
-    );
-    return map;
-  }, [layout]);
+  const columnIds = useMemo(() => boardColumnIds(fullLayout.columns), [fullLayout]);
 
   const groupedLanes = lanesFor(
     shown,
@@ -292,7 +287,8 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     setCopied(true);
   };
 
-  const moves = useBoardMoves({ board, schemes, shown, columns: layout.columns, columnIndex, typeOf, setNotice });
+  // Keyboard moves and backlog drops must still reach columns hidden by the personal filter.
+  const moves = useBoardMoves({ board, schemes, shown, columns: fullLayout.columns, columnIds, typeOf, setNotice });
   const {
     drag,
     setDrag,
@@ -308,21 +304,27 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     canDrop,
   } = moves;
 
+  const hideEmpty = Boolean(prefs.hideEmptyColumns && !drag);
+  const boardPan = useBoardPan(hideEmpty);
+  const layout = useMemo(
+    () => (hideEmpty ? populatedBoardLayout(fullLayout, shown, columnIds) : fullLayout),
+    [hideEmpty, fullLayout, shown, columnIds],
+  );
   const cellCount = (statuses: readonly string[]) => {
     const names = new Set(statuses);
-    return new Set(cards.filter((card) => names.has(card.statusName)).map((card) => card.id)).size;
+    const counted = prefs.hideEmptyColumns ? shown : cards;
+    return new Set(counted.filter((card) => names.has(card.columnKey ?? card.statusName)).map((card) => card.id)).size;
   };
 
   const inlinePager = compact && layout.rows === 1 && layout.columns.length > 1;
-  const trackMin = compact ? "var(--board-compact-width, min(100cqi, 25rem))" : "15rem";
+  const trackMin = compact ? "var(--board-compact-width, min(100cqi, 25rem))" : "var(--board-drag-width, 15rem)";
   const tracks = layout.columns.length;
   const grid = {
-    gridTemplateColumns: `repeat(${tracks}, minmax(${trackMin}, 1fr))`,
+    gridTemplateColumns: tracks ? `repeat(${tracks}, minmax(${trackMin}, 1fr))` : "none",
     minWidth: `max(100%, calc(${tracks} * ${trackMin} + ${Math.max(tracks - 1, 0)} * var(--column-gap)))`,
   };
-  const schemeOptions = Object.values(schemes).flat();
   const zoneColors = new Map(board.zones.map((zone) => [zone.id, zone.color]));
-  const selectedCreateColumn = layout.columns.find((column) => column.id === createTarget?.columnId);
+  const selectedCreateColumn = fullLayout.columns.find((column) => column.id === createTarget?.columnId);
   const hasLanes = lanes.some((lane) => lane.id !== "all" || lane.title);
   const createButton = (column: BoardColumn, target?: CreationTarget) => (
     <button
@@ -420,6 +422,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         visible={shown.length}
         total={cards.length}
         filtered={Boolean(data.refine || prefs.chipsOff.length || tqlOn.length || sprintIds)}
+        hideEmptyColumns={Boolean(prefs.hideEmptyColumns)}
         planning={planning}
         togglePlanning={() => setPlanning(!planning)}
       />
@@ -482,6 +485,15 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                 </Button>
               ) : null}
             </form>
+            <div className="board-empty-filter">
+              <Checkbox
+                label={t("board.hideEmptyColumns")}
+                aria-describedby="board-empty-filter-hint"
+                checked={Boolean(prefs.hideEmptyColumns)}
+                onChange={(event) => setPrefs({ hideEmptyColumns: event.target.checked })}
+              />
+              <p id="board-empty-filter-hint">{t("board.hideEmptyHint")}</p>
+            </div>
             <TqlReference />
             <p className="board-hint">{t("board.chipsHint")}</p>
             <BoardFilterChips data={data} prefs={prefs} setPrefs={setPrefs} />
@@ -698,7 +710,12 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
       ) : null}
 
       {compact && !inlinePager && <ColumnPager area={scrollArea} count={layout.columns.length} />}
-      <div className="board-scroll" ref={scrollArea} {...boardPan}>
+      <div
+        className="board-scroll"
+        ref={scrollArea}
+        style={hideEmpty && !compact && tracks ? { maxWidth: `min(100%, ${tracks * 24}rem)` } : undefined}
+        {...boardPan}
+      >
         <div className="board-head" role="row" style={{ ...grid, gridTemplateRows: `repeat(${layout.rows}, auto)` }}>
           {layout.cells.map((cell) => {
             const count = cellCount(cell.statuses);
@@ -712,7 +729,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
             );
             const blockedTitle =
               blocked && drag
-                ? cell.statuses.includes(drag.statusName)
+                ? cell.statuses.includes(drag.columnKey ?? drag.statusName)
                   ? t("board.autoOrder")
                   : t("board.unavailable", { key: drag.key, status: drag.statusName })
                 : undefined;
@@ -773,7 +790,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                   <ProcessHints
                     targets={Object.values(schemes).flatMap((statuses) =>
                       statuses
-                        .filter((status) => cell.statuses.includes(status.name))
+                        .filter((status) => cell.statuses.includes(status.columnKey ?? status.name))
                         .map((status) => ({ kind: "status" as const, targetId: status.id })),
                     )}
                   />
@@ -791,7 +808,13 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         {shown.length === 0 ? (
           <div className="board-empty" data-testid="onboarding-board-empty">
             <p>{t(cards.length ? "board.allHidden" : "board.empty")}</p>
-            <p>{canCreateOnBoard ? onboardingText.boardEmptyCreate : onboardingText.boardEmptyRead}</p>
+            {hideEmpty ? (
+              <Button variant="secondary" onClick={() => setPrefs({ hideEmptyColumns: false })}>
+                {t("board.showAllColumns")}
+              </Button>
+            ) : (
+              <p>{canCreateOnBoard ? onboardingText.boardEmptyCreate : onboardingText.boardEmptyRead}</p>
+            )}
             {!canCreateOnBoard ? (
               <Link className="link-action" to="/search">
                 {onboardingText.openSearch}
@@ -800,7 +823,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           </div>
         ) : null}
 
-        {lanes.map((lane) => (
+        {(tracks ? lanes : []).map((lane) => (
           <BoardLane
             key={lane.id}
             lane={lane}
@@ -809,7 +832,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
             prefs={prefs}
             setPrefs={setPrefs}
             columns={layout.columns}
-            columnIndex={columnIndex}
+            columnIds={columnIds}
             grid={grid}
             moves={moves}
             createButton={canCreateOnBoard ? createButton : undefined}
@@ -905,8 +928,9 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
       ) : null}
       {selectedCreateColumn && canCreateOnBoard ? (
         <CreateOnBoard
+          zones={board.zones}
           boardId={board.id}
-          columns={layout.columns}
+          columns={fullLayout.columns}
           column={selectedCreateColumn}
           target={createTarget?.target}
           key={selectedCreateColumn.id}

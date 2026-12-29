@@ -115,10 +115,7 @@ async function openBoard(page: Page, query = "") {
 }
 test("absence dates survive board creation and a fresh ticket read", async ({ page }) => {
   const id = await openBoard(page);
-  await page
-    .getByRole("button", { name: /^(Создать|Создать в «Discovery»)$/, exact: true })
-    .first()
-    .click();
+  await button(page, "Создать в «Бэклог»").click();
   const d = page.getByRole("dialog");
   await d.getByLabel("Название", { exact: true }).fill("Отпуск");
   await d.getByRole("combobox", { name: "Тип", exact: true }).click();
@@ -195,6 +192,54 @@ test("scheme editor locks until server confirms and persists changes", async ({ 
   await expect(field).toBeEnabled();
 });
 
+test("third-level shared stages split by type and merge again after reload", async ({ page }) => {
+  const id = await openBoard(page, "type = Story");
+  const total = page.locator(".board-zone-columns__total");
+  const stage = page.locator('[data-column-stage="Test"]');
+  const columns = page.locator(".board-head .board-zone__title > strong");
+  const openTest = async () => {
+    await button(page, "Настроить").click();
+    await page.getByRole("tab", { name: "Зоны", exact: true }).click();
+    await page
+      .locator(".board-settings__zone-summary")
+      .filter({ has: page.getByText("Тест", { exact: true }) })
+      .click();
+  };
+  const save = async () => {
+    const saved = page.waitForResponse(
+      (r) => r.request().method() === "PUT" && r.url().endsWith("/boards/" + id + "/zones"),
+    );
+    await button(page, "Сохранить зоны").click();
+    expect((await saved).ok()).toBeTruthy();
+    await page.reload();
+  };
+  await expect(page.locator(".board-cell")).toHaveCount(15);
+  await openTest();
+  await expect(total).toContainText("15");
+  await button(page, "Разделить по типам: Test").press("Enter");
+  await expect(button(page, "Объединить колонки: Test")).toBeFocused();
+  await expect(total).toContainText("17");
+  const rows = page.locator(".board-status-order label span");
+  await expect(rows).toHaveCount(3);
+  const names = await rows.allTextContents();
+  await button(page, "Статус ниже: " + names[0]).click();
+  const expected = [names[1]!, names[0]!, names[2]!];
+  await expect(rows).toHaveText(expected);
+  await save();
+  await expect(page.locator(".board-cell")).toHaveCount(17);
+  await expect(columns.filter({ hasText: /^Test · / })).toHaveText(expected);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openTest();
+  await expect(rows).toHaveText(expected);
+  await expect(stage).toHaveCount(1);
+  expect(await rows.evaluateAll((els) => els.every((el) => el.getBoundingClientRect().width > 60))).toBe(true);
+  await stage.click();
+  await expect(total).toContainText("15");
+  await save();
+  await expect(page.locator(".board-cell")).toHaveCount(15);
+  await expect(columns.filter({ hasText: /^Test · / })).toHaveCount(0);
+});
+
 test("third-level columns can be reordered inside a zone and survive reload", async ({ page }) => {
   // A filtered board containing only absences must still offer the space's task statuses.
   const id = await openBoard(page, "type = Absence");
@@ -207,6 +252,7 @@ test("third-level columns can be reordered inside a zone and survive reload", as
   });
   await page.reload();
   await expect(page.locator(`[data-board-key="${absence.key}"]`)).toBeVisible();
+  await expect(page.locator(".board-zone--unmapped")).toHaveCount(1);
   const catalogRequests: string[] = [];
   page.on("request", (r) => {
     const url = new URL(r.url());
@@ -225,6 +271,7 @@ test("third-level columns can be reordered inside a zone and survive reload", as
     expect(catalogRequests.pop()).toBe("/api/v1/ticket-types/schemes/status-names?spaceId=space-production");
   };
   await openZone();
+  await expect(page.locator(".board-zone-columns__total")).toContainText("15 + «Не сопоставлено»");
   const order = page.locator(".board-status-order");
   const names = order.locator("label span");
   const before = await names.allTextContents();

@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
-import { CHIP_NONE, DEFAULT_BOARD_PREFS, type BoardCard } from "@yourtask/contracts";
-import { filterBoardCards } from "../features/boards/board-filtering";
+import {
+  boardLayout,
+  CHIP_NONE,
+  DEFAULT_BOARD_PREFS,
+  starterZones,
+  UNMAPPED_ZONE,
+  type BoardCard,
+} from "@yourtask/contracts";
+import { boardColumnIds, filterBoardCards, populatedBoardLayout } from "../features/boards/board-filtering";
 import { readUrl, writeUrl } from "../features/boards/board-preferences";
 
 const card = (key: string, title: string, extra: Partial<BoardCard> = {}): BoardCard => ({
@@ -34,16 +41,65 @@ const card = (key: string, title: string, extra: Partial<BoardCard> = {}): Board
 });
 
 test("shared preference URL preserves filters and explicitly empty overrides", () => {
-  const prefs = { ...DEFAULT_BOARD_PREFS, chipsOff: [], expanded: ["Production"], bugsSeparate: true };
+  const prefs = {
+    ...DEFAULT_BOARD_PREFS,
+    chipsOff: [],
+    expanded: ["Production"],
+    bugsSeparate: true,
+    hideEmptyColumns: true,
+  };
   const url = writeUrl(new URLSearchParams("q=team%3DFrogs&unrelated=keep"), prefs);
   expect(url.get("q")).toBe("team=Frogs");
   expect(url.get("unrelated")).toBe("keep");
   expect(readUrl({ ...prefs, chipsOff: ["type:old"] }, url)).toEqual(prefs);
+  expect(readUrl(prefs, new URLSearchParams("hideEmpty=0")).hideEmptyColumns).toBe(false);
+  expect(readUrl(prefs, new URLSearchParams("hideEmpty=invalid")).hideEmptyColumns).toBe(true);
+});
+
+test("hiding empty tracks keeps the correct branch and rebuilds spans after status splitting", () => {
+  const zones = starterZones().map((zone) =>
+    zone.id === "Test" ? { ...zone, statuses: ["Test · Story", "Test · Task"] } : zone,
+  );
+  const full = boardLayout(zones, DEFAULT_BOARD_PREFS, ["Unmapped"]);
+  const ids = boardColumnIds(full.columns);
+  const cards = [
+    card("AOS-1", "first", { statusName: "Creation" }),
+    card("AOS-2", "second", { statusName: "Implementation Done" }),
+    card("AOS-3", "third", { statusName: "Test", columnKey: "Test · Task" }),
+  ];
+  const visible = populatedBoardLayout(full, cards, ids);
+  expect(visible.columns.map((column) => column.name)).toEqual(["Creation", "Implementation Done", "Test · Task"]);
+  expect(visible.cells.map(({ id, col, colSpan }) => [id, col, colSpan])).toEqual([
+    ["Delivery", 1, 3],
+    ["Production", 1, 2],
+    ["Test", 3, 1],
+    ["Production:Creation", 1, 1],
+    ["Production:Implementation Done", 2, 1],
+    ["Test:Test · Task", 3, 1],
+  ]);
+  expect(visible.unmapped).toEqual([]);
+  expect(full.unmapped).toEqual(["Unmapped"]);
+  expect(full.columns).toHaveLength(17);
+});
+
+test("empty track projection preserves collapsed groups, hidden header levels and unmapped cards", () => {
+  const prefs = { ...DEFAULT_BOARD_PREFS, collapsed: ["Production"], hiddenLevels: [1] };
+  const full = boardLayout(starterZones(), prefs, ["Other"]);
+  const cards = [card("AOS-1", "a", { statusName: "Implementation" }), card("AOS-2", "b", { statusName: "Other" })];
+  const visible = populatedBoardLayout(full, cards, boardColumnIds(full.columns));
+  expect(visible.columns.map((column) => column.id)).toEqual(["Production", UNMAPPED_ZONE]);
+  expect(visible.cells).toMatchObject([
+    { id: "Production", col: 1, row: 1, rowSpan: 2, collapsed: true },
+    { id: UNMAPPED_ZONE, col: 2, row: 1, rowSpan: 2 },
+  ]);
+  expect(visible.unmapped).toEqual(["Other"]);
 });
 
 test("invalid URL display choices retain saved defaults", () => {
   const prefs = { ...DEFAULT_BOARD_PREFS };
-  expect(readUrl(prefs, new URLSearchParams("detail=99&density=unknown&lanes=unknown"))).toEqual(prefs);
+  expect(readUrl(prefs, new URLSearchParams("detail=99&density=unknown&lanes=unknown&hideEmpty=invalid"))).toEqual(
+    prefs,
+  );
 });
 
 test("multi-value chips hide a card only when every value is disabled", () => {

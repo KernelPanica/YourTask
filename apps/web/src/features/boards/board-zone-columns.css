@@ -1,0 +1,90 @@
+.board-settings__statuses {
+  container-type: inline-size;
+  container-name: board-zone-statuses;
+}
+.board-settings__statuses .board-status-order > li {
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr) auto;
+  align-items: center;
+  padding-block: 0.25rem;
+}
+.board-settings__statuses .board-status-order > li > .board-zone-order__grip {
+  grid-column: 1;
+  grid-row: 1;
+}
+.board-settings__statuses .board-status-order > li > label {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 44px;
+}
+.board-settings__statuses .board-status-order > li > label:first-child {
+  grid-column: 1 / -1;
+}
+.board-settings__statuses .board-status-order label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.board-status-order > li > .board-zone-order__buttons {
+  grid-column: 3;
+  grid-row: 1;
+}
+.board-zone-columns__action {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 44px;
+  padding: 0.375rem 0.5rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-primary, currentColor);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+  max-width: 100%;
+  text-align: start;
+}
+.board-zone-columns__action:hover:enabled {
+  background: var(--color-surface-hover);
+}
+.board-zone-columns__action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.board-zone-columns__action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.board-zone-columns__count {
+  border: 1px solid currentColor;
+  border-radius: 1rem;
+  min-width: 1.25rem;
+  padding-inline: 0.25rem;
+  font-size: 0.75rem;
+}
+.board-settings__footer .board-settings__actions .board-zone-columns__total {
+  margin-inline-end: auto;
+  align-self: center;
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 36rem) {
+  .board-settings__footer .board-settings__actions .board-zone-columns__total {
+    flex-basis: 100%;
+  }
+}
+@container board-zone-statuses (min-width: 32rem) {
+  .board-settings__statuses .board-status-order > li {
+    display: flex;
+    flex-wrap: nowrap;
+  }
+  .board-settings__statuses .board-status-order > li > label {
+    flex: 1;
+  }
+}

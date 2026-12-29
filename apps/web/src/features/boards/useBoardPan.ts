@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, type DragEvent, type PointerEvent, type MouseEvent } from "react";
 
 type Pan = {
   id: number;
@@ -17,9 +17,24 @@ function verticalScroller(board: HTMLElement) {
   return document.scrollingElement ?? document.documentElement;
 }
 
-export function useBoardPan() {
+export function useBoardPan(hidingEmpty: boolean) {
   const pan = useRef<Pan | null>(null);
   const dragged = useRef(false);
+  const origin = useRef<{ board: HTMLElement; cell: HTMLElement; bounds: DOMRect; scroll: number } | null>(null);
+
+  // Keep the entire source under the pointer when earlier tracks reappear and the grid gets wider.
+  useLayoutEffect(() => {
+    const saved = origin.current;
+    if (!saved) return;
+    if (hidingEmpty) {
+      saved.board.style.removeProperty("--board-drag-width");
+      saved.board.scrollLeft = saved.scroll;
+      origin.current = null;
+    } else {
+      saved.board.style.setProperty("--board-drag-width", `${saved.bounds.width}px`);
+      saved.board.scrollLeft += saved.cell.getBoundingClientRect().left - saved.bounds.left;
+    }
+  }, [hidingEmpty]);
 
   function finish(event: PointerEvent<HTMLDivElement>) {
     if (event.pointerId !== pan.current?.id) return;
@@ -29,6 +44,13 @@ export function useBoardPan() {
   }
 
   return {
+    onDragStartCapture(event: DragEvent<HTMLDivElement>) {
+      if (!hidingEmpty) return;
+      const cell = (event.target as Element).closest<HTMLElement>(".board-cell");
+      if (!cell) return;
+      const board = event.currentTarget;
+      origin.current = { board, cell, bounds: cell.getBoundingClientRect(), scroll: board.scrollLeft };
+    },
     onPointerDown(event: PointerEvent<HTMLDivElement>) {
       dragged.current = false;
       if (event.pointerType !== "mouse" || (event.button !== 1 && event.button !== 2) || event.shiftKey) return;

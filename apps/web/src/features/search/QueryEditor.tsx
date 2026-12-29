@@ -109,16 +109,15 @@ function toNode(expr: TqlExpr): ChipNode {
   }
 }
 
-function fromNode(node: ChipNode): TqlExpr {
+function fromNode(node: ChipNode): TqlExpr | null {
   let core: TqlExpr;
   if (node.kind === "leaf") core = node.expr;
   else {
-    core =
-      node.items.length === 1 && !node.paren
-        ? fromNode(node.items[0] as ChipNode)
-        : { kind: node.op, items: node.items.map(fromNode) };
-    if (node.paren)
-      core = { kind: "group", item: node.items.length === 1 ? fromNode(node.items[0] as ChipNode) : core };
+    // До первого условия группа живёт только в конструкторе. Пустые скобки в TQL недопустимы.
+    const items = node.items.map(fromNode).filter((item) => item !== null);
+    if (!items.length) return null;
+    core = items.length === 1 ? items[0]! : { kind: node.op, items };
+    if (node.paren) core = { kind: "group", item: core };
   }
   return node.not ? { kind: "not", item: core } : core;
 }
@@ -133,7 +132,7 @@ export function toChips(query: TqlQuery): Group {
 
 /** Корневая группа чипов → запрос. */
 export function fromChips(root: Group, orderBy: TqlOrder[]): TqlQuery {
-  return { where: root.items.length ? fromNode(root) : null, orderBy };
+  return { where: fromNode(root), orderBy };
 }
 
 // ---- Редактор ----
@@ -489,9 +488,9 @@ function GroupView({
       {adding ? (
         <ConditionForm
           onCancel={() => setAdding(false)}
-          onSave={(expr) => {
+          onSave={(expr, not) => {
             setAdding(false);
-            set([...group.items, { id: newId(), kind: "leaf", expr, not: false }]);
+            set([...group.items, { id: newId(), kind: "leaf", expr, not }]);
           }}
           vocabulary={vocabulary}
         />
@@ -672,7 +671,12 @@ function ConditionForm({
         </optgroup>
       </Select>
       {field ? (
-        <Select label={t("tql.operator")} onChange={(event) => setOp(event.target.value as TqlOperator)} value={op}>
+        <Select
+          className="chip-form__operator"
+          label={t("tql.operator")}
+          onChange={(event) => setOp(event.target.value as TqlOperator)}
+          value={op}
+        >
           {operators.map((item) => (
             <option key={item} value={item}>
               {item}
@@ -708,12 +712,14 @@ function ConditionForm({
           ) : null}
         </span>
       ) : null}
-      <Button disabled={!ready} onClick={save}>
-        {t("common.save")}
-      </Button>
-      <Button onClick={onCancel} variant="ghost">
-        {t("common.cancel")}
-      </Button>
+      <span className="chip-group__actions">
+        <Button disabled={!ready} onClick={save}>
+          {t("common.save")}
+        </Button>
+        <Button onClick={onCancel} variant="ghost">
+          {t("common.cancel")}
+        </Button>
+      </span>
     </span>
   );
 }

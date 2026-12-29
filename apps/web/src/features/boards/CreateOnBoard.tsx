@@ -1,5 +1,7 @@
 import {
   CANCELLED_OUTCOME,
+  zoneKeyResolver,
+  type BoardZone,
   UNMAPPED_ZONE,
   type BoardColumn,
   type BoardCreateTicketInput,
@@ -52,6 +54,7 @@ function TeamPicker({
 export function CreateOnBoard({
   target,
   boardId,
+  zones = [],
   column,
   columns,
   ownerSpaceId,
@@ -61,6 +64,7 @@ export function CreateOnBoard({
 }: {
   target: CreationTarget | undefined;
   boardId: string;
+  zones?: BoardZone[];
   column: BoardColumn;
   columns: BoardColumn[];
   ownerSpaceId: string | null;
@@ -104,13 +108,19 @@ export function CreateOnBoard({
     if (!spaceBoard && !spaceId && spaces.length === 1) setSpaceId(spaces[0]!.id);
   }, [spaceBoard, spaceId, spaces.length, spaces[0]?.id]);
   const scheme = useScheme(chosenType, ownerSpaceId || spaceId || null);
-  const statuses = (scheme.data?.statuses ?? []).filter((status) => column.statuses.includes(status.name));
+  const keyOf = zoneKeyResolver(zones);
+  const statuses = (scheme.data?.statuses ?? []).filter((status) =>
+    column.statuses.includes(keyOf(status.id, status.name, chosenType)),
+  );
   const [statusId, setStatusId] = useState("");
   const [outcome, setOutcome] = useState("");
   const absence = chosenType === "type-absence";
   const fallbackStatus = absence && !statuses.length ? scheme.data?.statuses[0] : undefined;
   const destination =
-    (fallbackStatus && columns.find((c) => c.id !== UNMAPPED_ZONE && c.statuses.includes(fallbackStatus.name))?.name) ||
+    (fallbackStatus &&
+      columns.find(
+        (c) => c.id !== UNMAPPED_ZONE && c.statuses.includes(keyOf(fallbackStatus.id, fallbackStatus.name, chosenType)),
+      )?.name) ||
     t("board.unmapped");
   const initialPlacement = Boolean(fallbackStatus && useInitialStatus);
   const selectedStatus = statuses.find((status) => status.id === statusId) ?? statuses[0];

@@ -5,28 +5,156 @@
   margin-block-end: var(--space-4);
   min-width: 0;
 }
-.board-shared-filters > h3 {
-  margin: 0;
-}
 .board-shared-filters__chips,
-.board-shared-filters__chip {
+.board-shared-filters__chip,
+.board-shared-filters__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .board-shared-filters__chips:empty {
   display: none;
 }
-.board-shared-filters__editor,
 .board-hierarchy-views__editor {
   margin-block-start: var(--space-3);
 }
-.board-shared-filters__catalog {
-  align-items: end;
+.board-shared-filters__editor {
+  container: shared-filters / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  max-width: 60rem;
+  margin-block: var(--space-2) var(--space-4);
+  --filter-control-height: 36px;
 }
-.board-shared-filters__editor > .ui-button {
-  justify-self: start;
+.board-shared-filters__editor :is(.ui-button, .ui-input:not(textarea), select, .checkbox-inline, .link-action) {
+  min-height: var(--filter-control-height);
+}
+/* The select's icon wrapper must not add another layer of input padding. */
+.board-shared-filters__editor .ui-field > .ui-select {
+  padding: 0;
+  min-height: 0;
+}
+.board-shared-filters__catalog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.board-shared-filters__delete {
+  margin-inline-start: auto;
+}
+.board-shared-filters .query-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.board-shared-filters :is(.chips-editor, .tql-text, .tql-error, .tql-reference[open]) {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.board-shared-filters .tql-reference summary {
+  padding-block: var(--space-1);
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-secondary);
+}
+.board-shared-filters .tql-reference:not([open]) {
+  overflow: visible;
+}
+.board-shared-filters .chips-editor {
+  grid-template-columns: minmax(0, 1fr);
+}
+.board-shared-filters :is(.chip-group, .chip-group__item, .chip, .chip__body) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.board-shared-filters .chip-group__item:has(> .chip) {
+  flex-wrap: nowrap;
+}
+.board-shared-filters .chip {
+  border-radius: var(--radius-md);
+  white-space: normal;
+}
+.board-shared-filters .chip__body {
+  text-align: start;
+}
+.board-shared-filters .chip-group--root {
+  padding: var(--space-3);
+  background: var(--color-surface-raised);
+}
+.board-shared-filters .chip-form {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.board-shared-filters .chip-form .ui-field {
+  flex: 1 1 0;
+}
+.board-shared-filters .chip-form .chip-form__operator {
+  flex: 0 0 9rem;
+}
+.board-shared-filters .chips-order .ui-eyebrow {
+  margin: 0;
+  letter-spacing: normal;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+.board-shared-filters .chips-order__add {
+  flex: 0 1 12rem;
+  width: auto;
+  max-width: 100%;
+}
+@media (max-width: 48rem), (pointer: coarse) {
+  .board-shared-filters__editor {
+    --filter-control-height: 44px;
+  }
+}
+@container shared-filters (max-width: 46rem) {
+  .board-shared-filters .chip-form > .chip-group__actions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
+@container shared-filters (max-width: 34rem) {
+  .board-shared-filters .chip-form > .ui-field + .ui-field {
+    flex-basis: 100%;
+  }
+  .board-shared-filters__delete {
+    margin-inline-start: 0;
+  }
+}
+@container shared-filters (max-width: 24rem) {
+  .board-shared-filters__catalog {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+  .board-shared-filters .query-editor__modes {
+    gap: var(--space-1);
+  }
+  .board-shared-filters .query-editor__modes .ui-button,
+  .board-shared-filters .tql-reference summary {
+    padding-inline: var(--space-1);
+  }
+}
+@container shared-filters (max-width: 22rem) {
+  .board-shared-filters .query-editor__modes svg {
+    display: none;
+  }
+  .board-shared-filters .chips-order__add {
+    flex: 1 1 9rem;
+  }
 }
 
 /* Saved presets and one-click shared filters stay on the board; editors disclose on demand. */

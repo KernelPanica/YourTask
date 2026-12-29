@@ -511,7 +511,7 @@ describe("board", () => {
           : { status: 200, body: { ticket: {} } };
       },
     });
-    renderApp("/boards/b-frogs");
+    renderApp("/boards/b-frogs?detail=2");
     await drag("AOS-611", "Производство");
     const chooser = await screen.findByRole("dialog", { name: "Какой статус в «Производство»?" });
     fireEvent.click(within(chooser).getByRole("button", { name: "Creation" }));
@@ -738,7 +738,7 @@ describe("board", () => {
         return { status: 200, body: { ticket: {} } };
       },
     });
-    renderApp("/boards/b-frogs");
+    renderApp("/boards/b-frogs?detail=2");
     await drag("AOS-5", "Производство");
     const chooser = await screen.findByRole("dialog", { name: "Какой статус в «Производство»?" });
     const options = within(chooser)
@@ -762,7 +762,7 @@ describe("board", () => {
         }),
       ]),
     );
-    renderApp("/boards/b-frogs");
+    renderApp("/boards/b-frogs?detail=2");
     await drag("AOS-432", "Проработка");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("«Баг» нельзя перенести в «Проработка»: в схеме этого типа нет статусов зоны");
@@ -862,6 +862,84 @@ describe("board", () => {
     await openBoardPanel("view");
     fireEvent.change(screen.getByLabelText("Плотность:"), { target: { value: "compact" } });
     await waitFor(() => expect(screen.getByRole("article", { name: /^AOS-5 / })).toHaveClass("board-card--compact"));
+  });
+
+  test("hiding empty columns persists the preference and reveals destinations while dragging", async () => {
+    const calls = api(boardView([card("AOS-5", "Комбо")]));
+    renderApp("/boards/b-frogs");
+    const source = await screen.findByRole("article", { name: "AOS-5 Комбо" });
+    const headers = () =>
+      screen.queryAllByRole("columnheader").map((cell) => cell.querySelector("strong")?.textContent);
+    expect(headers()).toContain("Производство");
+    await openBoardPanel("filters");
+    const checkbox = screen.getByRole("checkbox", { name: "Скрывать пустые колонки" });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(headers()).not.toContain("Производство"));
+    await waitFor(() => {
+      const saved = calls.filter((call) => call.method === "PUT" && call.path.endsWith("/prefs"));
+      expect(JSON.parse(String(saved.at(-1)?.init?.body))).toMatchObject({ hideEmptyColumns: true });
+    });
+    closeBoardPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Переместить AOS-5" }));
+    const chooser = await screen.findByRole("dialog", { name: "Куда перенести AOS-5?" });
+    expect(within(chooser).getByRole("button", { name: "Creation" })).toBeEnabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.dragStart(source, { dataTransfer: transfer() });
+    await waitFor(() => expect(headers()).toContain("Производство"));
+    fireEvent.dragEnd(source);
+    await waitFor(() => expect(headers()).not.toContain("Производство"));
+    expect(calls.filter((call) => call.path.endsWith("/prefs"))).toHaveLength(1);
+  });
+
+  test("a TQL chip hides the emptied track across all lanes and a drop can fill it again", async () => {
+    const first = card("AOS-41", "Камера", { columnKey: "Backlog" });
+    const last = card("AOS-42", "Кнопка", {
+      statusName: "Creation",
+      statusId: "s-creation",
+      parents: [],
+    });
+    const view = boardView([first, last], { ...DEFAULT_BOARD_PREFS, hideEmptyColumns: true });
+    view.board.tqlChips = [{ id: "just-first", name: "Только камера", query: "key = AOS-41" }];
+    view.chipHits = { "just-first": [first.id] };
+    const calls = api(view, {
+      "POST /api/v1/boards/b-frogs/move": () => {
+        Object.assign(first, { statusId: "s-creation", columnKey: "Creation", statusName: "Creation" });
+        return { status: 200, body: { ticket: {} } };
+      },
+    });
+    renderApp("/boards/b-frogs");
+    const cells = () =>
+      [...document.querySelectorAll(".board-row")].map((row) =>
+        [...row.querySelectorAll(".board-cell")].map((cell) => cell.getAttribute("aria-label")),
+      );
+    await screen.findByRole("article", { name: "AOS-41 Камера" });
+    const creation = "Производство · Creation";
+    expect(cells()).toEqual([
+      ["Бэклог", creation],
+      ["Бэклог", creation],
+    ]);
+    await openBoardPanel("filters");
+    fireEvent.click(screen.getByRole("button", { name: "Только камера" }));
+    closeBoardPanel();
+    await waitFor(() => expect(cells()).toEqual([["Бэклог"]]));
+    const dataTransfer = transfer();
+    fireEvent.dragStart(screen.getByRole("article", { name: "AOS-41 Камера" }), { dataTransfer });
+    const target = screen.getByRole("group", { name: creation });
+    fireEvent.dragOver(target, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+    await waitFor(() => expect(cells()).toEqual([[creation]]));
+    expect(calls.filter((call) => call.path.endsWith("/move"))).toHaveLength(1);
+    expect(screen.getByRole("group", { name: creation })).toHaveTextContent("Камера");
+  });
+
+  test("hideEmpty URL state hides all columns for an empty board and can be reset", async () => {
+    api(boardView([]));
+    renderApp("/boards/b-frogs?hideEmpty=1");
+    await screen.findByRole("heading", { name: "Жабы", level: 1 });
+    await waitFor(() => expect(screen.queryAllByRole("columnheader")).toHaveLength(0));
+    fireEvent.click(screen.getByRole("button", { name: "Показать все колонки" }));
+    await waitFor(() => expect(screen.getAllByRole("columnheader").length).toBeGreaterThan(0));
   });
 
   test("keyboard: «Move» opens the choice of every allowed status, arrows walk it, Esc closes and returns focus", async () => {
@@ -1067,7 +1145,7 @@ describe("lanes, chips and the board link", () => {
     const link = new URL(copied);
     expect(link.searchParams.get("off")).toBe("team:t-pigs");
     expect(link.searchParams.get("lanes")).toBe("team");
-    expect(link.searchParams.get("detail")).toBe("2");
+    expect(link.searchParams.get("detail")).toBe("3");
   });
 
   test("two quick changes in a row keep both: a chip switched off and new lanes", async () => {

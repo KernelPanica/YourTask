@@ -42,8 +42,33 @@ export interface BoardFilter {
 export const DETAIL_LEVELS = [1, 2, 3] as const;
 export type DetailLevel = (typeof DETAIL_LEVELS)[number];
 
-/** Зона — колонка доски: один или несколько статусов разных типов (по имени статуса). */
+/** A column label can combine IDs from multiple schemes. Legacy boards use names until bound. */
+export type StatusBindings = {
+  label: string;
+  ids: string[];
+  /** Original stage title for a reversible per-type split, even after a status is renamed. */
+  groupLabel?: string;
+  /** Derived by the server for space-specific schemes on personal boards. */
+  personal?: { typeId: string; name: string }[];
+}[];
+export function zoneKeyResolver(zones: readonly Pick<BoardZoneInput, "statuses" | "bindings">[]) {
+  const keys = new Map<string, string>();
+  const bound = new Set<string>();
+  const personalKeys = new Map<string, string>();
+  for (const zone of zones)
+    for (const { label, ids, personal } of zone.bindings ?? []) {
+      if (!zone.statuses.includes(label)) continue;
+      bound.add(label);
+      for (const source of personal ?? []) personalKeys.set(JSON.stringify([source.typeId, source.name]), label);
+      for (const id of ids) keys.set(id, label);
+    }
+  return (id: string, name: string, typeId?: string) =>
+    keys.get(id) ??
+    (typeId ? personalKeys.get(JSON.stringify([typeId, name])) : undefined) ??
+    (bound.has(name) ? name + " · …" : name);
+}
 export interface BoardZone {
+  bindings?: StatusBindings;
   /** Optional #RRGGBB accent, shared with the board. Omitted for automatic colours. */
   color?: string | null;
   id: string;
@@ -124,6 +149,7 @@ export interface BoardInput {
 export type BoardPatch = Partial<Omit<BoardInput, "spaceId">>;
 
 export interface BoardZoneInput {
+  bindings?: StatusBindings;
   /** Optional #RRGGBB accent, shared with the board. Omitted for automatic colours. */
   color?: string | null;
   id: string;
@@ -153,10 +179,12 @@ export interface BoardPrefs {
   tqlOn: string[];
   /** Показывать баги до приёмки отдельными карточками. */
   bugsSeparate?: boolean;
+  /** Скрывать пустые колонки. */
+  hideEmptyColumns?: boolean;
 }
 
 export const DEFAULT_BOARD_PREFS: BoardPrefs = {
-  detail: 2,
+  detail: 3,
   collapsed: [],
   expanded: [],
   hiddenLevels: [],
@@ -166,9 +194,11 @@ export const DEFAULT_BOARD_PREFS: BoardPrefs = {
   lanesCollapsed: [],
   tqlOn: [],
   bugsSeparate: false,
+  hideEmptyColumns: false,
 };
 
 export interface BoardStatusOption {
+  columnKey?: string;
   id: string;
   name: string;
   category: "queue" | "in_progress" | "done";
@@ -191,6 +221,7 @@ export interface BoardCard {
   spaceId: string;
   statusId: string;
   statusName: string;
+  columnKey?: string;
   category: BoardStatusOption["category"];
   waiting: boolean;
   /** Current status duration meets the ticket space threshold. */
@@ -525,7 +556,7 @@ export function boardLayout(
 /** Статусы схемы карточки, в которые её можно бросить в эту колонку; пусто — тип проходит зону насквозь. */
 export function dropOptions(column: Pick<BoardColumn, "statuses">, scheme: readonly BoardStatusOption[]) {
   const names = new Set(column.statuses);
-  return scheme.filter((status) => names.has(status.name));
+  return scheme.filter((status) => names.has(status.columnKey ?? status.name));
 }
 
 /** Порядок карточек: вручную, по сроку, приоритету или охвату целей (больший выше). */
@@ -562,7 +593,7 @@ export function wipCount(cards: readonly BoardCard[], statuses: readonly string[
         (card) =>
           card.typeKey?.toLowerCase() !== "absence" &&
           card.typeId !== "type-absence" &&
-          names.has(card.statusName) &&
+          names.has(card.columnKey ?? card.statusName) &&
           card.category === "in_progress" &&
           !card.waiting,
       )
