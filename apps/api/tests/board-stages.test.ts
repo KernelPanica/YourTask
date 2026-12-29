@@ -229,3 +229,48 @@ test("resetting a space scheme preserves the card column and replaces custom sta
   expect(boundIds).toContain(initialCard.statusId);
   for (const status of custom.json<StatusScheme>().statuses) expect(boundIds).not.toContain(status.id);
 });
+
+test("a detached board template keeps split columns after the source workflow is reset", async () => {
+  const schemePath = "/api/v1/ticket-types/type-task/scheme";
+  const base = (await admin.request("GET", schemePath)).json<StatusScheme>();
+  const custom = await mutate("PUT", schemePath, {
+    spaceId: "space-production",
+    strictOrder: base.strictOrder,
+    statuses: base.statuses,
+  });
+  expect(custom.statusCode, custom.body).toBe(200);
+  const oldId = custom.json<StatusScheme>().statuses.find((s) => s.name === "Backlog")!.id;
+  const newId = base.statuses.find((s) => s.name === "Backlog")!.id;
+  expect(oldId).not.toBe(newId);
+  const created = await mutate("POST", "/api/v1/boards", { spaceId: "space-production", name: "Detached", query: "" });
+  expect(created.statusCode, created.body).toBe(201);
+  const boardPath = "/api/v1/boards/" + created.json().id;
+  const label = "Backlog · Task";
+  const saved = await mutate("PUT", boardPath + "/zones", {
+    zones: [
+      {
+        id: "work",
+        name: "Work",
+        parentId: null,
+        statuses: [label],
+        bindings: [{ label, ids: [oldId], groupLabel: "Backlog" }],
+      },
+    ],
+  });
+  expect(saved.statusCode, saved.body).toBe(200);
+  const template = await mutate("POST", boardPath + "/templates", { name: "Reusable split" });
+  expect(template.statusCode, template.body).toBe(201);
+  const reset = await mutate("DELETE", schemePath + "?spaceId=space-production", undefined);
+  expect(reset.statusCode, reset.body).toBe(200);
+  for (const spaceId of ["space-production", null]) {
+    const copy = await mutate("POST", "/api/v1/board-templates/" + template.json().id + "/instantiate", {
+      spaceId,
+      name: "New copy",
+      requestId: spaceId ?? "personal",
+    });
+    expect(copy.statusCode, copy.body).toBe(201);
+    expect(copy.json().zones[0].bindings).toEqual([
+      expect.objectContaining({ label, ids: [newId], groupLabel: "Backlog" }),
+    ]);
+  }
+});

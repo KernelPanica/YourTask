@@ -46,7 +46,7 @@ import { filterForLane, laneMismatch, lanePatch, matchesLane } from "./lane-crea
 import { priorityFromQuery } from "../tickets/tql-compiler.js";
 import { MINE_QUERY, type BoardRow } from "./model.js";
 import { boardRanks } from "./ranks.js";
-import { bindBoardZones, copyBoardZones, normalizeBoardZones } from "./zones.js";
+import { bindBoardZones, copyBoardZones, normalizeBoardZones, type TemplateStatus } from "./zones.js";
 export { CARD_LIMIT, MINE_QUERY } from "./model.js";
 
 /**
@@ -317,7 +317,7 @@ export function boardService(db: Database, keyPrefix: string) {
     async create(
       viewer: UserRow,
       input: BoardInput,
-      template?: { spaceId: string; zones: BoardZone[] },
+      template?: { spaceId: string; zones: BoardZone[]; statuses?: TemplateStatus[] },
     ): Promise<Board> {
       await validateOptions(input);
       const name = input.name.trim();
@@ -332,9 +332,14 @@ export function boardService(db: Database, keyPrefix: string) {
       const zones = template
         ? copyBoardZones(
             normalizeBoardZones(template.zones),
-            template.spaceId === input.spaceId ? catalog : await schemes.zoneStatuses(viewer, template.spaceId),
+            template.spaceId === input.spaceId
+              ? catalog
+              : template.statuses && input.spaceId
+                ? []
+                : await schemes.zoneStatuses(viewer, template.spaceId),
             catalog,
             !input.spaceId,
+            template.statuses,
           )
         : bindBoardZones(starterZones(), catalog, !input.spaceId);
       const id = randomUUID();

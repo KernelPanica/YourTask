@@ -20,6 +20,7 @@ import { requireVisibleSpace } from "../spaces/service.js";
 import { ticketService } from "../tickets/service.js";
 import { tqlService } from "../tickets/tql-service.js";
 import { boardService } from "./service.js";
+import { loadZoneStatusCatalog, templateStatuses, type TemplateStatus } from "./zones.js";
 
 type ParameterKind = "team" | "guild";
 export interface BoardTemplateConfig {
@@ -32,6 +33,7 @@ export interface BoardTemplateConfig {
   tqlLanes: BoardFilter[];
   tqlChips: BoardFilter[];
   zones: BoardZone[];
+  statuses?: TemplateStatus[];
 }
 interface TemplateRow {
   id: string;
@@ -123,7 +125,12 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
     if (board.owner.kind !== "space") return invalid("sourceBoardId", "Save a space board as a template");
     if (spaceId && board.owner.spaceId !== spaceId) invalid("sourceBoardId", "Choose a board in the template's space");
     await requireEdit(viewer, board.owner.spaceId);
-    return { board, config: snapshot(board) };
+    const config = snapshot(board);
+    config.statuses = templateStatuses(
+      board.zones,
+      await loadZoneStatusCatalog(db, board.owner.spaceId, viewer.isTest),
+    );
+    return { board, config };
   }
   async function transform(
     query: string,
@@ -321,7 +328,7 @@ export function boardTemplateService(db: Database, keyPrefix: string) {
         const board = await boards.create(
           viewer,
           { ...config, name: input.name, spaceId: input.spaceId ?? null },
-          { spaceId: current.space_id, zones: config.zones },
+          { spaceId: current.space_id, zones: config.zones, ...(config.statuses ? { statuses: config.statuses } : {}) },
         );
         await db
           .prepare(

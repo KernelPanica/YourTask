@@ -106,17 +106,36 @@ export function bindBoardZones(
   });
 }
 
+export interface TemplateStatus {
+  id: string;
+  typeId: string;
+  name: string;
+}
+export function templateStatuses(
+  zones: BoardZone[],
+  catalog: Pick<ZoneStatusList, "typeId" | "statuses" | "statusIds">[],
+): TemplateStatus[] {
+  const ids = new Set(zones.flatMap((zone) => zone.bindings?.flatMap((binding) => binding.ids) ?? []));
+  return catalog.flatMap((type) =>
+    (type.statusIds ?? []).flatMap((id, i) =>
+      ids.has(id) ? [{ id, typeId: type.typeId, name: type.statuses[i]! }] : [],
+    ),
+  );
+}
+
 /** A copied workflow has fresh status IDs. Match by type and status, never by column position or caption. */
 export function copyBoardZones(
   zones: BoardZone[],
   source: Pick<ZoneStatusList, "typeId" | "statuses" | "statusIds">[],
   target: ZoneStatusList[],
   personal = false,
+  captured?: TemplateStatus[],
 ) {
-  const sources = new Map<string, { typeId: string; name: string }>();
-  for (const type of source) {
-    type.statusIds?.forEach((id, i) => sources.set(id, { typeId: type.typeId, name: type.statuses[i]! }));
-  }
+  // Captured type/name pairs outlive source workflow resets. A personal board can
+  // additionally retain a space-only ID while it still exists in the source.
+  const current = templateStatuses(zones, source);
+  const liveIds = new Set(current.map((s) => s.id));
+  const sources = new Map((captured ?? current).map(({ id, typeId, name }) => [id, { typeId, name }]));
   const equivalents = new Map<string, string>();
   const targets = new Set<string>();
   for (const type of target) {
@@ -134,7 +153,7 @@ export function copyBoardZones(
         const status = sources.get(id);
         if (!status) continue;
         const match = targets.has(id) ? id : equivalents.get(JSON.stringify([status.typeId, status.name]));
-        if (!match && !personal) continue;
+        if (!match && !(personal && liveIds.has(id))) continue;
         mapped.push(match ?? id);
         aliases.push(status);
       }
