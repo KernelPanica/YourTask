@@ -112,7 +112,7 @@ test("YT-23: QA reports, owner decides in the bell, two reviewers reject two rou
     await qa.getByRole("button", { name: "Нашёл проблему" }).click();
     await qa.getByLabel("Кратко о проблеме").fill("Камера дёргается");
     await qa.getByLabel("Что произошло").fill("Заметный рывок в верхней точке прыжка.");
-    await qa.getByRole("checkbox", { name: "Критичный", exact: true }).check();
+    await qa.getByRole("combobox", { name: "Критичность" }).selectOption({ label: "Критичный" });
     await qa.getByRole("button", { name: "Создать баг", exact: true }).click();
     await expect(qa.getByText("Приёмку блокируют баги")).toBeVisible();
     const view = await api<ReworkView>(qa, "GET", `/api/v1${storyPath}/rework`);

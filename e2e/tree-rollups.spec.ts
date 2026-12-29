@@ -62,11 +62,11 @@ test("an epic with stories → a level between them → a second parent → a go
   // Вставка уровня: в дереве отмечаем обе стори и оборачиваем их в «Ближний бой».
   await page.goto(`/spaces/test/tree?root=${epic}`);
   await page
-    .getByRole("checkbox", { name: /Выбрать AOS-\d+/ })
+    .getByRole("checkbox", { name: /Выбрать TASK-\d+/ })
     .nth(2)
     .check();
   await page
-    .getByRole("checkbox", { name: /Выбрать AOS-\d+/ })
+    .getByRole("checkbox", { name: /Выбрать TASK-\d+/ })
     .nth(1)
     .check();
   await expect(page.getByText("Выбрано: 2")).toBeVisible();
@@ -80,7 +80,10 @@ test("an epic with stories → a level between them → a second parent → a go
   // Второй родитель: «Удар» ещё и в «Интерфейсе боя».
   const ui = await newTicket(page, "Интерфейс боя", "Эпик");
   await page.goto(`/spaces/test/tree?root=${epic}`);
-  await tree.getByRole("link", { name: /AOS-/ }).nth(2).click();
+  await tree
+    .getByRole("link", { name: /TASK-\d+/ })
+    .nth(2)
+    .click();
   await expect(page.getByRole("heading", { level: 1, name: "Удар" })).toBeVisible();
   // Единая форма «Добавить связь или родителя»: по умолчанию — родитель.
   await page.getByLabel("Ключ тикета").fill(ui);
@@ -107,7 +110,10 @@ test("an epic with children → one goes to work → all closed → «close?» f
   const epic = await newTicket(page, "Эпик со свёрткой", "Эпик");
   await quick(page, "+ ребёнок", "Модель босса", "Задача");
   await quick(page, "+ ребёнок", "Звук босса", "Задача");
-  const children = page.locator(".relation-list").last().getByRole("link", { name: /AOS-/ });
+  const children = page
+    .locator(".relation-list")
+    .last()
+    .getByRole("link", { name: /TASK-\d+/ });
   const [first, second] = [await children.nth(0).textContent(), await children.nth(1).textContent()];
 
   const move = async (key: string | null, status: string) => {

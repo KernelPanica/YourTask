@@ -98,7 +98,7 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Жаба прыгает через лужу" })).toBeVisible();
   const key = (await page.locator(".ticket-header .ticket-key").textContent()) ?? "";
-  expect(key).toMatch(/^AOS-\d+$/);
+  expect(key).toMatch(/^TASK-\d+$/);
   await expect(page.getByRole("heading", { name: "Критерии приёмки" })).toBeVisible();
 
   // Чеклист: отмечаем пункт и добавляем свой.
