@@ -35,7 +35,7 @@ async function signIn(page: Page, login: "admin" | "anna" | "ben" | "olga") {
   }
 }
 
-test("AOS-5230: choose the feature owner in the main properties and keep it after reload", async ({ page }) => {
+test("AOS-5230: a manual owner is retained without an assignee, then follows the sole assignee", async ({ page }) => {
   await signIn(page, "admin");
   const story = await api<Ticket>(page, "POST", "/api/v1/tickets", {
     title: "Приёмка владельца фичи",
@@ -63,6 +63,25 @@ test("AOS-5230: choose the feature owner in the main properties and keep it afte
   await expect(row).toContainText(owner.name);
   await expect(page.getByRole("button", { name: "Назначить владельца" })).toHaveCount(0);
   expect((await api<ReworkView>(page, "GET", "/api/v1" + path + "/rework")).owner?.id).toBe(owner.id);
+
+  const assignee = people.items.find((p) => p.catalog?.username === "anna")!;
+  const picker = form.locator('[data-transition-editor="assignees"]');
+  await picker.locator("summary").click();
+  await picker.getByRole("checkbox", { name: assignee.name, exact: false }).check();
+  await picker.locator("summary").click();
+  const ownerDisplay = form.locator(".ticket-property").filter({ hasText: "Владелец фичи" });
+  await expect(ownerDisplay).toContainText(assignee.name);
+  await expect(row).toHaveCount(0);
+  const reassigned = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api/v1" + path,
+  );
+  await form.getByRole("button", { name: "Сохранить", exact: true }).click();
+  const response = await reassigned;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON().people).toEqual({ assigneeIds: [assignee.id] });
+  await page.reload();
+  await expect(ownerDisplay).toContainText(assignee.name);
+  expect((await api<ReworkView>(page, "GET", "/api/v1" + path + "/rework")).owner?.id).toBe(assignee.id);
 });
 
 test("YT-23: QA reports, owner decides in the bell, two reviewers reject two rounds and story reaches Done", async ({
@@ -118,11 +137,15 @@ test("YT-23: QA reports, owner decides in the bell, two reviewers reject two rou
     const view = await api<ReworkView>(qa, "GET", `/api/v1${storyPath}/rework`);
     const bugPath = `/tickets/${view.bugs[0]!.ticket.key}`;
 
-    await page.getByRole("button", { name: /Уведомления, новых:/ }).click();
-    const bell = page.getByRole("region", { name: "Уведомления" });
+    expect(view.owner?.id).toBe(person("ben"));
+    await coder.getByRole("button", { name: /Уведомления, новых:/ }).click();
+    const bell = coder.getByRole("region", { name: "Уведомления" });
     await expect(bell.getByRole("button", { name: "Позже", exact: true })).toBeVisible();
     await expect(bell.getByRole("button", { name: "Не исправляем", exact: true })).toBeVisible();
     await bell.getByRole("button", { name: /^До приёмки/ }).click();
+    await expect
+      .poll(async () => (await api<Ticket>(coder, "GET", `/api/v1${bugPath}`)).statusId)
+      .toBe("status-bug-to-do");
 
     await coder.goto("/boards");
     await coder.getByRole("link", { name: "Мои задачи", exact: true }).first().click();
