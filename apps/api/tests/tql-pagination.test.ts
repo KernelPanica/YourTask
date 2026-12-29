@@ -188,7 +188,7 @@ test("concurrent searches keep per-person exceptions, me() and counts after a vi
   expect(patch.statusCode, patch.body).toBe(200);
   const together = async (q: string, totals: number[]) => {
     const query = await service.parse(q);
-    const batch = app.db.dialect === "postgres" ? new SearchBatch() : undefined;
+    const batch = new SearchBatch();
     const viewers = [anna, ben, anna];
     const spy = vi.spyOn(app.db, "prepare");
     // On a one-ticket database a page may finish before the next request
@@ -198,10 +198,8 @@ test("concurrent searches keep per-person exceptions, me() and counts after a vi
     const real = tickets.access.sqlReadScope;
     const scopes = vi.spyOn(tickets.access, "sqlReadScope").mockImplementation(async (...args) => {
       const scope = await real(...args);
-      if (batch) {
-        if (++arrived === 3) ready.resolve();
-        await ready.promise;
-      }
+      if (++arrived === 3) ready.resolve();
+      await ready.promise;
       return scope;
     });
     try {
@@ -212,11 +210,9 @@ test("concurrent searches keep per-person exceptions, me() and counts after a vi
       expect(results.map((page) => page.ids)).toEqual(totals.map((n) => (n ? [story.id] : [])));
       // Ben can additionally read Core, so the two Anna requests may
       // share one page but Ben's SQL must be independent.
-      if (batch) {
-        const pages = spy.mock.calls.filter(([sql]) => sql.includes("count(*) OVER () AS total"));
-        expect(pages).toHaveLength(2);
-        for (const [sql] of pages) expect(sql).toContain("SELECT t.number, count(*) OVER");
-      }
+      const pages = spy.mock.calls.filter(([sql]) => sql.includes("count(*) OVER () AS total"));
+      expect(pages).toHaveLength(2);
+      for (const [sql] of pages) expect(sql).toContain("SELECT t.number, count(*) OVER");
     } finally {
       spy.mockRestore();
       scopes.mockRestore();

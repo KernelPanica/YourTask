@@ -1,0 +1,6 @@
+{
+  "profile": "aos-legacy",
+  "statusMap": {
+    "General": { "Testing": "Test", "To Research": "Backlog" }
+  }
+}

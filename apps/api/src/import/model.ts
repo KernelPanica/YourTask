@@ -100,6 +100,7 @@ export interface TaigaImport {
 }
 
 export interface TaigaOptions {
+  profile?: "aos-legacy";
   namespace?: string;
   /** Create isolated spaces from explicit project-name mappings; never copy access grants. */
   createSpaces?: boolean;

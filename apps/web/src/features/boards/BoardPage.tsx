@@ -874,11 +874,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
                 typeMark={typeOf(card.typeId)}
                 locale={locale}
                 overload={
-                  card.category === "in_progress" &&
-                  !card.waiting &&
-                  !["to research", "done"].includes(card.statusName.trim().toLowerCase()) &&
-                  card.outcome !== "cancelled" &&
-                  card.typeId !== "type-absence"
+                  card.countsLoad
                     ? card.assignees.flatMap((person) => {
                         const load = overloaded.get(person.id);
                         return load ? [load] : [];

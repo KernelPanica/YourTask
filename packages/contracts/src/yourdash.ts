@@ -3,6 +3,7 @@ import type { GroupRef } from "./index.js";
 /** Read-only directory projection for a YourDash viewer with a linked YourSpace account. */
 export interface YourDashPerson {
   coreMembership?: CoreMembership;
+  spaceMemberships?: CoreMembership[];
   active?: false;
   deactivatedAt?: string;
   id: string;

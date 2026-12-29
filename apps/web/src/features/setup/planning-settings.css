@@ -1,0 +1,83 @@
+.planning-settings {
+  max-width: 1100px;
+}
+.planning-editor {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  gap: 20px;
+}
+.planning-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.planning-slice,
+.planning-owner {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin: 16px 0;
+}
+.planning-schedule {
+  border: 1px solid var(--border, #bbb);
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+}
+.planning-schedule > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.planning-day {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border, #ddd);
+}
+.planning-slot {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  margin-bottom: 8px;
+}
+.planning-slot .ui-field {
+  max-width: 160px;
+  min-width: 0;
+}
+.planning-exception {
+  border-left: 3px solid var(--border, #bbb);
+  padding: 12px;
+  margin: 12px 0;
+}
+.planning-hint {
+  max-width: 80ch;
+}
+.planning-editor:disabled {
+  opacity: 0.7;
+}
+.planning-settings [role="alert"] {
+  padding: 12px;
+  border: 1px solid currentColor;
+}
+@media (max-width: 650px) {
+  .planning-day,
+  .planning-slice,
+  .planning-owner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .planning-slot {
+    flex-wrap: wrap;
+  }
+  .planning-day h4 {
+    margin: 0;
+  }
+  .planning-schedule {
+    padding: 10px;
+  }
+}

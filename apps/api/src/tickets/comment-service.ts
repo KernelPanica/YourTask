@@ -30,9 +30,10 @@ interface CommentRow {
 
 const MENTION_PERSON = /(^|[^\w@.])@([A-Za-z0-9][A-Za-z0-9._-]{1,63})/g;
 
-export function createCommentService(db: Database, keyPrefix: string, tickets: TicketService) {
+export function createCommentService(db: Database, tickets: TicketService) {
   const history = historyService(db);
-  const ticketKey = new RegExp(`\\b${keyPrefix}-\\d+\\b`, "g");
+  // Old links remain valid after changing the prefix used for new cards.
+  const ticketKey = /\b[A-Z][A-Z0-9]{0,9}-\d+\b/g;
 
   /** Кого и что упомянули: логины людей из каталога и ключи тикетов. */
   async function extract(body: string) {

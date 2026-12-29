@@ -1,4 +1,5 @@
-import { conditionalTarget } from "./workflow-conditions.js";
+import { workflowTypeBindings, workflowFieldKey, workflowReview } from "./workflow-bindings.js";
+import { conditionalTarget, foldedTag } from "./workflow-conditions.js";
 import {
   missingRequirements,
   requirementMasked,
@@ -9,7 +10,6 @@ import {
 import type { accessService } from "../access/service.js";
 import type { UserRow } from "../auth/sessions.js";
 import type { Database } from "../db/index.js";
-import { jsonExtract } from "../db/product-sql.js";
 import { AppError } from "../errors.js";
 import { type TicketRow } from "./ticket-row.js";
 import { documentBindings } from "../attachments/purposes.js";
@@ -50,37 +50,45 @@ export async function assertTicketRequirements(
   target: WorkflowStatus,
   ticket: Ticket,
   viewer?: UserRow,
-  prepared?: { resolvedTarget: WorkflowStatus; masked?: readonly string[] | undefined },
+  prepared?: {
+    resolvedTarget?: WorkflowStatus;
+    masked?: readonly string[] | undefined;
+    inherited?: EntryRequirement[];
+  },
 ) {
-  const ordinaryRequirements = target.requirements;
-  target = prepared?.resolvedTarget ?? (await conditionalTarget(db, target, ticket));
+  target = prepared?.resolvedTarget ?? (await conditionalTarget(db, target, ticket, prepared?.inherited));
+  const config = (await workflowTypeBindings(db, ticket.typeId)).config;
   async function hasCompleteBugReport(ticket: Ticket) {
     if (await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(ticket.id)) {
       return true;
     }
     const sections = bugReportSections(ticket.description);
-    const completed = (ru: string, en: string) => sections.get(ru) || sections.get(en);
-    if (
-      !completed("краткое описание", "summary") ||
-      !completed("шаги воспроизведения", "steps to reproduce") ||
-      !completed("ожидаемый результат", "expected result") ||
-      !completed("фактический результат", "actual result")
-    )
-      return false;
-    const materials = completed("материалы", "materials");
-    if (
-      (!materials || materials === "Скриншоты, видео, логи, сборка.") &&
-      !(await db.prepare("SELECT 1 FROM attachments WHERE ticket_id = ? LIMIT 1").get(ticket.id))
-    )
-      return false;
+    if (!config.reportSections.length || !config.causeLinkTypeId) return false;
+    for (const section of config.reportSections) {
+      const key = await workflowFieldKey(db, ticket.typeId, section.fieldId);
+      const value = section.fieldId
+        ? key
+          ? ticket.values[key]
+          : null
+        : section.headings.map((h) => sections.get(h.toLocaleLowerCase("ru"))).find(Boolean);
+      const complete = typeof value === "string" && value.trim() && value.trim() !== section.placeholder;
+      if (
+        !complete &&
+        !(
+          section.id === config.evidenceSectionId &&
+          (await db.prepare("SELECT 1 FROM attachments WHERE ticket_id=? LIMIT 1").get(ticket.id))
+        )
+      )
+        return false;
+    }
     return Boolean(
       await db
         .prepare(
           `SELECT 1 FROM ticket_links l JOIN link_types lt ON lt.id = l.type_id
        JOIN tickets feature ON feature.id = l.from_id
-       WHERE l.to_id = ? AND lt.key = 'causes' AND feature.deleted_at IS NULL LIMIT 1`,
+       WHERE l.to_id = ? AND lt.id = ? AND feature.deleted_at IS NULL LIMIT 1`,
         )
-        .get(ticket.id),
+        .get(ticket.id, config.causeLinkTypeId),
     );
   }
 
@@ -96,22 +104,39 @@ export async function assertTicketRequirements(
     (await db
       .prepare(
         `SELECT 1 FROM ticket_closure c JOIN tickets t ON t.id = c.ancestor_id JOIN ticket_types ty ON ty.id = t.type_id
-     WHERE c.descendant_id = ? AND c.depth > 0 AND ty.key = 'goal' AND t.deleted_at IS NULL LIMIT 1`,
+     WHERE c.descendant_id = ? AND c.depth > 0 AND ty.id = ? AND t.deleted_at IS NULL LIMIT 1`,
       )
-      .get(ticket.id));
-  const blockingBugs =
-    kinds.has("no_blocking_bugs") &&
-    ((await db
-      .prepare(
-        `SELECT b.id, b.key FROM ticket_links l JOIN link_types lt ON lt.id = l.type_id
-     JOIN tickets b ON b.id = l.to_id JOIN ticket_types ty ON ty.id = b.type_id
-     JOIN scheme_statuses s ON s.id = b.status_id
-     WHERE l.from_id = ? AND lt.key = 'causes' AND ty.key = 'bug' AND b.deleted_at IS NULL
-     AND s.category <> 'done'
-     AND (${jsonExtract(db)}(b.field_values, '$.bug_decision') IS NULL OR ${jsonExtract(db)}(b.field_values, '$.bug_decision') = 'field-bug-decision-before')
-     `,
-      )
-      .all(ticket.id)) as { id: string; key: string }[] | false);
+      .get(ticket.id, config.goalTypeId));
+  const linkedBugs =
+    kinds.has("no_blocking_bugs") && config.bugTypeId && config.causeLinkTypeId
+      ? ((await db
+          .prepare(
+            `SELECT b.id,b.key,b.type_id,b.field_values,r.decision FROM ticket_links l JOIN tickets b ON b.id=l.to_id JOIN scheme_statuses s ON s.id=b.status_id LEFT JOIN ticket_rework r ON r.ticket_id=b.id WHERE l.from_id=? AND l.type_id=? AND b.type_id=? AND b.deleted_at IS NULL AND s.category<>'done'`,
+          )
+          .all(ticket.id, config.causeLinkTypeId, config.bugTypeId)) as {
+          id: string;
+          key: string;
+          type_id: string;
+          field_values: string;
+          decision: string | null;
+        }[])
+      : [];
+  const rule =
+    config.bugTypeId && linkedBugs.some((b) => !b.decision)
+      ? (await workflowTypeBindings(db, config.bugTypeId)).config.decision
+      : null;
+  const decisionKey =
+    config.bugTypeId && rule
+      ? await workflowFieldKey(db, config.bugTypeId, rule.fieldId, Object.values(rule.options))
+      : null;
+  const blockingBugs = linkedBugs.filter((b) => {
+    if (b.decision) return b.decision !== "later" && b.decision !== "wont_fix";
+    if (!decisionKey || !rule) return true;
+    const decision = JSON.parse(b.field_values)[decisionKey];
+    return decision !== rule.options.later && decision !== rule.options.wont_fix;
+  });
+  if (kinds.has("no_blocking_bugs") && (!config.bugTypeId || !config.causeLinkTypeId))
+    throw new AppError(422, "transition_blocked", "Configure linked bug workflow bindings before completing this work");
   const hasComment = async (role: "assignees" | "tester") => {
     if (
       !target.requirements.some(
@@ -161,48 +186,36 @@ export async function assertTicketRequirements(
       ? assigned.size > 0 && confirmed.size === assigned.size
       : confirmed.size > 0;
   };
-  const currentStatusName = (
-    (await db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(ticket.statusId)) as { name: string }
-  ).name;
-  const typeKey = (
-    (await db.prepare("SELECT key FROM ticket_types WHERE id = ?").get(ticket.typeId)) as { key: string }
-  ).key;
-  const skipTest =
-    target.category === "done" &&
-    typeKey === "story" &&
-    currentStatusName === "Creation Done" &&
-    ticket.values.test_required === "field-test-required-no";
-  const validationTarget = skipTest
-    ? {
-        ...target,
-        requirements: target.requirements.filter(
-          (requirement) =>
-            requirement.kind !== "comment" ||
-            requirement.role !== "tester" ||
-            !ordinaryRequirements.includes(requirement),
-        ),
-      }
-    : target;
   const linkedComplete: Record<string, boolean> = {};
-  for (const requirement of validationTarget.requirements)
+  for (const requirement of target.requirements)
     if (requirement.kind === "linked_complete") {
       const from = requirement.direction === "out" ? "from_id" : "to_id";
       const to = requirement.direction === "out" ? "to_id" : "from_id";
       const linked = (await db
         .prepare(
-          `SELECT t.field_values,t.outcome,s.category FROM ticket_links l JOIN tickets t ON t.id=l.${to} JOIN scheme_statuses s ON s.id=t.status_id WHERE l.${from}=? AND l.type_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL`,
+          `SELECT t.field_values,t.tags,t.type_id,t.outcome,s.category FROM ticket_links l JOIN tickets t ON t.id=l.${to} JOIN scheme_statuses s ON s.id=t.status_id WHERE l.${from}=? AND l.type_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL`,
         )
         .all(ticket.id, requirement.linkTypeId)) as {
         field_values: string;
+        tags: string;
+        type_id: string;
         outcome: string | null;
         category: string;
       }[];
+      // Select before checking readiness. Two designated candidates are ambiguous
+      // even when only one has passed the checks.
+      const marker = requirement.singleTagged && foldedTag(requirement.singleTagged);
+      const selected = marker
+        ? linked.filter((item) => (JSON.parse(item.tags) as string[]).some((tag) => foldedTag(tag) === marker))
+        : linked;
       linkedComplete[JSON.stringify(requirement)] =
-        linked.length >= (requirement.minCount ?? 1) &&
-        linked.every((item) => {
+        (marker ? selected.length === 1 : selected.length >= (requirement.minCount ?? 1)) &&
+        selected.every((item) => {
           const values = JSON.parse(item.field_values || "{}") as Record<string, unknown>;
           return (
+            (!requirement.targetTypeId || item.type_id === requirement.targetTypeId) &&
             item.category === "done" &&
+            (!marker || item.outcome !== null) &&
             item.outcome !== "cancelled" &&
             (requirement.requiredFields ?? []).every((key) => {
               const value = values[key];
@@ -216,8 +229,9 @@ export async function assertTicketRequirements(
           );
         });
     }
-  const missing = missingRequirements(validationTarget, {
+  const missing = missingRequirements(target, {
     ...ticket,
+    workflowReview: await workflowReview(db, ticket),
     ...(kinds.has("field") ? { documentBindings: await documentBindings(db, ticket.id, ticket.typeId) } : {}),
     workflowChecks: {
       goalOrMilestone: Boolean(goal),

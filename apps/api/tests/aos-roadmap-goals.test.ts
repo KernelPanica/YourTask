@@ -27,7 +27,13 @@ interface Projection {
     key: string;
     title: string;
     titleOnly: boolean;
-    timeline?: { dimensions: { goal: { id: string; name: string }[]; parent: { id: string; name: string }[] } };
+    timeline?: {
+      dimensions: {
+        space: { id: string; name: string }[];
+        goal: { id: string; name: string }[];
+        parent: { id: string; name: string }[];
+      };
+    };
   }[];
 }
 let app: FastifyInstance, admin: Client, editor: Client, reader: Client;
@@ -91,6 +97,15 @@ test("7.1/7.2 an authorized participant configures arbitrary Goal parents; share
   const initial = await projected("ys-test-anna", query);
   expect(initial.total).toBe(3);
   expect(initial.items).toHaveLength(3);
+  const space = (await app.db.prepare("SELECT id,name FROM spaces WHERE id=?").get(shared.spaceId)) as {
+    id: string;
+    name: string;
+  };
+  for (const item of initial.items) expect(item.timeline!.dimensions.space).toEqual([space]);
+  await app.db.prepare("UPDATE spaces SET name=? WHERE id=?").run("Synthetic renamed space", space.id);
+  expect((await projected("ys-test-anna", query)).items[0]!.timeline!.dimensions.space).toEqual([
+    { id: space.id, name: "Synthetic renamed space" },
+  ]);
   expect(new Set(initial.items.map((item) => item.key)).size).toBe(3);
   expect(initial.items.map((item) => item.key).sort()).toEqual([first.key, second.key, shared.key].sort());
   expect(initial.items.find((item) => item.key === shared.key)!.id).toBe(shared.id);

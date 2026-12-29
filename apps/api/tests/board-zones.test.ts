@@ -34,6 +34,89 @@ async function openBoardFixture() {
   };
 }
 
+test("templates retain split columns across different status IDs and space-only statuses on personal copies", () => {
+  const task = { typeId: "t", typeName: "Task", statuses: ["Test", "Local"], statusIds: ["tt", "tl"] };
+  const story = { typeId: "s", typeName: "Story", statuses: ["Test"], statusIds: ["st"] };
+  const source = [task, story];
+  const target = [
+    { ...story, statusIds: ["st2"] },
+    { ...task, statuses: ["Test"], statusIds: ["tt2"] },
+  ];
+  const zones = normalizeBoardZones([
+    {
+      id: "z",
+      name: "Flow",
+      parentId: null,
+      statuses: ["Task only", "Story only", "Local"],
+      bindings: [
+        { label: "Task only", ids: ["tt"], groupLabel: "Test" },
+        { label: "Story only", ids: ["st"], groupLabel: "Test" },
+        { label: "Local", ids: ["tl"] },
+      ],
+    },
+  ]);
+  const shared = copyBoardZones(zones, source, target);
+  expect(shared[0]!.bindings).toEqual([
+    { label: "Task only", ids: ["tt2"], groupLabel: "Test" },
+    { label: "Story only", ids: ["st2"], groupLabel: "Test" },
+  ]);
+  const personal = copyBoardZones(zones, source, target, true);
+  const resolve = zoneKeyResolver(personal);
+  expect(resolve("tl", "Renamed", "t")).toBe("Local");
+  expect(resolve("tt", "Test", "t")).toBe("Task only");
+  expect(resolve("st2", "Test", "s")).toBe("Story only");
+  expect(bindBoardZones(personal, target, true, personal)).toEqual(personal);
+  // A new HTTP request alone cannot make an unknown ID valid.
+  expect(() => bindBoardZones(personal, target, true)).toThrow();
+  expect(zones[0]?.bindings?.[0]?.ids).toEqual(["tt"]);
+});
+
+test("a failed column upgrade leaves the original layout intact and can be retried", async () => {
+  const { db, close } = await openBoardFixture();
+  try {
+    await migrate(db);
+    await db.prepare("DELETE FROM task_data_upgrades WHERE id IN ('board-columns-v1','board-columns-v2')").run();
+    await db.prepare("INSERT INTO users(id,name,created_at,updated_at) VALUES('owner','Fixture',0,0)").run();
+    const insert = db.prepare(
+      "INSERT INTO boards(id,name,owner_id,query,zones,created_at,updated_at) VALUES(?,'Test','owner','',?,0,0)",
+    );
+    const original = JSON.stringify(starterZones());
+    await insert.run("good", original);
+    await insert.run("broken", "{}");
+    await expect(migrate(db)).rejects.toThrow();
+    expect(await db.prepare("SELECT zones FROM boards WHERE id='good'").get()).toEqual({ zones: original });
+    expect(await db.prepare("SELECT id FROM task_data_upgrades WHERE id LIKE 'board-columns-%'").all()).toEqual([]);
+    await db.prepare("UPDATE boards SET zones=? WHERE id='broken'").run(original);
+    await migrate(db);
+    const rows = (await db.prepare("SELECT zones FROM boards WHERE id IN ('good','broken')").all()) as {
+      zones: string;
+    }[];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(JSON.parse(row.zones).some((z: BoardZone) => z.bindings?.length)).toBe(true);
+  } finally {
+    await close();
+  }
+});
+
+test.skipIf(!process.env.TEST_POSTGRES_SUITE_URL)(
+  "two PostgreSQL workers can start on the same legacy schema",
+  async () => {
+    const fixture = await createRestartableTestFixture();
+    const first = openDatabase(":memory:", fixture.databaseUrl);
+    const second = openDatabase(":memory:", fixture.databaseUrl);
+    try {
+      await Promise.all([migrate(first), migrate(second)]);
+      expect(await first.prepare("SELECT id FROM task_data_upgrades ORDER BY id").all()).toEqual([
+        { id: "board-columns-v1" },
+        { id: "board-columns-v2" },
+      ]);
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+      await fixture.close();
+    }
+  },
+);
+
 test("legacy stages bind all matching types without changing order and still resolve renamed statuses", () => {
   const catalog = [
     { typeId: "t", typeName: "Task", statuses: ["Test", "Start"], statusIds: ["tt", "ts"] },
@@ -71,43 +154,6 @@ test("legacy stages bind all matching types without changing order and still res
       catalog,
     ),
   ).toThrow();
-});
-
-test("templates retain split columns across different status IDs and space-only statuses on personal copies", () => {
-  const task = { typeId: "t", typeName: "Task", statuses: ["Test", "Local"], statusIds: ["tt", "tl"] };
-  const story = { typeId: "s", typeName: "Story", statuses: ["Test"], statusIds: ["st"] };
-  const source = [task, story];
-  const target = [
-    { ...story, statusIds: ["st2"] },
-    { ...task, statuses: ["Test"], statusIds: ["tt2"] },
-  ];
-  const zones = normalizeBoardZones([
-    {
-      id: "z",
-      name: "Flow",
-      parentId: null,
-      statuses: ["Task only", "Story only", "Local"],
-      bindings: [
-        { label: "Task only", ids: ["tt"], groupLabel: "Test" },
-        { label: "Story only", ids: ["st"], groupLabel: "Test" },
-        { label: "Local", ids: ["tl"] },
-      ],
-    },
-  ]);
-  const shared = copyBoardZones(zones, source, target);
-  expect(shared[0]!.bindings).toEqual([
-    { label: "Task only", ids: ["tt2"], groupLabel: "Test" },
-    { label: "Story only", ids: ["st2"], groupLabel: "Test" },
-  ]);
-  const personal = copyBoardZones(zones, source, target, true);
-  const resolve = zoneKeyResolver(personal);
-  expect(resolve("tl", "Renamed", "t")).toBe("Local");
-  expect(resolve("tt", "Test", "t")).toBe("Task only");
-  expect(resolve("st2", "Test", "s")).toBe("Story only");
-  expect(bindBoardZones(personal, target, true, personal)).toEqual(personal);
-  // A new HTTP request alone cannot make an unknown ID valid.
-  expect(() => bindBoardZones(personal, target, true)).toThrow();
-  expect(zones[0]?.bindings?.[0]?.ids).toEqual(["tt"]);
 });
 
 test("personal split and merge keep the original override names by ID after a base status is renamed", () => {
@@ -181,52 +227,6 @@ test("startup upgrade binds old columns once and retains identifiers, order and 
     await close();
   }
 });
-
-test("a failed column upgrade leaves the original layout intact and can be retried", async () => {
-  const { db, close } = await openBoardFixture();
-  try {
-    await migrate(db);
-    await db.prepare("DELETE FROM task_data_upgrades WHERE id IN ('board-columns-v1','board-columns-v2')").run();
-    await db.prepare("INSERT INTO users(id,name,created_at,updated_at) VALUES('owner','Fixture',0,0)").run();
-    const insert = db.prepare(
-      "INSERT INTO boards(id,name,owner_id,query,zones,created_at,updated_at) VALUES(?,'Test','owner','',?,0,0)",
-    );
-    const original = JSON.stringify(starterZones());
-    await insert.run("good", original);
-    await insert.run("broken", "{}");
-    await expect(migrate(db)).rejects.toThrow();
-    expect(await db.prepare("SELECT zones FROM boards WHERE id='good'").get()).toEqual({ zones: original });
-    expect(await db.prepare("SELECT id FROM task_data_upgrades WHERE id LIKE 'board-columns-%'").all()).toEqual([]);
-    await db.prepare("UPDATE boards SET zones=? WHERE id='broken'").run(original);
-    await migrate(db);
-    const rows = (await db.prepare("SELECT zones FROM boards WHERE id IN ('good','broken')").all()) as {
-      zones: string;
-    }[];
-    expect(rows).toHaveLength(2);
-    for (const row of rows) expect(JSON.parse(row.zones).some((z: BoardZone) => z.bindings?.length)).toBe(true);
-  } finally {
-    await close();
-  }
-});
-
-test.skipIf(!process.env.TEST_POSTGRES_SUITE_URL)(
-  "two PostgreSQL workers can start on the same legacy schema",
-  async () => {
-    const fixture = await createRestartableTestFixture();
-    const first = openDatabase(":memory:", fixture.databaseUrl);
-    const second = openDatabase(":memory:", fixture.databaseUrl);
-    try {
-      await Promise.all([migrate(first), migrate(second)]);
-      expect(await first.prepare("SELECT id FROM task_data_upgrades ORDER BY id").all()).toEqual([
-        { id: "board-columns-v1" },
-        { id: "board-columns-v2" },
-      ]);
-    } finally {
-      await Promise.all([first.close(), second.close()]);
-      await fixture.close();
-    }
-  },
-);
 
 /** Reproduce the complete per-type layout written by the previous local upgrade. */
 function oldSplit(catalog: ZoneStatusList[], personal = false): BoardZone[] {

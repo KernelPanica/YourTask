@@ -7,6 +7,7 @@ import { users } from "../src/db/schema.js";
 import { ticketService } from "../src/tickets/service.js";
 import { tqlService } from "../src/tickets/tql-service.js";
 import { readActivityPage } from "../src/integrations/yourdash-activity.js";
+import { historyService } from "../src/tickets/history.js";
 import { reportComplexity } from "../src/integrations/report-complexity.js";
 import { visibleTestBugs } from "../src/integrations/quality-report.js";
 
@@ -60,6 +61,26 @@ test("same report snapshot returns configured assigned estimates, protects maske
       tql = tqlService(app.db, tickets),
       ctx = await tickets.access.context(viewer),
       accs = await tickets.access.evaluateMany(viewer, [row.id], ctx);
+    await app.db
+      .prepare("UPDATE ticket_templates SET field_values=? WHERE id='template-story'")
+      .run(JSON.stringify({ estimate_days: 2, report_scope: "report-large" }));
+    const created = await tickets.create(viewer, {
+      spaceId: "space-core",
+      typeId: "type-story",
+      title: "InitialEstimateEvidence",
+      templateId: "template-story",
+    });
+    const initial = await historyService(app.db).list(created.id);
+    expect(initial).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: "values.estimate_days", from: null, to: expect.objectContaining({ raw: 2 }) }),
+        expect.objectContaining({
+          field: "values.report_scope",
+          from: null,
+          to: expect.objectContaining({ raw: "report-large" }),
+        }),
+      ]),
+    );
     const page = await readActivityPage(
       app.db,
       tickets,
@@ -79,10 +100,11 @@ test("same report snapshot returns configured assigned estimates, protects maske
       asOf: page.asOf,
       sizeValues: { "field-size": "scale-tshirt-xl", "field-estimate-days": "2", "report-field": "report-large" },
       wipIncluded: true,
-      items: [{ statusId: status.id, leftAt: null, waiting: expect.any(Boolean) }],
+      reportIncluded: true,
+      items: [{ statusId: status.id, leftAt: null, waiting: expect.any(Boolean), countsLoad: expect.any(Boolean) }],
     });
     expect(JSON.stringify(projected)).not.toContain("future-done");
-    await app.db.prepare("UPDATE scheme_statuses SET waiting=1 WHERE id=?").run(status.id);
+    await app.db.prepare("UPDATE scheme_statuses SET waiting=1, counts_load=1 WHERE id=?").run(status.id);
     const changed = await readActivityPage(
       app.db,
       tickets,
@@ -91,7 +113,7 @@ test("same report snapshot returns configured assigned estimates, protects maske
       { q: "ReportSnapshotSynthetic", view: "status", offset: 0, limit: 500 },
       false,
     );
-    expect(changed.items[0]).toMatchObject({ status: { items: [{ waiting: true }] } });
+    expect(changed.items[0]).toMatchObject({ status: { items: [{ waiting: true, countsLoad: true }] } });
 
     expect(page.complexityFields.find((f) => f.id === "report-field")).toMatchObject({
       key: "report_scope",
@@ -112,14 +134,52 @@ test("same report snapshot returns configured assigned estimates, protects maske
     expect(aliases.total).toBe(1);
     expect(aliases.items.map((r) => r.key)).toEqual([row.key]);
 
+    // The final reopened closure uses recorded values, never later edits.
+    for (const [offset, field, raw] of [
+      [-5000, "values.estimate_days", "5"],
+      [-4000, "status", { id: "done-one", name: "Done", category: "done" }],
+      [-4000, "outcome", "done"],
+      [-3000, "status", status],
+      [-2500, "values.estimate_days", "7"],
+      [-2000, "status", { id: "done-two", name: "Done", category: "done" }],
+      [-2000, "outcome", "done"],
+      [-1000, "values.estimate_days", "9"],
+    ] as const)
+      await app.db
+        .prepare(
+          "INSERT INTO ticket_history(ticket_id,at,actor_name,source,field,to_value) VALUES(?,?,'Synthetic','person',?,?)",
+        )
+        .run(row.id, now + offset, field, JSON.stringify({ raw, text: String(raw) }));
+    const closed = await readActivityPage(
+      app.db,
+      tickets,
+      tql,
+      async () => viewer,
+      { q: "ReportSnapshotSynthetic", view: "status", offset: 0, limit: 500 },
+      false,
+    );
+    expect(closed.items[0]).toMatchObject({
+      status: {
+        sizeValues: { "field-estimate-days": "2" },
+        closureSizeValues: { "field-estimate-days": "7", "report-field": null, "field-size": null },
+      },
+    });
     const original = tickets.access.maskedFieldsFor;
     tickets.access.maskedFieldsFor = async () =>
       new Map([[row.id, new Set(["size", "estimate_days", "report_scope"])]]);
-    expect(await reportComplexity(app.db, tickets, [row.id], accs)).toEqual({ fields: [], values: new Map() });
+    expect(await reportComplexity(app.db, tickets, [row.id], accs, new Map([[row.key, now - 2000]]))).toEqual({
+      fields: [],
+      values: new Map(),
+      closureValues: new Map(),
+    });
     tickets.access.maskedFieldsFor = original;
     const title = new Map(accs);
     title.set(row.id, { ...accs.get(row.id)!, level: "title" });
-    expect(await reportComplexity(app.db, tickets, [row.id], title)).toEqual({ fields: [], values: new Map() });
+    expect(await reportComplexity(app.db, tickets, [row.id], title, new Map([[row.key, now - 2000]]))).toEqual({
+      fields: [],
+      values: new Map(),
+      closureValues: new Map(),
+    });
   } finally {
     await app.close();
   }
@@ -166,6 +226,39 @@ test("QA bug has one canonical feature; duplicate selected IDs do not duplicate 
         rows[0]!.key,
       )?.bugs,
     ).toHaveLength(1);
+    // Both the feature type and severity field are installation-specific.
+    await app.db.prepare("UPDATE ticket_types SET key='delivery' WHERE id='type-story'").run();
+    await app.db.prepare("UPDATE ticket_fields SET key='impact' WHERE id='field-severity'").run();
+    await app.db
+      .prepare("UPDATE tickets SET type_id='type-bug',status_id='status-bug-test',field_values=? WHERE id=?")
+      .run(JSON.stringify({ impact: "impact-urgent" }), rows[1]!.id);
+    await app.db
+      .prepare("INSERT INTO ticket_field_options(id,field_id,label,position) VALUES(?,?,?,10)")
+      .run("impact-urgent", "field-severity", "Urgent");
+    const config = (await app.db
+      .prepare("SELECT config_json FROM workflow_type_bindings WHERE type_id='type-bug'")
+      .get()) as { config_json: string };
+    const binding = JSON.parse(config.config_json);
+    binding.severity.blockingOptionIds = ["impact-urgent"];
+    await app.db
+      .prepare("UPDATE workflow_type_bindings SET config_json=? WHERE type_id='type-bug'")
+      .run(JSON.stringify(binding));
+    const critical = async () =>
+      (await visibleTestBugs(app.db, tickets, viewer, ctx, accs, [rows[0]!.id], cutoff + 6000)).get(rows[0]!.key)
+        ?.bugs[0]?.critical;
+    expect(await critical()).toBe(true);
+    const originalMasks = tickets.access.maskedFieldsFor;
+    tickets.access.maskedFieldsFor = async () => new Map([[rows[1]!.id, new Set(["impact"])]]);
+    expect(await critical()).toBeNull();
+    tickets.access.maskedFieldsFor = originalMasks;
+    await app.db
+      .prepare("UPDATE tickets SET field_values=? WHERE id=?")
+      .run(JSON.stringify({ impact: "field-severity-critical" }), rows[1]!.id);
+    expect(await critical()).toBe(false);
+    await app.db
+      .prepare("UPDATE tickets SET field_values=? WHERE id=?")
+      .run(JSON.stringify({ impact: "retired" }), rows[1]!.id);
+    expect(await critical()).toBeNull();
   } finally {
     await app.close();
   }

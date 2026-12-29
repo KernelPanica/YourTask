@@ -4,6 +4,7 @@ import type { FieldValue } from "./ticket-types.js";
 import type { ScaledRange } from "./estimates.js";
 import type { TicketPermissions, TicketVisibility } from "./access.js";
 import type { Progress, TicketRelations } from "./hierarchy.js";
+import type { WorkflowReviewState } from "./workflow-bindings.js";
 
 export const PRIORITIES = ["highest", "high", "normal", "low", "lowest"] as const;
 
@@ -76,6 +77,8 @@ export interface TicketRollup {
 }
 
 export interface TicketPeople {
+  /** Effective feature owner; present only for stories. */
+  owner?: PersonRef | null;
   customers?: PersonRef[];
   reviewers?: PersonRef[];
   assignees: PersonRef[];
@@ -85,11 +88,14 @@ export interface TicketPeople {
 }
 
 export interface Ticket {
+  canSetOwner?: boolean;
+  reworkAvailable?: boolean;
+  workflowReview?: WorkflowReviewState;
   reviewPolicy?: "any" | "all";
   documentBindings?: Record<string, boolean>;
   descriptionSections?: Record<string, string>;
   id: string;
-  /** Ключ AOS-N: сквозной, не меняется, не переиспользуется (R-2.6). */
+  /** Сквозной ключ с префиксом установки, не меняется и не переиспользуется (R-2.6). */
   key: string;
   number: number;
   spaceId: string;
@@ -236,6 +242,7 @@ export interface TicketPatch {
   blocked?: boolean;
   blockedReason?: string | null;
   people?: {
+    ownerId?: string | null;
     assigneeIds?: string[];
     customerId?: string | null;
     testerId?: string | null;

@@ -4,9 +4,9 @@ import { safeLoginReturn } from "@yourworkspace/client/return-path";
 
 // An installation can opt in for a new origin. This marker grants no access.
 export function firstVisitSsoEnabled() {
-  return (
-    window.location.protocol === "https:" && import.meta.env.VITE_YOURTASK_FIRST_SSO_ORIGIN === window.location.origin
-  );
+  const runtime = document.querySelector<HTMLMetaElement>('meta[name="yourtask-first-sso-origin"]');
+  const origin = runtime ? runtime.content : import.meta.env.VITE_YOURTASK_FIRST_SSO_ORIGIN;
+  return window.location.protocol === "https:" && origin === window.location.origin;
 }
 
 export function firstVisitSignIn(

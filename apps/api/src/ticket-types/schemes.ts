@@ -1,4 +1,5 @@
 import { loadZoneStatusCatalog, preserveBoardColumns } from "../boards/zones.js";
+import { remapWorkflowSchemeBindings } from "../tickets/workflow-bindings.js";
 import { forEachSeries } from "../db/series.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
@@ -34,6 +35,8 @@ interface StatusRow {
   name: string;
   category: WorkflowStatus["category"];
   waiting: number;
+  counts_load: number | null;
+  counts_person_limit: number;
   outcomes: string;
   requirements: string;
   responsible_roles: string;
@@ -94,6 +97,8 @@ const statusProperties = {
   name: { type: "string", maxLength: 60 },
   category: { type: "string", enum: STATUS_CATEGORIES },
   waiting: { type: "boolean" },
+  countsLoad: { type: ["boolean", "null"] },
+  countsPersonLimit: { type: "boolean" },
   outcomes: { type: "array", maxItems: 20, items: { type: "string", maxLength: 40 } },
   requirements: { type: "array", maxItems: 30, items: requirementSchema },
   responsibleRoles: { type: "array", maxItems: 4, items: { type: "string", enum: RESPONSIBLE_ROLES } },
@@ -153,6 +158,8 @@ export function schemeService(db: Database) {
       name: row.name,
       category: row.category,
       waiting: row.waiting === 1,
+      countsPersonLimit: row.counts_person_limit === 1,
+      countsLoad: row.counts_load == null ? null : row.counts_load === 1,
       outcomes: json<string[]>(row.outcomes, []),
       requirements: json<EntryRequirement[]>(row.requirements, []),
       responsibleRoles: json<WorkflowStatus["responsibleRoles"]>(row.responsible_roles, []),
@@ -297,6 +304,14 @@ export function schemeService(db: Database) {
             name: status.name.trim(),
             category: status.category,
             waiting: status.waiting,
+            countsPersonLimit:
+              status.countsPersonLimit ??
+              before.statuses.find((old) => old.id === status.id)?.countsPersonLimit ??
+              true,
+            countsLoad:
+              status.countsLoad === undefined
+                ? (before.statuses.find((old) => old.id === status.id)?.countsLoad ?? null)
+                : status.countsLoad,
             outcomes: status.category === "done" ? [...new Set(status.outcomes)] : [],
             requirements: status.requirements.map((requirement) =>
               requirement.kind === "field"
@@ -330,9 +345,9 @@ export function schemeService(db: Database) {
           .prepare("UPDATE scheme_statuses SET name = id, position = position + 10000 WHERE scheme_id = ?")
           .run(schemeId);
         const upsert = db.prepare(
-          `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, outcomes, requirements, responsible_roles, freeze_requirements, position)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category, waiting = excluded.waiting,
+          `INSERT INTO scheme_statuses (id, scheme_id, name, category, waiting, counts_load, counts_person_limit, outcomes, requirements, responsible_roles, freeze_requirements, position)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category, waiting = excluded.waiting, counts_load = excluded.counts_load, counts_person_limit = excluded.counts_person_limit,
              outcomes = excluded.outcomes, requirements = excluded.requirements, responsible_roles = excluded.responsible_roles,
              freeze_requirements = excluded.freeze_requirements, position = excluded.position`,
         );
@@ -345,6 +360,8 @@ export function schemeService(db: Database) {
               status.name,
               status.category,
               Number(status.waiting),
+              status.countsLoad == null ? null : Number(status.countsLoad),
+              Number(status.countsPersonLimit),
               JSON.stringify(status.outcomes),
               JSON.stringify(status.requirements),
               JSON.stringify(status.responsibleRoles),
@@ -352,6 +369,13 @@ export function schemeService(db: Database) {
               position,
             ),
         );
+        // A space override gets new IDs. Keep the workflow attached to those IDs
+        // and clear roles whose status was removed rather than matching by label.
+        if (inherited || [...changedIds.values()].includes(null)) {
+          const source = inherited ? await schemeRow(typeId, null) : row;
+          if (!source) throw new AppError(409, "conflict", "The source scheme changed");
+          await remapWorkflowSchemeBindings(db, source.id, schemeId, changedIds);
+        }
         await remapTickets(typeId, spaceId, before.statuses, saved);
         for (const id of existing)
           if (!kept.has(id)) await db.prepare("DELETE FROM scheme_statuses WHERE id = ?").run(id);

@@ -1,3 +1,4 @@
+import { useTicketKeyExample } from "../../api/ticket-key";
 import { replayTour } from "./FirstVisitTour";
 import { Disclosure, Banner, Button as BannerButton } from "@yourworkspace/ui";
 import "@yourworkspace/ui/styles.css";
@@ -77,7 +78,7 @@ const copy = {
     restore: "Показать подсказки заново",
     local: "Настройка для вашего аккаунта в этом браузере. Esc закрывает текущую подсказку.",
     board:
-      "Колонки показывают зоны — группы статусов. Например, зона «Производство» объединяет разработку и тестирование. Карточка на доске представляет тикет. Его ключ, например AOS-42, — постоянный идентификатор и ссылка на карточку тикета. Дорожки группируют карточки, а быстрые фильтры и поле «Уточнить» сужают выборку. Детализация меняет число видимых уровней зон. Перенос карточки меняет статус, если это разрешено схемой и вашими правами.",
+      "Колонки показывают зоны — группы статусов. Например, зона «Производство» объединяет разработку и тестирование. Карточка на доске представляет тикет. Его ключ, например {key}, — постоянный идентификатор и ссылка на карточку тикета. Дорожки группируют карточки, а быстрые фильтры и поле «Уточнить» сужают выборку. Детализация меняет число видимых уровней зон. Перенос карточки меняет статус, если это разрешено схемой и вашими правами.",
     ticket:
       "Редактируемые поля и действия находятся в карточке. Сменить статус можно в блоке статуса, добавить родителя или ребёнка — в связях. Изменения доступны в пределах ваших прав; история и комментарии — ниже.",
     filters:
@@ -104,7 +105,7 @@ const copy = {
     restore: "Show tips again",
     local: "Saved for your account in this browser. Esc dismisses the current tip.",
     board:
-      "Columns show zones, which group statuses. For example, a Production zone can include development and testing. Each board card represents a ticket. Its key, such as AOS-42, is a permanent identifier and a link to the ticket. Lanes group cards, while quick filters and the Refine field narrow the results. Detail controls how many zone levels are visible. Moving a card changes its status when the workflow and your permissions allow it.",
+      "Columns show zones, which group statuses. For example, a Production zone can include development and testing. Each board card represents a ticket. Its key, such as {key}, is a permanent identifier and a link to the ticket. Lanes group cards, while quick filters and the Refine field narrow the results. Detail controls how many zone levels are visible. Moving a card changes its status when the workflow and your permissions allow it.",
     ticket:
       "Editable fields and actions are on this ticket. Change status in the status section; add a parent or child in relations. Your permissions determine available changes. History and comments are below.",
     filters:
@@ -124,7 +125,9 @@ const copy = {
   },
 };
 export function useOnboardingCopy() {
-  return copy[useI18n().locale];
+  const example = useTicketKeyExample(42);
+  const text = copy[useI18n().locale];
+  return { ...text, board: text.board.replace("{key}", example) };
 }
 
 /** Inline guidance stays beside real controls and never captures keyboard focus. */
@@ -205,12 +208,13 @@ export function MechanicHint({ id, example, compact = false }: { compact?: boole
 export function OnboardingSettings() {
   const { userId, preferences } = usePreferences();
   const text = useOnboardingCopy();
+  const { locale } = useI18n();
   if (!userId) return null;
   return (
     <section aria-label={text.settings} className="onboarding-settings" data-testid="onboarding-settings">
       <h2>{text.settings}</h2>
       <Button data-testid="onboarding-replay-tour" onClick={replayTour} variant="secondary">
-        {text === copy.ru ? "Повторить знакомство с YourTask" : "Replay the YourTask introduction"}
+        {locale === "ru" ? "Повторить знакомство с YourTask" : "Replay the YourTask introduction"}
       </Button>
       <label className="checkbox-inline">
         <input

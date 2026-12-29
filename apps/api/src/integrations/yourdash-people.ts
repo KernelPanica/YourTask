@@ -1,3 +1,4 @@
+import { planning } from "./planning-settings.js";
 import { coreSpaceMembership } from "./core-space-membership.js";
 import { AppError } from "../errors.js";
 import { readMembershipHistory } from "./membership-history.js";
@@ -128,6 +129,21 @@ export async function listYourDashPeople(
       rows.map((r) => r.id),
       coreSpaceId,
     );
+    const slices = await planning(db);
+    const memberships = new Map<string, NonNullable<YourDashPerson["spaceMemberships"]>>();
+    for (const slice of slices.slices) {
+      const members =
+        slice.spaceId === coreSpaceId
+          ? core
+          : await coreSpaceMembership(
+              db,
+              viewerId,
+              rows.map((r) => r.id),
+              slice.spaceId,
+            );
+      for (const [id, m] of members)
+        memberships.set(id, [...(memberships.get(id) ?? []), { ...m, spaceName: slice.label }]);
+    }
     const items: YourDashPerson[] = rows.flatMap((row) => {
       const history = membership?.get(row.id);
       if (row.deactivatedAt !== null) {
@@ -170,7 +186,11 @@ export async function listYourDashPeople(
       ];
     });
     return {
-      items: items.map((item) => ({ ...item, ...(core.has(item.id) ? { coreMembership: core.get(item.id)! } : {}) })),
+      items: items.map((item) => ({
+        ...item,
+        ...(memberships.has(item.id) ? { spaceMemberships: memberships.get(item.id)! } : {}),
+        ...(core.has(item.id) ? { coreMembership: core.get(item.id)! } : {}),
+      })),
     };
   })();
 }

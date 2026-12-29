@@ -157,6 +157,8 @@ export type TicketActivityCategory = "task" | "story" | "bug" | "excluded";
 
 export interface TicketType {
   creationEnabled?: boolean;
+  /** Present only when the configured review field is available on this type. */
+  reviewFieldId?: string;
   /** Custom types only. Absent for older servers and fixed system types. */
   activityCategory?: TicketActivityCategory;
   id: string;

@@ -15,6 +15,7 @@ import type {
   TqlProblem,
 } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
+import { grantScenarioRights } from "./scenario-rights.js";
 
 /** YT-15: TQL, полнотекст и сохранённые фильтры через API (R-2.28, R-5.3, R-2.20). */
 let app: FastifyInstance;
@@ -293,6 +294,25 @@ describe("search results respect account visibility", () => {
 });
 
 describe("saved filters (R-2.28)", () => {
+  test("board managers edit shared filters only while assigned, independently of personal filters", async () => {
+    const { production, create, patch } = await world();
+    const anna = (await signIn(app, { login: "anna" })).user;
+    const grantId = await grantScenarioRights(admin, anna, production, { boards_space: ["all"] });
+    const data = { name: "Blocked work", query: "blocked = true", spaceId: production, shared: true };
+    const saved = await send<SavedFilter>(admin, "POST", "/api/v1/filters", data);
+    const path = "/api/v1/filters/" + saved.body.id;
+    expect((await send(anna, "PUT", path, { ...data, name: "Renamed" })).status).toBe(200);
+    const own = await send<SavedFilter>(anna, "POST", "/api/v1/filters", data);
+    expect(own.status).toBe(201);
+    const blocked = await create("Blocked task");
+    await patch(blocked, { blocked: true, blockedReason: "Needs review" });
+    await create("Not blocked");
+    expect(keysOf(await search(anna, "blocked = true"))).toEqual(["Blocked task"]);
+    expect(keysOf(await search(anna, "blocked != true"))).toEqual(["Not blocked"]);
+    expect((await send(admin, "DELETE", "/api/v1/access/grants/" + grantId)).status).toBe(204);
+    expect((await send(anna, "DELETE", "/api/v1/filters/" + own.body.id)).status).toBe(404);
+    expect((await send(anna, "PUT", path, data)).status).toBe(403);
+  });
   test("a filter shared by the PM opens for a member; a member saves only personal ones", async () => {
     const { production, frogs, create, patch } = await world();
     const ben = (await signIn(app, { login: "ben" })).user;

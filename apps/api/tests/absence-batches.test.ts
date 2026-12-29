@@ -212,3 +212,134 @@ test("selection returns dates and versions without protected reasons and duplica
     (await app.inject({ method: "GET", url: "/api/v1/absence/batches/selection?spaceId=space-production" })).statusCode,
   ).toBe(401);
 });
+
+test("PM and guild lead batch only their people using ordinary space rights without bulk; scope revocation blocks undo and replay", async () => {
+  const { grantScenarioRights, makeReader } = await import("./scenario-rights.js");
+  const pm = (await signIn(app, { login: "ben" })).user;
+  const subject = (await signIn(app, { login: "anna" })).user;
+  const foreign = (await signIn(app, { login: "vera" })).user;
+  const id = async (actor: Client) => (await actor.request("GET", "/api/v1/me")).json().user.id as string;
+  const pmId = await id(pm),
+    subjectId = await id(subject),
+    foreignId = await id(foreign);
+  await makeReader(app, pm);
+  await grantScenarioRights(admin, pm, "space-production", {
+    view: ["all"],
+    create: ["all"],
+    edit: ["all"],
+    dates: ["all"],
+  });
+  const input = {
+    requestId: randomUUID(),
+    spaceId: "space-production",
+    kind: "create",
+    rows: [{ personId: subjectId, startDate: "2027-01-02", endDate: "2027-01-03" }],
+  };
+  expect((await post(base, input, pm)).statusCode).toBe(403);
+  const team = await post("/api/v1/feature-teams", { name: "Scoped batch team", pmId, memberIds: [subjectId] });
+  expect(team.statusCode, team.body).toBe(201);
+  expect((await post(base + "/preview", input, pm)).statusCode).toBe(200);
+  const created = await post(base, input, pm);
+  expect(created.statusCode, created.body).toBe(200);
+  const card = created.json().items[0];
+  const foreignCard = await post(base, {
+    ...input,
+    requestId: randomUUID(),
+    rows: [{ ...input.rows[0], personId: foreignId }],
+  });
+  expect(foreignCard.statusCode, foreignCard.body).toBe(200);
+  const selected = await pm.request("GET", base + "/selection?spaceId=space-production&q=");
+  expect(selected.statusCode, selected.body).toBe(200);
+  expect(selected.json().items.map((item: { key: string }) => item.key)).toEqual([card.key]);
+  const denied = await post(
+    base,
+    { ...input, requestId: randomUUID(), rows: [...input.rows, { ...input.rows[0], personId: foreignId }] },
+    pm,
+  );
+  expect(denied.statusCode, denied.body).toBe(403);
+  const dates = {
+    requestId: randomUUID(),
+    spaceId: input.spaceId,
+    kind: "dates",
+    rows: [{ key: card.key, version: card.version, startDate: "2027-02-01", endDate: "2027-02-02" }],
+  };
+  const changed = await post(base, dates, pm);
+  expect(changed.statusCode, changed.body).toBe(200);
+  await app.db.prepare("DELETE FROM feature_team_members WHERE team_id=?").run(team.json().id);
+  expect((await post(`${base}/${dates.requestId}/undo`, undefined, pm)).statusCode).toBe(403);
+  expect((await post(base, dates, pm)).statusCode).toBe(403);
+  const guild = await post("/api/v1/guilds", { name: "Scoped batch guild", leadId: pmId, memberIds: [subjectId] });
+  expect(guild.statusCode, guild.body).toBe(201);
+  expect((await post(`${base}/${dates.requestId}/undo`, undefined, pm)).statusCode).toBe(200);
+  await app.db.prepare("DELETE FROM feature_teams WHERE id=?").run(team.json().id);
+  const leadCreated = await post(base, { ...input, requestId: randomUUID() }, pm);
+  expect(leadCreated.statusCode, leadCreated.body).toBe(200);
+  const people = (await pm.request("GET", "/api/v1/absence/people")).json().items;
+  expect(people.map((p: { id: string }) => p.id)).toContain(subjectId);
+  expect(people.map((p: { id: string }) => p.id)).not.toContain(foreignId);
+  expect((await post(base, { ...input, requestId: randomUUID(), spaceId: "missing-space" }, pm)).statusCode).toBe(403);
+});
+
+test("application administrator needs an explicit protected-space grant; withdrawal blocks undo and does not reveal reasons", async () => {
+  const { grantScenarioRights, makeReader } = await import("./scenario-rights.js");
+  const actor = (await signIn(app, { login: "ben" })).user;
+  const actorId = (await actor.request("GET", "/api/v1/me")).json().user.id;
+  const subjectId = (await (await signIn(app, { login: "anna" })).user.request("GET", "/api/v1/me")).json().user.id;
+  await makeReader(app, actor);
+  const profile = await post("/api/v1/access/profiles", {
+    name: "Synthetic administrator identity",
+    rights: { administer: ["all"] },
+  });
+  expect(profile.statusCode, profile.body).toBe(201);
+  const grant = await post("/api/v1/access/grants", {
+    subject: { kind: "person", id: actorId },
+    place: { spaceId: null, branchKey: null, fieldKey: null, fieldValue: null },
+    profileId: profile.json().id,
+  });
+  expect(grant.statusCode, grant.body).toBe(201);
+  await app.db.prepare("UPDATE spaces SET access_policy='direct' WHERE id='space-production'").run();
+  const input = {
+    requestId: randomUUID(),
+    spaceId: "space-production",
+    kind: "create",
+    rows: [
+      { personId: subjectId, startDate: "2027-01-02", endDate: "2027-01-03", reason: "Synthetic protected reason" },
+    ],
+  };
+  expect((await post(base, input, actor)).statusCode).toBe(403);
+  const scopedGrant = await grantScenarioRights(admin, actor, "space-production", {
+    view: ["all"],
+    create: ["all"],
+    edit: ["all"],
+    dates: ["all"],
+  });
+  const created = await post(base, input, actor);
+  expect(created.statusCode, created.body).toBe(200);
+  expect(created.body).not.toContain("Synthetic protected reason");
+  const card = created.json().items[0];
+  const dates = {
+    requestId: randomUUID(),
+    spaceId: input.spaceId,
+    kind: "dates",
+    rows: [{ key: card.key, version: card.version, startDate: "2027-02-01", endDate: "2027-02-02" }],
+  };
+  expect((await post(base, dates, actor)).statusCode).toBe(200);
+  await app.db.prepare("DELETE FROM access_grants WHERE id=?").run(scopedGrant);
+  const undo = await post(`${base}/${dates.requestId}/undo`, undefined, actor);
+  expect([403, 404]).toContain(undo.statusCode);
+  expect((await post(base, input, actor)).statusCode).toBe(403);
+});
+
+test("date undo refuses an absence moved outside the original batch space", async () => {
+  const created = await post(base, await batch());
+  const card = created.json().items[0];
+  const input = {
+    requestId: randomUUID(),
+    spaceId: "space-production",
+    kind: "dates",
+    rows: [{ key: card.key, version: card.version, startDate: "2027-02-01", endDate: "2027-02-02" }],
+  };
+  expect((await post(base, input)).statusCode).toBe(200);
+  await app.db.prepare("UPDATE tickets SET space_id='space-direction' WHERE id=?").run(card.id);
+  expect((await post(`${base}/${input.requestId}/undo`)).statusCode).toBe(409);
+});

@@ -138,6 +138,15 @@ describe("sign-in with a YourSpace account (R-2.1)", () => {
     },
   );
 
+  test.each(["/spaces?x=1#x", "/spaces/?tag=a&tag=b#list", "/settings/planning?tab=people#workweek"])(
+    "sign-in keeps the entire registered destination %s",
+    async (returnTo) => {
+      app = await createTestApp();
+      const { response } = await signIn(app, { login: "anna", returnTo });
+      expect(location(response)).toBe(returnTo);
+    },
+  );
+
   test("callback revalidates a stored return destination before redirecting", async () => {
     app = await createTestApp();
     const user = client(app);

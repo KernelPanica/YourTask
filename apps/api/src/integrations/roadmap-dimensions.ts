@@ -1,5 +1,6 @@
 import type { TimelineEstimate } from "@yourtask/contracts";
 import { timelineEstimates } from "./timeline-estimates.js";
+import { STATUS_COUNTS_LOAD } from "../wip/loads.js";
 import type { Database } from "../db/index.js";
 import { jsonEach, jsonExtract } from "../db/product-sql.js";
 import type { TicketService } from "../tickets/service.js";
@@ -13,6 +14,7 @@ type Dimensions = {
   links: { typeId: string; typeName: string; key: string; title: string }[];
   dueDate: string | null;
   type: Label[];
+  space: Label[];
   team: Label[];
   guild: Label[];
   goal: Label[];
@@ -21,6 +23,7 @@ type Dimensions = {
   category: string;
   absence: boolean;
   waiting: boolean;
+  countsLoad: boolean;
   archived: boolean;
   workCategory: string | null;
   cancelled: boolean;
@@ -38,14 +41,17 @@ export async function roadmapDimensions(db: Database, tickets: TicketService, vi
     extract = jsonExtract(db);
   const rows = (await db
     .prepare(
-      `SELECT t.id,t.type_id,t.space_id,t.field_values,ty.name AS type_name,${extract}(t.field_values,'$.due_date') AS due_date,ty.key AS type_key,ty.activity_category,s.category,s.waiting,t.archived_at,t.outcome,t.blocked,team.id AS team_id,team.name AS team_name
+      `SELECT t.id,t.type_id,t.space_id,space.name AS space_name,t.field_values,ty.name AS type_name,${extract}(t.field_values,'$.due_date') AS due_date,ty.key AS type_key,ty.activity_category,s.category,s.waiting,${STATUS_COUNTS_LOAD} AS counts_load,
+ t.archived_at,t.outcome,t.blocked,team.id AS team_id,team.name AS team_name
  FROM tickets t JOIN ticket_types ty ON ty.id=t.type_id JOIN ${each}(?) j ON j.value=t.id JOIN scheme_statuses s ON s.id=t.status_id
+ JOIN spaces space ON space.id=t.space_id
  LEFT JOIN feature_teams team ON team.id=${extract}(t.field_values,'$.team') AND team.is_test=0
  WHERE t.is_test=0 AND t.deleted_at IS NULL`,
     )
     .all(param)) as {
     id: string;
     space_id: string;
+    space_name: string;
     field_values: string;
     category: string;
     type_id: string;
@@ -54,6 +60,7 @@ export async function roadmapDimensions(db: Database, tickets: TicketService, vi
     activity_category: string | null;
     archived_at: number | null;
     waiting: number;
+    counts_load: number;
     outcome: string | null;
     blocked: number;
     team_id: string | null;
@@ -70,9 +77,11 @@ export async function roadmapDimensions(db: Database, tickets: TicketService, vi
       links: [],
       dueDate: mask?.has("due_date") ? null : row.due_date,
       type: [{ id: row.type_id, name: row.type_name }],
+      space: [{ id: row.space_id, name: row.space_name }],
       category: row.category,
       absence: row.type_key === "absence",
       waiting: !!row.waiting,
+      countsLoad: row.counts_load === 1,
       archived: row.archived_at !== null,
       workCategory: row.activity_category,
       cancelled: row.outcome === "cancelled",

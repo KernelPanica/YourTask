@@ -47,7 +47,8 @@ export async function sqlReadScope(
     if (masks.some(({ key }) => queriedFields.has(key))) return null;
   }
   // When there are no individual exceptions, omit the otherwise unique
-  // subject list from a batched page. Restrictions are still checked in SQL.
+  // subject list from a batched or cached page. Restrictions remain in SQL
+  // and the caller evaluates each viewer's rights on the selected IDs.
   const spaces = (await db
     .prepare(
       coalesce

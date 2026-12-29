@@ -1,5 +1,5 @@
+import { workflowTypeBindings, workflowSchemeBindings, workflowFieldKey } from "./workflow-bindings.js";
 import { filterSeries, forEachSeries, mapSeries } from "../db/series.js";
-import { designLeads } from "./design-leads.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { BUG_DECISIONS, type BugDecision, type ReworkBug, type ReworkView, type Ticket } from "@yourtask/contracts";
@@ -23,11 +23,6 @@ interface ReworkRow {
   fix_state: "waiting_fix" | "waiting_review";
   rework_rounds: number;
 }
-const decisionValue = {
-  before_acceptance: "field-bug-decision-before",
-  later: "field-bug-decision-later",
-  wont_fix: "field-bug-decision-wont-fix",
-};
 
 const reviewersOf = (ticket: Ticket) => ticket.people.reviewers ?? (ticket.people.tester ? [ticket.people.tester] : []);
 const isReviewer = (ticket: Ticket, viewer: UserRow) => reviewersOf(ticket).some((person) => person.id === viewer.id);
@@ -40,40 +35,24 @@ export function reworkService(db: Database, keyPrefix: string) {
   const comments = commentService(db, keyPrefix);
   const meta = async (id: string) =>
     (await db.prepare("SELECT * FROM ticket_rework WHERE ticket_id = ?").get(id)) as ReworkRow | undefined;
-  const typeKey = async (id: string) =>
-    ((await db.prepare("SELECT key FROM ticket_types WHERE id = ?").get(id)) as { key: string }).key;
   const statusName = async (id: string) =>
     ((await db.prepare("SELECT name FROM scheme_statuses WHERE id = ?").get(id)) as { name: string }).name;
+  const boundStatus = async (ticket: Ticket, role: "review" | "queue" | "rework") =>
+    (await workflowSchemeBindings(db, ticket.typeId, ticket.spaceId)).statuses[role];
   const featureRef = (ticket: Ticket) => ({ id: ticket.id, key: ticket.key, title: ticket.title });
   async function checkVersion(viewer: UserRow, row: TicketRow, version: number) {
     await tickets.checkVersion(viewer, row, version);
     if (row.archived_at !== null) throw new AppError(409, "conflict", "Return the ticket from the archive first");
   }
-  async function ownerId(feature: Ticket) {
-    const own = (await meta(feature.id))?.owner_id;
-    const active = async (id: string) =>
-      Boolean(await db.prepare("SELECT 1 FROM users WHERE id=? AND deactivated_at IS NULL").get(id));
-    if (own && (await active(own))) return own;
-    if (feature.people.customer && (await active(feature.people.customer.id))) return feature.people.customer.id;
-    return (await designLeads(db, feature.values.stream))[0] ?? null;
-  }
-  async function canDecide(viewer: UserRow, feature: Ticket) {
-    return viewer.role === "superadmin" || (await ownerId(feature)) === viewer.id;
-  }
-  async function canSetOwner(viewer: UserRow, feature: Ticket) {
-    if (!feature.permissions.assign || !feature.permissions.edit) return false;
-    if (await canDecide(viewer, feature)) return true;
-    const pm = (await db.prepare("SELECT pm_id FROM feature_teams WHERE id = ?").get(feature.values.team ?? null)) as
-      | { pm_id: string | null }
-      | undefined;
-    return pm?.pm_id === viewer.id;
+  function canDecide(viewer: UserRow, feature: Ticket) {
+    return viewer.role === "superadmin" || feature.people.owner?.id === viewer.id;
   }
   async function featureFor(viewer: UserRow, key: string) {
     const loaded = await tickets.load(viewer, key);
     const record = await meta(loaded.row.id);
     const feature = await tickets.get(viewer, record?.feature_id ?? loaded.row.id);
-    if ((await typeKey(feature.typeId)) !== "story")
-      throw new AppError(422, "validation_failed", "Test bugs belong to a story");
+    if (feature.people.owner === undefined)
+      throw new AppError(422, "validation_failed", "Test bugs belong to a type with feature ownership");
     return feature;
   }
   async function bugFor(viewer: UserRow, key: string) {
@@ -88,7 +67,9 @@ export function reworkService(db: Database, keyPrefix: string) {
     };
   }
   async function item(viewer: UserRow, ticket: Ticket, record: ReworkRow, feature: Ticket): Promise<ReworkBug> {
-    const test = (await statusName(ticket.statusId)) === "Test";
+    const config = (await workflowTypeBindings(db, ticket.typeId)).config;
+    const severityKey = await workflowFieldKey(db, ticket.typeId, config.severity?.fieldId);
+    const test = ticket.statusId === (await boundStatus(ticket, "review"));
     const active =
       !ticket.archived &&
       (await schemes.get(viewer, ticket.typeId, ticket.spaceId)).statuses.find(
@@ -106,10 +87,10 @@ export function reworkService(db: Database, keyPrefix: string) {
       reworkRounds: record.rework_rounds,
       fixState: record.fix_state,
       suggestedDecision:
-        ticket.values.severity === "field-severity-critical" || ticket.values.severity === "field-severity-blocker"
+        severityKey && config.severity?.blockingOptionIds.includes(String(ticket.values[severityKey]))
           ? "before_acceptance"
           : null,
-      canDecide: active && (await canDecide(viewer, feature)),
+      canDecide: active && canDecide(viewer, feature),
       canFix:
         active &&
         record.decision === "before_acceptance" &&
@@ -170,9 +151,24 @@ export function reworkService(db: Database, keyPrefix: string) {
             (status) => status.id === bug.ticket.statusId,
           )?.outcomes.length,
       );
+      const config = (await workflowTypeBindings(db, feature.typeId)).config;
+      const bugConfig = config.bugTypeId ? (await workflowTypeBindings(db, config.bugTypeId)).config : null;
+      const severityKey = config.bugTypeId
+        ? await workflowFieldKey(db, config.bugTypeId, bugConfig?.severity?.fieldId)
+        : null;
+      const hidden =
+        severityKey &&
+        feature.masked.some((key) => key === severityKey || key === "values" || key === `values.${severityKey}`);
+      const severityOptions =
+        severityKey && !hidden
+          ? ((await db
+              .prepare("SELECT id,label FROM ticket_field_options WHERE field_id=? ORDER BY position,id")
+              .all(bugConfig!.severity!.fieldId)) as { id: string; label: string }[])
+          : [];
       return {
+        severityOptions,
         feature: { ...featureRef(feature), version: feature.version },
-        owner: await tickets.personRef(await ownerId(feature)),
+        owner: feature.people.owner ?? null,
         bugs,
         counts: {
           undecided: active.filter((bug) => !bug.decision).length,
@@ -182,40 +178,15 @@ export function reworkService(db: Database, keyPrefix: string) {
         canReport:
           feature.permissions.comment &&
           (isReviewer(feature, viewer) || viewer.role === "superadmin") &&
-          Boolean(await ownerId(feature)) &&
-          ((await statusName(feature.statusId)) === "Test" || Boolean(feature.outcome)),
-        canSetOwner: await canSetOwner(viewer, feature),
+          Boolean(feature.people.owner) &&
+          (feature.statusId === (await boundStatus(feature, "review")) || Boolean(feature.outcome)),
+        canSetOwner: feature.canSetOwner ?? false,
       };
     },
     async setOwner(viewer: UserRow, key: string, version: number, id: string | null) {
       return await db.transaction(async () => {
         const feature = await featureFor(viewer, key);
-        const { row, acc } = await tickets.load(viewer, feature.id);
-        tickets.requireRight(acc, "assign");
-        tickets.requireRight(acc, "edit");
-        if (!(await canSetOwner(viewer, feature)))
-          throw new AppError(403, "forbidden", "Only the owner or PM can change the feature owner");
-        await checkVersion(viewer, row, version);
-        if (id) {
-          await requireVisiblePeople(db, viewer, [id], "ownerId");
-          if (!(await db.prepare("SELECT 1 FROM users WHERE id=? AND deactivated_at IS NULL").get(id))) {
-            throw new AppError(422, "validation_failed", "Choose an active feature owner");
-          }
-        }
-        const before = await ownerId(feature);
-        await tickets.writeVersion(viewer, row, []);
-        await db
-          .prepare(
-            "INSERT INTO ticket_rework(ticket_id,owner_id) VALUES (?,?) ON CONFLICT(ticket_id) DO UPDATE SET owner_id=excluded.owner_id",
-          )
-          .run(feature.id, id);
-        await history.record(feature.id, tickets.actorOf(viewer), [
-          {
-            field: "owner",
-            from: before ? { raw: before, text: (await tickets.personRef(before))?.name ?? before } : null,
-            to: id ? { raw: id, text: (await tickets.personRef(id))?.name ?? id } : null,
-          },
-        ]);
+        await tickets.update(viewer, feature.id, { version, people: { ownerId: id } });
         return await service.view(viewer, feature.key);
       })();
     },
@@ -231,15 +202,16 @@ export function reworkService(db: Database, keyPrefix: string) {
         await checkVersion(viewer, row, input.version);
         if (!isReviewer(feature, viewer) && viewer.role !== "superadmin")
           throw new AppError(403, "forbidden", "Only the feature's tester can report its test bugs");
-        const owner = await ownerId(feature);
+        const owner = feature.people.owner?.id;
         if (!owner)
           throw new AppError(422, "validation_failed", "Choose the feature owner before reporting a test bug");
         const foundIn = feature.outcome ? "after_done" : "test";
-        if (foundIn === "test" && (await statusName(feature.statusId)) !== "Test")
-          throw new AppError(409, "conflict", "Report a test bug while the story is in Test");
+        if (foundIn === "test" && feature.statusId !== (await boundStatus(feature, "review")))
+          throw new AppError(409, "conflict", "Report a test bug while the feature is in its configured review status");
         if (!input.title.trim() || !input.evidence.trim())
           throw new AppError(400, "validation_failed", "Provide the problem and evidence");
-        const bugType = (await db.prepare("SELECT id FROM ticket_types WHERE key='bug'").get()) as
+        const featureConfig = (await workflowTypeBindings(db, feature.typeId)).config;
+        const bugType = (await db.prepare("SELECT id FROM ticket_types WHERE id=?").get(featureConfig.bugTypeId)) as
           | { id: string }
           | undefined;
         if (!bugType) throw new AppError(422, "validation_failed", "Configure a bug type first");
@@ -254,8 +226,9 @@ export function reworkService(db: Database, keyPrefix: string) {
           ...(template ? { templateId: template.id } : {}),
         });
         const scheme = await schemes.get(viewer, created.typeId, created.spaceId);
-        const backlog = scheme.statuses.find((status) => status.name === "Backlog");
-        if (!backlog) throw new AppError(422, "validation_failed", "Configure a Backlog status for bugs");
+        const queueId = await boundStatus(created, "queue");
+        const backlog = scheme.statuses.find((status) => status.id === queueId);
+        if (!backlog) throw new AppError(422, "validation_failed", "Bind the queue status for this bug scheme");
         const allowed = new Set(
           (
             (await db
@@ -266,16 +239,25 @@ export function reworkService(db: Database, keyPrefix: string) {
           ).map(({ key }) => key),
         );
         const values = { ...created.values };
-        for (const field of ["team", "stream"] as const)
-          if (allowed.has(field) && feature.values[field] !== undefined) values[field] = feature.values[field]!;
+        const bugConfig = (await workflowTypeBindings(db, created.typeId)).config;
+        for (const role of ["teamFieldId", "streamsFieldId"] as const) {
+          const fromKey = await workflowFieldKey(db, feature.typeId, featureConfig[role]);
+          const toKey = await workflowFieldKey(db, created.typeId, bugConfig[role]);
+          if (fromKey && toKey && allowed.has(toKey) && feature.values[fromKey] !== undefined)
+            values[toKey] = feature.values[fromKey]!;
+        }
+        const severityKey = await workflowFieldKey(db, created.typeId, bugConfig.severity?.fieldId);
         if (input.severity) {
+          if (created.masked.some((key) => key === severityKey || key === "values" || key === `values.${severityKey}`))
+            throw new AppError(403, "forbidden", "The severity field is hidden");
           const valid = await db
             .prepare(
-              "SELECT 1 FROM ticket_field_options o JOIN ticket_fields f ON f.id=o.field_id WHERE f.key='severity' AND o.id=?",
+              "SELECT 1 FROM ticket_field_options o JOIN ticket_fields f ON f.id=o.field_id WHERE f.id=? AND o.id=?",
             )
-            .get(input.severity);
+            .get(bugConfig.severity?.fieldId ?? null, input.severity);
           if (!valid) throw new AppError(400, "validation_failed", "Unknown severity");
-          values.severity = input.severity;
+          if (!severityKey) throw new AppError(422, "validation_failed", "Configure severity binding");
+          values[severityKey] = input.severity;
         }
         const description = `${created.description}\n\n## Найденная проблема\n${input.title.trim()}\n\n## Наблюдение и воспроизведение\n${input.evidence.trim()}\n`;
         await db
@@ -304,7 +286,7 @@ export function reworkService(db: Database, keyPrefix: string) {
             .prepare("INSERT INTO ticket_people(ticket_id,user_id,role,position) VALUES (?,?,'tester',?)")
             .run(created.id, reviewer.id, position);
         });
-        const causes = (await db.prepare("SELECT id FROM link_types WHERE key='causes'").get()) as
+        const causes = (await db.prepare("SELECT id FROM link_types WHERE id=?").get(featureConfig.causeLinkTypeId)) as
           | { id: string }
           | undefined;
         if (!causes) throw new AppError(422, "validation_failed", "Configure the causes link type");
@@ -337,7 +319,7 @@ export function reworkService(db: Database, keyPrefix: string) {
       return await db.transaction(async () => {
         const { loaded, record, ticket, feature } = await bugFor(viewer, key);
         await checkVersion(viewer, loaded.row, input.version);
-        if (!(await canDecide(viewer, feature)))
+        if (!canDecide(viewer, feature))
           throw new AppError(403, "forbidden", "Only the feature owner decides how to handle its bugs");
         if (
           (await schemes.get(viewer, ticket.typeId, ticket.spaceId)).statuses.find(
@@ -350,22 +332,34 @@ export function reworkService(db: Database, keyPrefix: string) {
         const scheme = await schemes.get(viewer, ticket.typeId, ticket.spaceId);
         const fields: [string, unknown][] = [];
         // A projected ticket may hide fields from its owner; preserve their stored values.
-        const values = { ...JSON.parse(loaded.row.field_values), bug_decision: decisionValue[input.decision] };
+        const config = (await workflowTypeBindings(db, ticket.typeId)).config;
+        const decisionKey = config.decision
+          ? await workflowFieldKey(db, ticket.typeId, config.decision.fieldId, [
+              config.decision.options[input.decision],
+            ])
+          : null;
+        if (!decisionKey || !config.decision)
+          throw new AppError(422, "validation_failed", "Configure the bug decision binding");
+        const values = {
+          ...JSON.parse(loaded.row.field_values),
+          [decisionKey]: config.decision.options[input.decision],
+        };
         if (input.decision === "before_acceptance") {
           const assignees = input.assigneeIds ?? feature.people.assignees.map(({ id }) => id);
           const available = new Set(feature.people.assignees.map(({ id }) => id));
           if (!assignees.length || assignees.some((id) => !available.has(id)))
             throw new AppError(422, "validation_failed", "Choose one or more of the feature's assignees");
           await requireVisiblePeople(db, viewer, assignees, "assigneeIds");
-          const target = scheme.statuses.find((status) => status.name === "To Do");
-          if (!target) throw new AppError(422, "validation_failed", "Configure a To Do status for bugs");
+          const reworkId = await boundStatus(ticket, "rework");
+          const target = scheme.statuses.find((status) => status.id === reworkId);
+          if (!target) throw new AppError(422, "validation_failed", "Bind the rework status for this bug scheme");
           await db.prepare("DELETE FROM ticket_people WHERE ticket_id=? AND role='assignee'").run(ticket.id);
           const insert = db.prepare(
             "INSERT INTO ticket_people(ticket_id,user_id,role,position) VALUES (?,?,'assignee',?)",
           );
           await forEachSeries([...new Set(assignees)], async (id, index) => await insert.run(ticket.id, id, index));
           await tickets.assertRequirements(target, await tickets.snapshot(await tickets.byId(ticket.id)));
-          if ((await statusName(ticket.statusId)) === "Backlog") {
+          if (ticket.statusId === (await boundStatus(ticket, "queue"))) {
             fields.push(["status_id", target.id], ["status_changed_at", Date.now()]);
           }
         }
@@ -397,10 +391,11 @@ export function reworkService(db: Database, keyPrefix: string) {
         if (!(await item(viewer, ticket, record, feature)).canFix)
           throw new AppError(403, "forbidden", "Only an assigned fixer can mark this bug fixed");
         const scheme = await schemes.get(viewer, ticket.typeId, ticket.spaceId);
-        const target = scheme.statuses.find((status) => status.name === "Test");
-        if (!target) throw new AppError(422, "validation_failed", "Configure a Test status for bugs");
+        const reviewId = await boundStatus(ticket, "review");
+        const target = scheme.statuses.find((status) => status.id === reviewId);
+        if (!target) throw new AppError(422, "validation_failed", "Bind the review status for this bug scheme");
         await comments.create(viewer, ticket.key, "Исправлено. Передано на повторную проверку.");
-        if ((await statusName(ticket.statusId)) !== "Test") await tickets.assertRequirements(target, ticket);
+        if (ticket.statusId !== (await boundStatus(ticket, "review"))) await tickets.assertRequirements(target, ticket);
         // Preserve Test and its age; a new review attempt has its own boundary.
         const startedAt = Date.now();
         const existing = (await db

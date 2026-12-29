@@ -4,6 +4,7 @@ import type { Ticket, ReleaseComposition } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 import { insertLoadTickets } from "./load-tickets.js";
 import { makeReader } from "./scenario-rights.js";
+import { grantManagement } from "./role-fixtures.js";
 let app: FastifyInstance, admin: Client, path: string, typeId: string;
 const spaceId = "space-production";
 const post = async (path: string, data: object, user = admin) => user.request("POST", path, data, await csrf(user));
@@ -50,21 +51,40 @@ beforeEach(async () => {
   });
   expect(p.statusCode, p.body).toBe(201);
   path = "/api/v1/tracked-products/" + p.json().id;
-  const tp = await post("/api/v1/link-types", { name: "Planned in", inverseName: "Plans", symmetric: false });
+  const tp = await post("/api/v1/link-types", {
+    name: "Планируется в билд",
+    inverseName: "Включает в билд",
+    symmetric: false,
+  });
   expect(tp.statusCode, tp.body).toBe(201);
   typeId = tp.json().id;
 });
 afterEach(async () => app?.close());
 test("100 inherited cards plus five new and two revised save exactly seven deltas, no reparenting, immutable on unlink", async () => {
+  const pm = (await signIn(app, { login: "anna" })).user;
+  const pmId = (await pm.request("GET", "/api/v1/me")).json().user.id;
+  await grantManagement(admin, pmId, "profile-team-pm", spaceId);
+  const ft = await post("/api/v1/feature-teams", { name: "Release team", key: "Release", pmId });
+  expect(ft.statusCode, ft.body).toBe(201);
+  const values = { team: ft.json().id };
   const parent = await create("World exploration"),
     first = await create("First"),
     second = await create("Second"),
     third = await create("Third");
   const map = await create("World map", "story", { parentKey: parent.key });
+  for (const card of [second, map]) {
+    const assigned = await admin.request(
+      "PATCH",
+      "/api/v1/tickets/" + card.key,
+      { version: card.version, values },
+      await csrf(admin),
+    );
+    expect(assigned.statusCode, assigned.body).toBe(200);
+  }
   await insertLoadTickets(app.db, spaceId, 104, (i) => ({
     statusId: "status-story-backlog",
     title: "Synthetic " + i,
-    fields: {},
+    fields: values,
   }));
   const keys = [
     map.key,
@@ -89,12 +109,17 @@ test("100 inherited cards plus five new and two revised save exactly seven delta
   expect((await post(a, body(v1))).json()).toMatchObject({ repeated: true, entryId: sent.json().entryId });
   expect((await post(a, body(v1, [map.key]))).statusCode).toBe(409);
   const delta = [...keys.slice(100), ...keys.slice(0, 2)];
-  expect((await addLinks(second.key, delta)).statusCode).toBe(200);
-  const v2 = await inspect(b, v1.stage.id);
+  const outside = await create("Different scope", "story");
+  expect((await addLinks(second.key, [...delta, outside.key], "add", pm)).statusCode).toBe(403);
+  const planned = await addLinks(second.key, delta, "add", pm);
+  expect(planned.statusCode, planned.body).toBe(200);
+  expect(planned.json().changed).toHaveLength(7);
+  const v2 = await inspect(b, v1.stage.id, pm);
   expect(v2.cards).toHaveLength(105);
   expect(v2.cards.filter((r) => r.action === "include")).toHaveLength(5);
   expect(v2.cards.filter((r) => r.action === "update")).toHaveLength(2);
-  expect((await post(b, body(v2))).statusCode).toBe(200);
+  const confirmed = await post(b, body(v2), pm);
+  expect(confirmed.statusCode, confirmed.body).toBe(200);
   expect(
     await app.db.prepare("SELECT ticket_id FROM product_release_changes WHERE stage_id=?").all(v2.stage.id),
   ).toHaveLength(7);

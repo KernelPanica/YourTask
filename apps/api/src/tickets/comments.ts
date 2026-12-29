@@ -11,7 +11,7 @@ import { ticketService } from "./service.js";
 import { createCommentService } from "./comment-service.js";
 
 export function commentService(db: Database, keyPrefix: string) {
-  return createCommentService(db, keyPrefix, ticketService(db, keyPrefix));
+  return createCommentService(db, ticketService(db, keyPrefix));
 }
 
 const commentSchema = {

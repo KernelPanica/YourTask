@@ -1,3 +1,4 @@
+import { planning, scheduleTeams, calendarPeriods, type CalendarPeriod } from "./planning-settings.js";
 import type { WorkloadCapacityConfig, WorkCalendar } from "./workload-capacity.js";
 import { type YourDashPerson, type CoreMembership } from "@yourtask/contracts";
 import type { UserRow } from "../auth/sessions.js";
@@ -29,6 +30,8 @@ export interface WorkloadSnapshot {
     concurrentNorm: number | null;
     workCalendar?: WorkCalendar;
     coreMembership?: CoreMembership;
+    spaceMemberships?: CoreMembership[];
+    calendarPeriods?: CalendarPeriod[];
   }[];
   items: {
     key: string;
@@ -38,6 +41,7 @@ export interface WorkloadSnapshot {
     category: string;
     statusName: string;
     waiting: boolean;
+    countsLoad: boolean;
     startDate: string | null;
     endDate: string | null;
     datesMasked: boolean;
@@ -126,6 +130,12 @@ export async function readYourDashWorkload(
       const limits = new Set<string>(),
         each = jsonEach(db),
         ctx = await tickets.access.context(viewer);
+      const { schedules } = await planning(db);
+      const teamsForCalendar = await scheduleTeams(
+        db,
+        roster.items.map((p) => p.id),
+        schedules,
+      );
       const result: WorkloadSnapshot = {
         version: 1,
         query: input.q,
@@ -139,6 +149,17 @@ export async function readYourDashWorkload(
             ? { workCalendar: input.workloadCapacity.calendars[p.subject] }
             : {}),
           name: p.name,
+          ...(schedules.length
+            ? {
+                calendarPeriods: calendarPeriods(
+                  schedules,
+                  p.id,
+                  teamsForCalendar.get(p.id) ?? [],
+                  input.workloadCapacity?.calendars?.[p.subject],
+                ),
+              }
+            : {}),
+          ...(p.spaceMemberships ? { spaceMemberships: p.spaceMemberships } : {}),
           ...(p.coreMembership ? { coreMembership: p.coreMembership } : {}),
           teams: p.teams,
           guilds: p.guilds,
@@ -218,6 +239,7 @@ export async function readYourDashWorkload(
             category: row.category,
             statusName: row.status_name,
             waiting: !!row.waiting,
+            countsLoad: dimension?.countsLoad ?? false,
             startDate: mask.has("startDate") ? null : row.start_date,
             endDate: mask.has("endDate") ? null : row.end_date,
             datesMasked: mask.has("startDate") || mask.has("endDate"),

@@ -19,6 +19,7 @@ export interface ReworkBug {
   canClose: boolean;
 }
 export interface ReworkView {
+  severityOptions?: { id: string; label: string }[];
   feature: { id: string; key: string; title: string; version: number };
   owner: PersonRef | null;
   bugs: ReworkBug[];

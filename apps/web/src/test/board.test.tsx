@@ -354,8 +354,9 @@ describe("board", () => {
 
   test("shows one authorised overload banner and the ranked workload", async () => {
     const assigned = card("AOS-610", "Переключение героя", {
+      countsLoad: true,
       statusId: "s-implementation",
-      statusName: "Implementation",
+      statusName: "To Research",
       category: "in_progress",
     });
     const anna = assigned.assignees[0]!;
@@ -416,6 +417,7 @@ describe("board", () => {
     { typeId: "type-absence" },
   ])("hides card overload for excluded work %j while preserving the board banner", async (extra) => {
     const assigned = card("AOS-610", "Исключённая работа", {
+      countsLoad: false,
       statusId: "s-implementation",
       statusName: "Implementation",
       category: "in_progress",
@@ -630,7 +632,8 @@ describe("board", () => {
             id: "id-AOS-6",
             key: "AOS-6",
             title: "Камера дёргается",
-            statusName: "Test",
+            statusName: "Приёмка",
+            inReview: true,
             version: 3,
             decision: "before_acceptance",
             fixState: "waiting_fix",

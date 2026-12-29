@@ -1,7 +1,7 @@
 import { grantScenarioRights } from "./scenario-rights.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { AppNotification, Me, SearchResult, Ticket, TicketSummary } from "@yourtask/contracts";
+import type { AppNotification, BoardView, Me, SearchResult, Ticket, TicketSummary } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -153,6 +153,26 @@ test.each([true, false])(
   },
 );
 
+test("a retired decision option cannot be written into a bug or move it", async () => {
+  const { story } = await createStory(true);
+  const { ticket: bug } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    `${url(story.key)}/test-bugs`,
+    { version: story.version, title: "Звук пропадает", evidence: "После смены уровня" },
+    200,
+  );
+  await app.db.prepare("DELETE FROM ticket_field_options WHERE id=?").run("field-bug-decision-before");
+  await send(
+    admin,
+    "POST",
+    `${url(bug.key)}/rework/decision`,
+    { version: bug.version, decision: "before_acceptance" },
+    422,
+  );
+  expect(await ticket(bug.key)).toMatchObject({ statusId: bug.statusId, version: bug.version });
+});
+
 test("YT-23 reports, decides, rejects in Test, verifies and finishes without moving backwards", async () => {
   const { story, assignee, tester, team, stream } = await createStory(true);
   const { ticket: bug } = await send<{ ticket: Ticket }>(
@@ -209,6 +229,26 @@ test("YT-23 reports, decides, rejects in Test, verifies and finishes without mov
     },
     200,
   );
+  await app.db.prepare("UPDATE scheme_statuses SET name=? WHERE id=?").run("Приёмка", current.statusId);
+  const board = await send<{ id: string }>(
+    admin,
+    "POST",
+    "/api/v1/boards",
+    { name: "Review workflow", query: "", spaceId: "space-production" },
+    201,
+  );
+  const view = await get<BoardView>(admin, "/api/v1/boards/" + board.id);
+  expect(view.cards.find((c) => c.id === story.id)?.rework?.bugs).toContainEqual(
+    expect.objectContaining({ id: bug.id, statusName: "Приёмка", inReview: true }),
+  );
+  const backwards = await send(
+    admin,
+    "POST",
+    `${url(bug.key)}/transition`,
+    { version: current.version, statusId: "status-bug-to-do" },
+    422,
+  );
+  expect(backwards).toMatchObject({ code: "transition_blocked", errors: [{ field: "rework_test" }] });
   const deniedClose = async (actor: Client, outcome: string, reason: string) => {
     const blocked = await send(
       actor,
@@ -268,6 +308,75 @@ test("a story with no required test can go directly from Creation Done to Done",
   );
   expect(closed).toMatchObject({ statusId: "status-story-done", outcome: "done" });
 });
+
+test.each(["no", "yes", "unset", "mandatory", "scheme-required"] as const)(
+  "Story review %s respects the decision and mandatory rules after renaming statuses",
+  async (decision) => {
+    const { story } = await createStory(false);
+    const done = "status-story-done";
+    await app.db.prepare("UPDATE scheme_statuses SET name=? WHERE id=?").run("Готово к сдаче", story.statusId);
+    await app.db.prepare("UPDATE scheme_statuses SET name=? WHERE id=?").run("Принято", done);
+    const mandatory = [
+      { kind: "people", role: "tester" },
+      { kind: "comment", role: "tester" },
+    ];
+    const optional = [{ kind: "tester_if_required" }, { kind: "comment", role: "tester" }];
+    await app.db
+      .prepare("UPDATE scheme_statuses SET requirements=? WHERE id=?")
+      .run(JSON.stringify(decision === "scheme-required" ? mandatory : optional), done);
+    if (decision === "mandatory")
+      await send(
+        admin,
+        "POST",
+        "/api/v1/ticket-types/type-story/transition-rules",
+        {
+          name: "Required QA on selected stories",
+          tagsAll: [],
+          fieldsEqual: { test_required: "field-test-required-no" },
+          statusIds: [done],
+          requirements: mandatory,
+        },
+        200,
+      );
+    const updated = await send<Ticket>(
+      admin,
+      "PATCH",
+      url(story.key),
+      {
+        version: story.version,
+        people: { reviewerIds: [] },
+        values: {
+          test_required:
+            decision === "unset" ? null : decision === "yes" ? "field-test-required-yes" : "field-test-required-no",
+        },
+      },
+      200,
+    );
+    expect(updated.people.tester).toBeFalsy();
+    const readiness = await get<{ choices: { statusId: string; outcome?: string; blockers: string[] }[] }>(
+      admin,
+      url(story.key) + "/transition-readiness",
+    );
+    const choice = readiness.choices.find((item) => item.statusId === done && item.outcome === "done");
+    expect(choice).toBeDefined();
+    if (decision === "no") expect(choice!.blockers).toEqual([]);
+    else if (decision === "unset") expect(choice!.blockers).toEqual(["comment.tester"]);
+    else if (decision === "yes")
+      expect(choice!.blockers).toEqual(expect.arrayContaining(["tester_if_required", "comment.tester"]));
+    else expect(choice!.blockers).toEqual(expect.arrayContaining(["people.tester", "comment.tester"]));
+    await send(
+      admin,
+      "POST",
+      url(story.key) + "/transition",
+      {
+        version: updated.version,
+        statusId: done,
+        outcome: "done",
+      },
+      decision === "no" ? 200 : 422,
+    );
+  },
+);
 
 test("a critical bug can be deferred, and a bug reported after Done is classified and can be closed as won't fix", async () => {
   const { story } = await createStory(true);
@@ -567,4 +676,49 @@ test("historical rework without a submission record uses its last fix boundary a
     { id: "historical-review-after-fix" },
     { id: "historical-review-before-fix" },
   ]);
+});
+
+test("rework actions retain status roles after every visible status is renamed", async () => {
+  const { story } = await createStory(true);
+  await app.db.prepare("UPDATE scheme_statuses SET name=id").run();
+  const { ticket: bug } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    `${url(story.key)}/test-bugs`,
+    { version: story.version, title: "Renamed workflow", evidence: "Repeatable observation" },
+    200,
+  );
+  expect(bug.statusId).toBe("status-bug-backlog");
+  const assigned = await send<Ticket>(
+    admin,
+    "POST",
+    `${url(bug.key)}/rework/decision`,
+    { version: bug.version, decision: "before_acceptance" },
+    200,
+  );
+  expect(assigned.statusId).toBe("status-bug-to-do");
+  const fixed = await send<Ticket>(coder, "POST", `${url(bug.key)}/rework/fix`, { version: assigned.version }, 200);
+  expect(fixed.statusId).toBe("status-bug-test");
+});
+
+test("custom feature and bug types report configured severity options without legacy keys", async () => {
+  const { story } = await createStory(true);
+  await app.db.prepare("UPDATE ticket_types SET key=? WHERE id=?").run("custom_feature", "type-story");
+  await app.db.prepare("UPDATE ticket_types SET key=? WHERE id=?").run("custom_bug", "type-bug");
+  await app.db
+    .prepare("INSERT INTO ticket_field_options(id,field_id,label,position) VALUES(?,?,?,10)")
+    .run("custom-severity", "field-severity", "New urgent");
+  const full = await ticket(story.key);
+  expect(full.reworkAvailable).toBe(true);
+  const view = await get<{ severityOptions: { id: string; label: string }[] }>(qa, `${url(story.key)}/rework`);
+  expect(view.severityOptions).toContainEqual({ id: "custom-severity", label: "New urgent" });
+  const { ticket: created } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    `${url(story.key)}/test-bugs`,
+    { version: story.version, title: "Custom types", evidence: "Observed", severity: "custom-severity" },
+    200,
+  );
+  expect(created.values.severity).toBe("custom-severity");
+  expect(created.reworkAvailable).toBe(true);
 });

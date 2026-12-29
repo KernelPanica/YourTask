@@ -3,6 +3,11 @@ import { firstVisitSignIn, firstVisitSsoEnabled } from "../app/firstVisitSso";
 
 const ticket = { pathname: "/tickets/AOS-5228", search: "?x=a%2Bb&tab=comments", hash: "#reply" };
 
+test("first visit preserves the spaces index with its query and fragment", () => {
+  const login = firstVisitSignIn(false, { pathname: "/spaces", search: "?x=1", hash: "#x" });
+  expect(login).toBe("/api/v1/auth/login?returnTo=%2Fspaces%3Fx%3D1%23x");
+});
+
 test("first visit goes through normal login once and keeps the full local URL", () => {
   expect(firstVisitSignIn(false, ticket)).toBe(
     "/api/v1/auth/login?returnTo=%2Ftickets%2FAOS-5228%3Fx%3Da%252Bb%26tab%3Dcomments%23reply",

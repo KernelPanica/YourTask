@@ -1,3 +1,5 @@
+import { jsonExtract } from "../db/product-sql.js";
+import { reviewForWorkflow, workflowTypeBindings } from "./workflow-bindings.js";
 import {
   writeDescriptionSection,
   type ChecklistItem,
@@ -28,10 +30,10 @@ import type { numberingService } from "./numbering.js";
 import { sharedTeams } from "./shared-meta.js";
 import type { treeStore } from "./tree.js";
 
+import { projectFeatureOwner } from "./feature-owner.js";
 import { progressOf, type SummaryRow, type TicketRow } from "./ticket-row.js";
 
 type Role = "assignee" | "customer" | "tester" | "watcher";
-const GOAL_TYPE_KEY = "goal";
 
 /** Viewer-aware ticket projections, relationships and summaries. */
 export function ticketReadService(
@@ -173,10 +175,10 @@ export function ticketReadService(
       for (const row of (await db
         .prepare(
           `SELECT c.descendant_id AS id, count(*) AS n FROM ticket_closure c
-           JOIN tickets a ON a.id = c.ancestor_id JOIN ticket_types ty ON ty.id = a.type_id
-           WHERE c.depth > 0 AND ty.key = ? AND c.descendant_id IN (${placeholders(chunk)}) GROUP BY c.descendant_id`,
+           JOIN tickets a ON a.id = c.ancestor_id JOIN tickets child ON child.id=c.descendant_id JOIN workflow_type_bindings wb ON wb.type_id=child.type_id
+           WHERE c.depth > 0 AND a.type_id = ${jsonExtract(db)}(wb.config_json, '$.goalTypeId') AND c.descendant_id IN (${placeholders(chunk)}) GROUP BY c.descendant_id`,
         )
-        .all(GOAL_TYPE_KEY, ...chunk)) as { id: string; n: number }[]) {
+        .all(...chunk)) as { id: string; n: number }[]) {
         result.set(row.id, row.n);
       }
     }
@@ -371,14 +373,6 @@ export function ticketReadService(
     const masked = await access.maskedFields(rights.profiles);
     if (isAbsenceType(item.type_id) && !(await canReadAbsenceReason(db, viewer, item.id, rights.rights)))
       masked.add(ABSENCE_REASON);
-    for (const key of masked) {
-      delete ticket.values[key];
-      const heading = ticket.descriptionSections?.[key];
-      if (heading) {
-        ticket.description = writeDescriptionSection(ticket.description, heading, "");
-        delete ticket.descriptionSections![key];
-      }
-    }
     ticket.masked = [...masked];
     const bindings = await documentBindings(db, item.id, item.type_id);
     for (const key of masked) delete bindings[key];
@@ -403,6 +397,25 @@ export function ticketReadService(
       export: can("export"),
       frozen: can("frozen"),
     };
+    // Resolve against the stored team and stream before applying the viewer's field mask.
+    await projectFeatureOwner(db, ticket, personRef);
+    const workflow = await workflowTypeBindings(db, ticket.typeId);
+    ticket.reworkAvailable =
+      workflow.config.feature ||
+      Boolean(
+        await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id=? AND feature_id IS NOT NULL").get(ticket.id),
+      );
+    const { key: reviewKey, state } = await reviewForWorkflow(db, ticket, workflow.config);
+    if (reviewKey && !masked.has(reviewKey) && !masked.has("values") && !masked.has(`values.${reviewKey}`))
+      ticket.workflowReview = state;
+    for (const key of masked) {
+      delete ticket.values[key];
+      const heading = ticket.descriptionSections?.[key];
+      if (heading) {
+        ticket.description = writeDescriptionSection(ticket.description, heading, "");
+        delete ticket.descriptionSections![key];
+      }
+    }
     ticket.visibility = await visibilityOf(viewer, item, ctx);
     const checklistChildren = new Set(ticket.checklist.map((entry) => entry.childKey).filter(Boolean) as string[]);
     // Номера в потоке (R-2.9): свои по путям и номера на каждой связи.

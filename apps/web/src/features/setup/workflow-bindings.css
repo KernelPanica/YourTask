@@ -1,0 +1,211 @@
+/* Hallmark component polish · YourTask theme tokens, native disclosures and fixed-width form controls. */
+/* Critique · Editing a single rule should not require scrolling past every report field. */
+.workflow-page {
+  max-inline-size: 60rem;
+  min-inline-size: 0;
+}
+
+.workflow-fields,
+.workflow-severity {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.workflow-fields,
+.workflow-section-row,
+.workflow-rule-body,
+.workflow-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.workflow-scope h2,
+.workflow-report-item h3 {
+  margin: 0;
+  text-wrap: balance;
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+.workflow-scope:not(:first-child) {
+  margin-block-start: var(--space-3);
+}
+
+.workflow-help,
+.workflow-rule summary small,
+.workflow-severity legend,
+.workflow-actions [role="status"] {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.workflow-scope .workflow-help {
+  margin-block-start: var(--space-1);
+}
+
+.workflow-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+}
+
+.workflow-grid-pair {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+
+.workflow-panel .ui-field,
+.workflow-panel .ui-input {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.workflow-panel textarea.ui-input {
+  width: 100%;
+  min-height: 4.75rem;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.workflow-rule {
+  border-block-start: 1px solid var(--color-border);
+}
+
+.workflow-rule summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  cursor: pointer;
+  min-block-size: 3.25rem;
+  padding-block: var(--space-3);
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.workflow-rule summary::-webkit-details-marker {
+  display: none;
+}
+
+.workflow-rule summary span {
+  font-weight: 600;
+}
+
+.workflow-rule summary small {
+  text-align: end;
+}
+
+.workflow-rule summary svg {
+  color: var(--color-text-secondary);
+}
+
+.workflow-rule[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.workflow-rule summary:hover span {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.workflow-rule summary:focus-visible,
+.workflow-report-toggle:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.workflow-rule-body {
+  padding: var(--space-2) 0 var(--space-5);
+}
+
+.workflow-section-row {
+  padding-block: var(--space-2) var(--space-4);
+  gap: var(--space-3);
+}
+
+.workflow-severity,
+.workflow-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.workflow-report-item {
+  border-block-end: 1px solid var(--color-border);
+}
+
+.workflow-report-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 2.75rem;
+  padding: var(--space-2) 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.workflow-report-toggle svg {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+}
+
+.workflow-report-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.workflow-report-toggle:hover span {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.workflow-rule summary:active,
+.workflow-report-toggle:active {
+  background-color: var(--color-surface-hover);
+}
+
+.workflow-severity legend {
+  padding: 0 0 var(--space-2);
+}
+
+.workflow-panel .checkbox-inline {
+  overflow-wrap: anywhere;
+}
+
+.workflow-problems {
+  margin-block: 0;
+  color: var(--color-danger);
+}
+
+.workflow-actions {
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: var(--space-4);
+}
+
+@media (max-width: 42rem) {
+  .workflow-rule summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--space-1);
+  }
+
+  .workflow-rule summary small {
+    grid-column: 1;
+    text-align: start;
+  }
+
+  .workflow-rule summary svg {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}

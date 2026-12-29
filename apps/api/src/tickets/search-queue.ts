@@ -45,7 +45,7 @@ interface Pending {
 export function searchQueue(db: Pool, batchLimit = 8) {
   const waiting = new Map<string, Pending>();
   return function schedule<T>(key: string, work: (batch?: SearchBatch) => Promise<T>): Promise<T> {
-    if (db.dialect !== "postgres" || db.inTransaction) return largeRead(db, () => work());
+    if (db.inTransaction) return largeRead(db, () => work());
     const group: Pending = waiting.get(key) ?? { gate: Promise.withResolvers(), jobs: [] };
     // Attach work in the caller's async context, including its request ID.
     const result = group.gate.promise.then(work);

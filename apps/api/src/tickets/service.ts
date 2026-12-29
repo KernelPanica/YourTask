@@ -170,8 +170,7 @@ export function ticketService(
 
   // Archiving removes a card from the active board without changing its status.
   function archiveDenied(acc: TicketAccess) {
-    if (!acc.archiveAdmin) return "grant" as const;
-    return (["status", "edit"] as const).find((right) => !acc.rights.has(right));
+    return acc.level === "full" && acc.rights.has("archive") ? undefined : ("archive" as const);
   }
 
   const { personRef, snapshot, coverage, related, visibilityOf, linksFor, hydrate, summaries } = ticketReadService(
@@ -383,6 +382,7 @@ export function ticketService(
   }
 
   const mutation = (): TicketMutation => ({
+    actorOf,
     load,
     checkVersion,
     requireRight,
@@ -877,14 +877,22 @@ export function ticketService(
         await assertTicketRequirements(
           db,
           access,
-          { ...status, requirements: [...status.requirements, ...sourceConditions.requirements] },
+          status,
           { ...before, typeId: type.id, statusId: status.id, outcome },
           viewer,
+          { inherited: sourceConditions.requirements },
         );
       } else {
         const sourceConditions = await conditionalTarget(db, { ...status, requirements: [] }, before);
         if (sourceConditions.requirements.length)
-          await assertTicketRequirements(db, access, sourceConditions, { ...before, typeId: type.id, outcome }, viewer);
+          await assertTicketRequirements(
+            db,
+            access,
+            { ...status, requirements: [] },
+            { ...before, typeId: type.id, outcome },
+            viewer,
+            { inherited: sourceConditions.requirements },
+          );
       }
       await bump(current, viewer, [
         ["type_id", type.id],

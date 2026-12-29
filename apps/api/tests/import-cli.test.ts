@@ -55,7 +55,7 @@ test("SQLite dry run imports a private copy and leaves the original database unc
         ],
       }),
     );
-    writeFileSync(config, JSON.stringify({ statusMap: { General: { Creation: "Creation" } } }));
+    writeFileSync(config, JSON.stringify({ profile: "aos-legacy", statusMap: { General: { Creation: "Creation" } } }));
     const result = run(["--db", path, "--taiga", source, "--config", config, "--report", report]);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
@@ -65,6 +65,33 @@ test("SQLite dry run imports a private copy and leaves the original database unc
     expect(await db.prepare("SELECT count(*) n FROM tickets").get()).toEqual({ n: 0 });
   } finally {
     await db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("preview reads unknown source projects and statuses without a database or output writes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yourtask-import-preview-"));
+  try {
+    const source = join(dir, "project.json");
+    writeFileSync(
+      source,
+      JSON.stringify([
+        { name: "General", tasks: [{ ref: 1, subject: "Preview", status: "Unknown", created_date: "2024-01-01" }] },
+      ]),
+    );
+    const before = readFileSync(source);
+    const result = run(["--preview", "--taiga", source]);
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      preview: true,
+      tickets: [],
+      projects: [
+        { name: "General", mapping: null, statuses: [{ source: "Unknown", target: null, requiresDecision: true }] },
+      ],
+    });
+    expect(readFileSync(source)).toEqual(before);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

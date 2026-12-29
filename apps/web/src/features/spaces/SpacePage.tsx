@@ -41,7 +41,10 @@ export function SpacePage() {
               <AbsenceBatchPanel
                 key={space.data.id}
                 spaceId={space.data.id}
-                canBatch={space.data.rights.includes("bulk")}
+                canBatch={
+                  space.data.rights.includes("create") ||
+                  (space.data.rights.includes("edit") && space.data.rights.includes("dates"))
+                }
               />
               <TicketsPanel space={space.data} />
             </>

@@ -22,6 +22,39 @@ const zones: BoardZone[] = [
   },
 ];
 const prefs = { ...DEFAULT_BOARD_PREFS, detail: 3 as const };
+test("third-level preview follows IDs and personal overrides even when the viewer collapsed the group", () => {
+  const story = { typeId: "story", name: "Test" };
+  const bug = { typeId: "bug", name: "Test" };
+  const saved = [
+    zones[0]!,
+    {
+      ...zones[1]!,
+      statuses: ["Test"],
+      bindings: [{ label: "Test", ids: ["s", "b"], personal: [story, bug] }],
+    },
+  ];
+  const draft = [
+    saved[0]!,
+    {
+      ...saved[1]!,
+      statuses: ["Test · Story", "Test · Bug"],
+      bindings: [
+        { label: "Test · Story", ids: ["s"], personal: [story] },
+        { label: "Test · Bug", ids: ["b"], personal: [bug] },
+      ],
+    },
+  ];
+  const cards = [
+    { id: "1", statusId: "s", statusName: "QA", typeId: "story" },
+    { id: "2", statusId: "other", statusName: "Test", typeId: "bug" },
+  ];
+  const open = boardZonePreview(saved, draft, prefs, cards);
+  expect(open.columns.map((c) => c.count)).toEqual([1, 1]);
+  expect(open).toMatchObject({ levelThreeCount: 2, unknown: 0, affected: 2 });
+  const collapsed = boardZonePreview(saved, draft, { ...prefs, collapsed: ["root"] }, cards);
+  expect(collapsed).toMatchObject({ levelThreeCount: 2, unknown: 0, affected: 0 });
+  expect(collapsed.columns.map((c) => c.count)).toEqual([2]);
+});
 test("draft L3 order previews unique loaded cards, retains unmapped work and never mutates source", () => {
   const cards = [
     { id: "a", statusName: "Implementation" },

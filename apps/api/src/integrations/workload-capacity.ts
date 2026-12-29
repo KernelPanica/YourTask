@@ -72,7 +72,25 @@ export function calendarCapacity(
   periods: { startDate: string; endDate: string; startMinute?: number; endMinute?: number }[],
   from: string,
   to: string,
+  history: { from: string; calendar?: WorkCalendar }[] = [],
 ): number | null {
+  if (history.length) {
+    const begin = Date.parse(from),
+      end = Date.parse(to);
+    if (!Number.isFinite(begin) || !Number.isFinite(end) || begin > end || end - begin > 3660 * 86400000) return null;
+    let total = 0;
+    const boundaries = history.filter((h) => h.from > from && h.from <= to).map((h) => h.from);
+    let start = from;
+    for (const boundary of [...boundaries, null]) {
+      const rule = history.filter((h) => h.from <= start).pop();
+      const last = boundary ? new Date(Date.parse(boundary) - 86400000).toISOString().slice(0, 10) : to;
+      const part = calendarCapacity(rule ? rule.calendar : calendar, hours, timezone, periods, start, last);
+      if (part === null) return null;
+      total += part;
+      if (boundary) start = boundary;
+    }
+    return total;
+  }
   if (!calendar || hours === null || !Number.isFinite(hours) || hours < 0 || !timezone) return null;
   try {
     if (!/^UTC[+-](?:0?\d|1[0-4])(?::[0-5]\d)?$/.test(timezone)) new Intl.DateTimeFormat("en", { timeZone: timezone });

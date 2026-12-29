@@ -20,6 +20,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Verify the SDK and installation kit from this commit
+        run: sha256sum --strict --check vendor/contracts/SDK.sha256
       - name: Set image and release identifiers
         env:
           OWNER: ${{ github.repository_owner }}
@@ -89,22 +91,14 @@ jobs:
             docker tag "$IMAGE:$RELEASE_TAG-$variant" "$IMAGE:$variant"
             push_image "$IMAGE:$variant" "$RUNNER_TEMP/alias-$variant.log"
           done
-      - name: Fetch the shared installation kit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: KernelPanica/YourWorkspace
-          ref: 50bc1c0d868d5cb98e5ea241daa3cd3b88f53f82
-          sparse-checkout: deploy
-          path: workspace-kit
-          persist-credentials: false
       - name: Pin this product in the ecosystem Compose kit
         run: |
           set -euo pipefail
           ref=$(jq -er '.[] | select(.variant=="full-workspace") | .image' release-assets/images.json)
           [[ "$ref" =~ ^ghcr.io/[a-z0-9._-]+/yourtask@sha256:[a-f0-9]{64}$ ]]
           mv release-assets/full-workspace.compose.yaml release-assets/full-workspace.product.compose.yaml
-          cp workspace-kit/deploy/full-workspace.{compose.yaml,env.example} release-assets/
-          cp workspace-kit/deploy/README.md release-assets/INSTALL.md
+          cp vendor/workspace-kit/full-workspace.{compose.yaml,env.example} release-assets/
+          cp vendor/workspace-kit/README.md release-assets/INSTALL.md
           cp deploy/release-variants/README.md release-assets/VARIANTS.md
           cd release-assets
           sed -i "s|ghcr.io/kernelpanica/yourtask:full-workspace|$ref|g" full-workspace.compose.yaml full-workspace.env.example

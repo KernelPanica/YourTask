@@ -6,10 +6,14 @@ import type { TqlService } from "../tickets/tql-service.js";
 import { forbidden, type TicketAccess } from "../access/service.js";
 import { AppError } from "../errors.js";
 
-/** Dash downloads require application administration as well as export on every visible row. */
-export function canExportReport(admin: boolean, ids: readonly string[], access: ReadonlyMap<string, TicketAccess>) {
+/** A site decision or legacy administrator grant still requires export on every visible row. */
+export function canExportReport(
+  authorized: boolean,
+  ids: readonly string[],
+  access: ReadonlyMap<string, TicketAccess>,
+) {
   return (
-    admin &&
+    authorized &&
     ids.length > 0 &&
     ids.every((id) => {
       const row = access.get(id);
@@ -24,6 +28,7 @@ export async function exportSelection(
   tql: TqlService,
   viewer: UserRow,
   q: string,
+  approvedByDash = false,
 ) {
   const query = await tql.parse(q);
   return db.transaction(async () => {
@@ -31,7 +36,7 @@ export async function exportSelection(
     const ctx = await tickets.access.context(viewer);
     const { ids, total, accs } = await tql.match(viewer, query, { ctx, page: { limit: 10000, offset: 0 } });
     if (total > 10000) throw new AppError(422, "validation_failed", "Refine the selection to at most 10000 cards");
-    if (!canExportReport(tickets.access.isAdmin(ctx), ids, accs)) throw forbidden("export");
+    if (!canExportReport(approvedByDash || tickets.access.isAdmin(ctx), ids, accs)) throw forbidden("export");
     const items = await db
       .prepare(
         `SELECT t.key,t.title,t.status_id AS status,t.type_id AS type FROM tickets t

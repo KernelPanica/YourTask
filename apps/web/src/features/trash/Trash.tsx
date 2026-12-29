@@ -1,3 +1,4 @@
+import { useTicketKeyExample } from "../../api/ticket-key";
 import { ArrowCounterClockwise, Footprints, Trash as TrashIcon, X } from "@phosphor-icons/react";
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -197,6 +198,7 @@ function TrashDialog({
   onClearError(): void;
 }) {
   const { t } = useI18n();
+  const ticketKeyExample = useTicketKeyExample(230);
   const errorText = useErrorText();
   const [mode, setMode] = useState<ChildrenMode>(pending.input.children ?? "keep");
   const [target, setTarget] = useState(pending.input.targetKey ?? "");
@@ -269,7 +271,7 @@ function TrashDialog({
                   label={t("trash.targetKey")}
                   maxLength={40}
                   onChange={(event) => setTarget(event.target.value)}
-                  placeholder="AOS-230"
+                  placeholder={ticketKeyExample}
                   value={target}
                 />
                 <Input
@@ -378,6 +380,7 @@ export function DeletedTicketView({ error }: { error: ApiError }) {
 
 export function ParentTraces({ ticket, spaceSlug }: { ticket: Ticket; spaceSlug?: string | undefined }) {
   const { t, locale } = useI18n();
+  const ticketKeyExample = useTicketKeyExample(230);
   const errorText = useErrorText();
   const relink = useRelinkTrace();
   const [open, setOpen] = useState<string | null>(null);
@@ -443,7 +446,7 @@ export function ParentTraces({ ticket, spaceSlug }: { ticket: Ticket; spaceSlug?
                   label={t("trace.target")}
                   maxLength={40}
                   onChange={(event) => setTarget(event.target.value)}
-                  placeholder="AOS-230"
+                  placeholder={ticketKeyExample}
                   required
                   value={target}
                 />

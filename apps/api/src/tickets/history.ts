@@ -116,10 +116,30 @@ export function historyService(db: Database) {
     /** Что изменилось между двумя состояниями тикета; before = null — тикет только что создан. */
     async diff(before: Ticket | null, after: Ticket): Promise<Change[]> {
       if (!before) {
-        return [
+        const changes: Change[] = [
           { field: "created", from: null, to: value(after.title, after.title) },
           { field: "status", from: null, to: await status(after.statusId) },
         ];
+        // Keep initial estimates as journal evidence for closure-time reports.
+        const keys = Object.keys(after.values);
+        if (keys.length) {
+          const fields = (await db
+            .prepare(
+              `SELECT key,name,kind,scale_id,dimension_id FROM ticket_fields WHERE kind='estimate' AND key IN (${placeholders(keys)})`,
+            )
+            .all(...keys)) as FieldRow[];
+          for (const field of fields) {
+            const raw = after.values[field.key];
+            if (raw === undefined || raw === null) continue;
+            changes.push({
+              field: `values.${field.key}`,
+              fieldLabel: field.name,
+              from: null,
+              to: value(raw, await fieldText(field, raw)),
+            });
+          }
+        }
+        return changes;
       }
       const changes: Change[] = [];
       const plain = (

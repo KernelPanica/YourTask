@@ -4,7 +4,7 @@ import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "../tickets/TicketTypeSelect";
 import { ParentSuggestions, useParentSuggestions } from "../tickets/ParentSuggestions";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { CANCELLED_OUTCOME, canTransition, missingRequirements, type Ticket } from "@yourtask/contracts";
+import { CANCELLED_OUTCOME, canTransition, missingRequirements, reviewTarget, type Ticket } from "@yourtask/contracts";
 import { ApiError } from "../../api/client";
 import { useAbsencePeople } from "../../api/absence";
 import {
@@ -236,7 +236,9 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
     scheme.data?.statuses.filter(
       (status) => status.id !== ticket.statusId && canTransition(scheme.data!, ticket.statusId, status.id),
     ) ?? [];
-  const target = targets.find((status) => status.id === selected) ?? targets[0];
+  const typeKey = types.data?.items.find((type) => type.id === ticket.typeId)?.key;
+  const selectedStatus = targets.find((status) => status.id === selected) ?? targets[0];
+  const target = selectedStatus && reviewTarget(selectedStatus, ticket.workflowReview);
   const outcomes = (target?.outcomes ?? []).filter((key) => key !== CANCELLED_OUTCOME);
   const chosenOutcome = outcomes.includes(outcome) ? outcome : outcomes[0];
   const missing = target
@@ -244,7 +246,7 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
     : [];
   const pending = transition.isPending || cancel.isPending;
   const canCancel =
-    types.data?.items.find((type) => type.id === ticket.typeId)?.key.toLowerCase() !== "absence" &&
+    typeKey?.toLowerCase() !== "absence" &&
     scheme.data?.statuses.some((status) => status.category === "done" && status.outcomes.includes(CANCELLED_OUTCOME));
   const fieldName = (key: string) => fields.data?.items.find((field) => field.key === key)?.name ?? key;
   const requirementText = (field: string, fallback: string) =>

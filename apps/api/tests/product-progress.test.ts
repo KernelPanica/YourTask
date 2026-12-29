@@ -5,7 +5,7 @@ import { orm } from "../src/db/index.js";
 import { users } from "../src/db/schema.js";
 import type { IssuedProductSource, ProductOverview, ProductSummary, Ticket } from "@yourtask/contracts";
 import { createTestApp, signIn, csrf, type Client } from "./helpers.js";
-import { makeReader } from "./scenario-rights.js";
+import { makeReader, grantScenarioRights } from "./scenario-rights.js";
 import { progressService } from "../src/progress/service.js";
 import { decodeEvent, projectJournal } from "../src/progress/journal.js";
 
@@ -246,4 +246,145 @@ test("the dashboard batches products and the detailed journal reads only one pag
   expect(next.entries[0]).toMatchObject({ body: "Note 84", value: "8.5" });
   expect(next.entries.at(-1)).toMatchObject({ body: "Note 5", value: "0.6" });
   expect(next.value).toBe("16.5");
+});
+
+test("linked work is opt-in, deduplicates descendants, excludes hidden paths and follows reopening", async () => {
+  const created = await post(base, { ...definition, name: "Linked fixture", progressMode: "linked_work" });
+  expect(created.statusCode, created.body).toBe(201);
+  const linkedPath = base + "/" + created.json().id;
+  const ticket = async (title: string) => {
+    const response = await post("/api/v1/tickets", { spaceId: product.spaceId, typeId: "type-task", title });
+    expect(response.statusCode, response.body).toBe(201);
+    const row = response.json() as Ticket;
+    await app.db.prepare("UPDATE tickets SET is_test=0 WHERE id=?").run(row.id);
+    return row;
+  };
+  const a = await ticket("Stage A"),
+    b = await ticket("Stage B"),
+    shared = await ticket("Shared work"),
+    pending = await ticket("Pending work"),
+    hidden = await ticket("Private work");
+  for (const [child, parent] of [
+    [shared, a],
+    [shared, b],
+    [pending, a],
+    [hidden, a],
+  ]) {
+    const response = await post(`/api/v1/tickets/${child!.key}/parents`, { parentKey: parent!.key });
+    expect(response.statusCode, response.body).toBe(200);
+  }
+  for (const anchor of [a, b]) {
+    expect(
+      (await post(linkedPath + "/stages", { name: anchor.title, kind: "stage", ticketKey: anchor.key })).statusCode,
+    ).toBe(201);
+  }
+  const done = (await app.db
+    .prepare("SELECT id FROM scheme_statuses WHERE scheme_id='scheme-task' AND category='done' LIMIT 1")
+    .get()) as { id: string };
+  for (const child of [shared, hidden])
+    await app.db.prepare("UPDATE tickets SET status_id=?,outcome='done' WHERE id=?").run(done.id, child.id);
+  expect((await admin.request("GET", linkedPath)).json()).toMatchObject({
+    value: "66.67",
+    target: "100",
+    linkedWork: { completed: 2, total: 3 },
+    series: [],
+  });
+  // Numeric journal data is retained, but it does not replace the live linked-work projection.
+  expect((await post(linkedPath + "/entries", { eventId: "manual", body: "", value: "999" })).statusCode).toBe(200);
+  expect((await admin.request("GET", linkedPath)).json().value).toBe("66.67");
+  const person = (await signIn(app, { login: "vera" })).user;
+  await makeReader(app, person);
+  const privacy = await admin.request(
+    "PUT",
+    `/api/v1/tickets/${hidden.key}/visibility`,
+    { version: hidden.version, visibility: "hidden" },
+    await csrf(admin),
+  );
+  expect(privacy.statusCode, privacy.body).toBe(200);
+  expect((await person.request("GET", linkedPath)).json()).toMatchObject({
+    value: "50",
+    linkedWork: { completed: 1, total: 2 },
+  });
+  await app.db.prepare("UPDATE tickets SET outcome='cancelled' WHERE id=?").run(shared.id);
+  expect((await person.request("GET", linkedPath)).json()).toMatchObject({
+    value: "0",
+    linkedWork: { completed: 0, total: 2 },
+  });
+  await app.db.prepare("UPDATE tickets SET status_id=?,outcome=NULL WHERE id=?").run(pending.statusId, shared.id);
+  expect((await person.request("GET", linkedPath)).json().value).toBe("0");
+  const uid = (await person.request("GET", "/api/v1/me")).json().user.id;
+  const viewer = await orm(app.db).select().from(users).where(eq(users.id, uid)).get();
+  expect(await progressService(app.db, "AOS").summaries(viewer!)).toContainEqual(
+    expect.objectContaining({ id: created.json().id, value: "0", linkedWork: { completed: 0, total: 2 } }),
+  );
+  const nested = await ticket("Nested work");
+  expect((await post(`/api/v1/tickets/${nested.key}/parents`, { parentKey: pending.key })).statusCode).toBe(200);
+  await app.db.prepare("UPDATE tickets SET status_id=?,outcome='done' WHERE id=?").run(done.id, nested.id);
+  expect((await person.request("GET", linkedPath)).json()).toMatchObject({
+    value: "33.33",
+    linkedWork: { completed: 1, total: 3 },
+  });
+  const hideBranch = await admin.request(
+    "PUT",
+    `/api/v1/tickets/${pending.key}/visibility`,
+    { version: pending.version, visibility: "hidden" },
+    await csrf(admin),
+  );
+  expect(hideBranch.statusCode, hideBranch.body).toBe(200);
+  expect((await person.request("GET", linkedPath)).json()).toMatchObject({
+    value: "0",
+    linkedWork: { completed: 0, total: 1 },
+  });
+  expect((await get()).value).toBeNull();
+});
+
+test("linked work with no visible children stays unknown and omitted PATCH mode preserves opt-in", async () => {
+  const created = await post(base, { ...definition, progressMode: "linked_work" });
+  const linkedPath = base + "/" + created.json().id;
+  expect((await admin.request("GET", linkedPath)).json()).toMatchObject({
+    value: null,
+    linkedWork: { completed: 0, total: 0 },
+  });
+  expect((await change(linkedPath, { ...fields, version: 1 })).json().progressMode).toBe("linked_work");
+  expect((await post(base, { ...definition, progressMode: "fake" })).statusCode).toBe(400);
+  expect((await post(linkedPath + "/entries", { body: "", eventId: "retained", value: "12" })).statusCode).toBe(200);
+  expect(
+    (
+      await change(linkedPath, {
+        name: "Rename",
+        metric: "Linked work completed",
+        unit: "%",
+        target: "100",
+        version: 2,
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect((await change(linkedPath, { ...fields, version: 3, progressMode: "metric" })).statusCode).toBe(200);
+  expect((await admin.request("GET", linkedPath)).json()).toMatchObject({
+    value: "12",
+    metric: fields.metric,
+    unit: fields.unit,
+  });
+});
+
+test("scoped planners manage linked products without automation rights and cannot manage another space", async () => {
+  const planner = (await signIn(app, { login: "vera" })).user;
+  await makeReader(app, planner);
+  const grantId = await grantScenarioRights(admin, planner, product.spaceId, { view: ["all"], plan: ["all"] });
+  await app.db
+    .prepare("UPDATE access_profiles SET is_test=0 WHERE id=(SELECT profile_id FROM access_grants WHERE id=?)")
+    .run(grantId);
+  await app.db.prepare("UPDATE access_grants SET is_test=0 WHERE id=?").run(grantId);
+  const created = await post(base, { ...definition, progressMode: "linked_work" }, planner);
+  expect(created.statusCode, created.body).toBe(201);
+  expect(created.json()).toMatchObject({ canManage: true, canConnect: false });
+  const productPath = base + "/" + created.json().id;
+  expect((await post(productPath + "/stages", { name: "Stage", kind: "stage" }, planner)).statusCode).toBe(201);
+  expect(
+    (await post(productPath + "/sources", { name: "Hook", kind: "custom", mode: "note" }, planner)).statusCode,
+  ).toBe(403);
+  expect(
+    (await post(base, { ...definition, spaceId: "space-infrastructure", progressMode: "linked_work" }, planner))
+      .statusCode,
+  ).toBe(404);
 });

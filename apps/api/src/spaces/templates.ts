@@ -1,9 +1,12 @@
+import { emptyStatusBindings, workflowSchemeBindings } from "../tickets/workflow-bindings.js";
 import { copyBoardZones } from "../boards/zones.js";
 import { flatMapSeries, mapSeries } from "../db/series.js";
 import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
+  WORKFLOW_STATUS_ROLES,
+  type WorkflowStatusBindings,
   searchToTql,
   printTql,
   type Board,
@@ -58,7 +61,7 @@ interface Snapshot {
   enforceSubordination: boolean;
   /** Catalog definitions are shared globally; this copy records the captured configuration. */
   catalog: { types: TicketType[]; fields: TicketField[]; ticketTemplates: TicketTemplate[] };
-  schemes: StatusScheme[];
+  schemes: (StatusScheme & { workflowBindings?: WorkflowStatusBindings })[];
   boards: BoardRow[];
 }
 interface InstantiateInput {
@@ -144,7 +147,10 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
             await mapSeries(type.templates, async (template) => await types.template(viewer, template.id)),
         ),
       },
-      schemes: await mapSeries(catalogTypes, async (type) => await schemes.get(viewer, type.id, source.id)),
+      schemes: await mapSeries(catalogTypes, async (type) => ({
+        ...(await schemes.get(viewer, type.id, source.id)),
+        workflowBindings: (await workflowSchemeBindings(db, type.id, source.id)).statuses,
+      })),
       boards: (await db
         .prepare(
           `SELECT name, query, lanes, sort, done_days, chips, tql_lanes, tql_chips, zones FROM boards
@@ -169,6 +175,35 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
         "conflict",
         "This space template has an unsupported snapshot; save it from a space again",
       );
+    }
+    if (new Set(snapshot.schemes.map((scheme) => scheme.typeId)).size !== snapshot.schemes.length)
+      validation("template", "The snapshot repeats a type scheme");
+    for (const scheme of snapshot.schemes) {
+      const ids = new Set(scheme.statuses.map((status) => status.id));
+      if (
+        ids.size !== scheme.statuses.length ||
+        scheme.statuses.some((status) => typeof status.id !== "string" || !status.id)
+      )
+        validation("template", "The snapshot requires distinct source status IDs");
+      if (scheme.workflowBindings !== undefined) {
+        const roles = scheme.workflowBindings;
+        if (
+          !roles ||
+          typeof roles !== "object" ||
+          Array.isArray(roles) ||
+          Object.keys(roles).length !== WORKFLOW_STATUS_ROLES.length ||
+          Object.keys(roles).some(
+            (role) => !WORKFLOW_STATUS_ROLES.includes(role as (typeof WORKFLOW_STATUS_ROLES)[number]),
+          ) ||
+          WORKFLOW_STATUS_ROLES.some(
+            (role) => roles[role] !== null && (typeof roles[role] !== "string" || !ids.has(roles[role]!)),
+          )
+        )
+          validation(
+            "template",
+            "Workflow roles must refer to exact statuses of their captured scheme, or be unassigned",
+          );
+      }
     }
     return snapshot;
   }
@@ -385,11 +420,32 @@ export const spaceTemplateRoutes: FastifyPluginAsync<{ db: Database }> = async (
             )
             .run(spaceId, slug, name, Number(snapshot.enforceSubordination), createdAsTest(user), now, now);
           for (const scheme of snapshot.schemes) {
-            await schemes.put(user, scheme.typeId, {
+            const copied = await schemes.put(user, scheme.typeId, {
               spaceId,
               strictOrder: scheme.strictOrder,
               statuses: scheme.statuses,
             });
+            // put preserves the submitted order while allocating fresh IDs. Pair
+            // each source ID with its returned ID, never with a label or live workflow.
+            if (copied.statuses.length !== scheme.statuses.length)
+              throw new AppError(409, "conflict", "The copied status scheme changed");
+            const ids = new Map(scheme.statuses.map((status, index) => [status.id, copied.statuses[index]!.id]));
+            const roles = scheme.workflowBindings ?? emptyStatusBindings();
+            const mapped = Object.fromEntries(
+              WORKFLOW_STATUS_ROLES.map((role) => [
+                role,
+                roles[role] === null ? null : (ids.get(roles[role]!) ?? null),
+              ]),
+            );
+            const target = await workflowSchemeBindings(db, scheme.typeId, spaceId);
+            if (target.inherited) throw new AppError(409, "conflict", "The copied space scheme is missing");
+            // Replace any automatic inheritance done by put. Legacy snapshots
+            // have no authority to assign business actions from today's globals.
+            await db
+              .prepare(
+                "INSERT INTO workflow_scheme_bindings(scheme_id,roles_json,revision) VALUES(?,?,1) ON CONFLICT(scheme_id) DO UPDATE SET roles_json=excluded.roles_json,revision=workflow_scheme_bindings.revision+1",
+              )
+              .run(target.schemeId, JSON.stringify(mapped));
           }
           const sourceStatuses = snapshot.schemes.map((scheme) => ({
             typeId: scheme.typeId,

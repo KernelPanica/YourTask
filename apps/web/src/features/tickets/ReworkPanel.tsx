@@ -2,7 +2,6 @@ import { CreateRecordForm } from "@yourworkspace/ui";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import type { BugDecision, PersonRef, ReworkBug, ReworkView, Ticket } from "@yourtask/contracts";
-import { usePeople } from "../../api/hooks";
 import { useRework, useReworkAction } from "../../api/rework";
 import { ApiError } from "../../api/client";
 import { CheckboxPicker } from "../../components/CheckboxPicker";
@@ -67,21 +66,13 @@ function FeatureRework({ view }: { view: ReworkView }) {
       <Card className="rework-panel rework-panel--empty">
         <div className="rework-panel__header">
           <h2>{t("rework.title")}</h2>
-          <span className="ui-field__hint">
-            {t("rework.empty")} · {t("rework.owner")}: {view.owner?.name ?? t("rework.ownerUnset")}
-          </span>
+          <span className="ui-field__hint">{t("rework.empty")}</span>
           {view.canReport ? (
             <Button type="button" variant="secondary" onClick={() => setReporting(true)}>
               {t("rework.report")}
             </Button>
           ) : null}
         </div>
-        {view.canSetOwner ? (
-          <details>
-            <summary>{t("rework.owner")}</summary>
-            <FeatureOwner view={view} />
-          </details>
-        ) : null}
       </Card>
     );
   return (
@@ -94,7 +85,6 @@ function FeatureRework({ view }: { view: ReworkView }) {
           </Button>
         ) : null}
       </div>
-      <FeatureOwner view={view} />
       {reporting ? <ProblemReport view={view} close={() => setReporting(false)} /> : null}
       {view.bugs.length ? (
         <div className="rework-panel__counts">
@@ -151,61 +141,14 @@ function FeatureRework({ view }: { view: ReworkView }) {
   );
 }
 
-function FeatureOwner({ view }: { view: ReworkView }) {
-  const { t } = useI18n();
-  const people = usePeople();
-  const save = useReworkAction(view.feature.key);
-  const errorText = useErrorText();
-  const [ownerId, setOwnerId] = useState(view.owner?.id ?? "");
-  useEffect(() => setOwnerId(view.owner?.id ?? ""), [view.owner?.id]);
-  if (!view.canSetOwner)
-    return (
-      <p className="ui-field__hint">
-        {t("rework.owner")} · {view.owner?.name ?? t("rework.ownerUnset")}
-      </p>
-    );
-  return (
-    <>
-      <form
-        className="rework-panel__owner"
-        onSubmit={(event) => {
-          event.preventDefault();
-          save.mutate({ action: "owner", version: view.feature.version, ownerId: ownerId || null });
-        }}
-      >
-        <Select label={t("rework.owner")} value={ownerId} onChange={(event) => setOwnerId(event.target.value)}>
-          <option value="">{t("rework.ownerUnset")}</option>
-          {view.owner && !people.data?.items.some((person) => person.id === view.owner?.id) ? (
-            <option value={view.owner.id}>{view.owner.name}</option>
-          ) : null}
-          {people.data?.items.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </Select>
-        <Button
-          type="submit"
-          variant="secondary"
-          loading={save.isPending}
-          disabled={ownerId === (view.owner?.id ?? "")}
-        >
-          {t("rework.ownerSave")}
-        </Button>
-      </form>
-      <Notice error={save.isError ? errorText(save.error) : null} onDismiss={() => save.reset()} />
-    </>
-  );
-}
-
 function ProblemReport({ view, close }: { view: ReworkView; close(): void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const report = useReworkAction(view.feature.key);
   const errorText = useErrorText();
   const evidenceId = useId();
   const [title, setTitle] = useState("");
   const [evidence, setEvidence] = useState("");
-  const [critical, setCritical] = useState(false);
+  const [severity, setSeverity] = useState("");
   function submit(event: FormEvent) {
     event.preventDefault();
     report.mutate(
@@ -214,7 +157,7 @@ function ProblemReport({ view, close }: { view: ReworkView; close(): void }) {
         version: view.feature.version,
         title: title.trim(),
         evidence: evidence.trim(),
-        ...(critical ? { severity: "field-severity-critical" } : {}),
+        ...(severity ? { severity } : {}),
       },
       { onSuccess: close },
     );
@@ -262,10 +205,20 @@ function ProblemReport({ view, close }: { view: ReworkView; close(): void }) {
         </p>
       </div>
       <div className="rework-report__footer">
-        <label className="checkbox-inline">
-          <input type="checkbox" checked={critical} onChange={(event) => setCritical(event.target.checked)} />
-          {t("rework.critical")}
-        </label>
+        {view.severityOptions?.length ? (
+          <Select
+            label={locale === "ru" ? "Критичность" : "Severity"}
+            value={severity}
+            onChange={(e) => setSeverity(e.target.value)}
+          >
+            <option value="">—</option>
+            {view.severityOptions.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </Select>
+        ) : null}
       </div>
       <Notice error={report.isError ? errorText(report.error) : null} onDismiss={() => report.reset()} />
     </CreateRecordForm>

@@ -6,6 +6,7 @@ import { isTaskLoginScreen } from "@yourtask/contracts";
 import { safeLoginReturn } from "@yourworkspace/client/return-path";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import { useMe } from "../api/hooks";
+import { TicketPrefix } from "../api/ticket-key";
 import { useI18n } from "../i18n";
 import { ErrorState, Loading } from "./states";
 import { MaintenanceGate } from "../features/maintenance/MaintenanceGate";
@@ -31,6 +32,9 @@ const DimensionPage = lazy(() =>
 const TypesPage = lazy(() => import("../features/setup/TypePages").then((m) => ({ default: m.TypesPage })));
 const TypePage = lazy(() => import("../features/setup/TypePages").then((m) => ({ default: m.TypePage })));
 const SchemePage = lazy(() => import("../features/setup/SchemePage").then((m) => ({ default: m.SchemePage })));
+const WorkflowBindingsPage = lazy(() =>
+  import("../features/setup/WorkflowBindingsPage").then((m) => ({ default: m.WorkflowBindingsPage })),
+);
 const LinkDocumentPage = lazy(() => import("../features/tickets/LinkDocumentPage"));
 const TicketPage = lazy(() => import("../features/tickets/TicketPage").then((m) => ({ default: m.TicketPage })));
 const TemplatePage = lazy(() => import("../features/setup/TemplatePage").then((m) => ({ default: m.TemplatePage })));
@@ -48,6 +52,9 @@ const ProfilePage = lazy(() => import("../features/access/AccessPage").then((m) 
 const TreePage = lazy(() => import("../features/tickets/TreePage").then((m) => ({ default: m.TreePage })));
 const TagsPage = lazy(() => import("../features/tags/TagsPage").then((m) => ({ default: m.TagsPage })));
 const LinkTypesPage = lazy(() => import("../features/setup/LinkTypesPage").then((m) => ({ default: m.LinkTypesPage })));
+const PlanningSettingsPage = lazy(() =>
+  import("../features/setup/PlanningSettingsPage").then((m) => ({ default: m.PlanningSettingsPage })),
+);
 const AttachmentSettingsPage = lazy(() =>
   import("../features/setup/AttachmentSettingsPage").then((m) => ({ default: m.AttachmentSettingsPage })),
 );
@@ -116,7 +123,11 @@ function Protected() {
     const returnTo = safeLoginReturn(`${location.pathname}${location.search}${location.hash}`, isTaskLoginScreen);
     return <Navigate replace to={returnTo === "/" ? "/login" : `/login?returnTo=${encodeURIComponent(returnTo)}`} />;
   }
-  return <AppShell me={me.data} />;
+  return (
+    <TicketPrefix.Provider value={me.data.ticketKeyPrefix}>
+      <AppShell me={me.data} />
+    </TicketPrefix.Provider>
+  );
 }
 
 function ProductRoutes() {
@@ -177,6 +188,7 @@ function ProductRoutes() {
           <Route element={<TypesPage />} path="/types" />
           <Route element={<TypePage />} path="/types/:id" />
           <Route element={<SchemePage />} path="/types/:id/scheme" />
+          <Route element={<WorkflowBindingsPage />} path="/types/:id/workflow-bindings" />
           <Route element={<TicketPage />} path="/tickets/:key" />
           <Route element={<TemplatePage />} path="/templates/:id" />
           <Route element={<FieldsPage />} path="/fields" />
@@ -184,6 +196,7 @@ function ProductRoutes() {
           <Route element={<EstimatesPage />} path="/estimates" />
           <Route element={<LinkTypesPage />} path="/link-types" />
           <Route element={<TagsPage />} path="/tags" />
+          <Route element={<PlanningSettingsPage />} path="/settings/planning" />
           <Route element={<AttachmentSettingsPage />} path="/attachment-settings" />
           <Route element={<PersonPage />} path="/people/:id" />
           <Route element={<GroupsPage kind="guilds" />} path="/guilds" />

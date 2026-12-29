@@ -222,6 +222,7 @@ export interface BoardCard {
   statusId: string;
   statusName: string;
   columnKey?: string;
+  countsLoad?: boolean;
   category: BoardStatusOption["category"];
   waiting: boolean;
   /** Current status duration meets the ticket space threshold. */
@@ -288,6 +289,8 @@ export interface BoardReworkBug {
   key: string;
   title: string;
   statusName: string;
+  /** Resolved by the effective status scheme. Display names may be edited. */
+  inReview?: boolean;
   version: number;
   decision: "before_acceptance" | "later" | "wont_fix" | null;
   fixState: "waiting_fix" | "waiting_review" | null;

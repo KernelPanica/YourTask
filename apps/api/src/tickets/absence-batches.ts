@@ -7,9 +7,17 @@ import { isUniqueViolation } from "../directory/common.js";
 import { notifier, type NotifyEvent } from "../notifications/service.js";
 import { tqlService } from "./tql-service.js";
 import { ticketService } from "./service.js";
-import { ABSENCE_REASON, ABSENCE_TYPE_ID, validateAbsencePeriod } from "./absence.js";
+import {
+  ABSENCE_REASON,
+  ABSENCE_TYPE_ID,
+  validateAbsencePeriod,
+  canBatchAbsences,
+  canManageAbsence,
+  absenceAssignee,
+  absencePeople,
+} from "./absence.js";
 type Snapshot = { key: string; version: number; startDate: string; endDate: string };
-type Receipt = { kind: "absence-batch"; keys: string[]; snapshots: Snapshot[] };
+type Receipt = { kind: "absence-batch"; spaceId?: string; keys: string[]; snapshots: Snapshot[] };
 export function absenceBatchService(db: Database, keyPrefix: string) {
   const tickets = ticketService(db, keyPrefix);
   const tql = tqlService(db, tickets);
@@ -19,9 +27,18 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
     (await db
       .prepare("SELECT fingerprint,result_keys FROM ticket_operations WHERE actor_id=? AND request_id=?")
       .get(viewer.id, id)) as { fingerprint: string; result_keys: string } | undefined;
-  async function permission(viewer: UserRow, spaceId: string) {
+  async function permission(viewer: UserRow, spaceId: string, kind?: "create" | "dates") {
     const rights = await tickets.access.spaceRights(viewer, spaceId);
-    if (!rights.has("bulk")) throw new AppError(403, "forbidden", "Bulk permission required");
+    if (
+      !(await canBatchAbsences(db, viewer)) ||
+      !rights.has("view") ||
+      (kind === "create"
+        ? !rights.has("create")
+        : kind === "dates"
+          ? !(rights.has("edit") && rights.has("dates"))
+          : !(rights.has("create") || (rights.has("edit") && rights.has("dates"))))
+    )
+      throw new AppError(403, "forbidden", "Absence management permission required");
   }
   async function replay(
     viewer: UserRow,
@@ -32,10 +49,18 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
       throw new AppError(409, "conflict", "Request id already belongs to another operation");
     const receipt = JSON.parse(saved.result_keys) as Receipt;
     const items = [];
-    await permission(viewer, input.spaceId);
+    await permission(viewer, input.spaceId, input.kind);
     for (const key of receipt.keys) {
       const loaded = await tickets.load(viewer, key);
-      tickets.requireRight(loaded.acc, "bulk");
+      if (loaded.row.space_id !== input.spaceId || loaded.row.type_id !== ABSENCE_TYPE_ID)
+        throw new AppError(403, "forbidden", "Absence scope changed");
+      const person = await absenceAssignee(db, loaded.row.id);
+      if (!person || !(await canManageAbsence(db, viewer, person)))
+        throw new AppError(403, "forbidden", "Person outside absence scope");
+      if (input.kind === "dates") {
+        tickets.requireRight(loaded.acc, "edit");
+        tickets.requireRight(loaded.acc, "dates");
+      }
       if (loaded.row.key !== key)
         throw new AppError(409, "conflict", "An absence was redirected; review it before replaying the batch");
       items.push(await tickets.get(viewer, key));
@@ -43,7 +68,7 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
     return { items, operationId: input.requestId, undoAvailable: receipt.snapshots.length > 0 };
   }
   async function perform(viewer: UserRow, input: AbsenceBatchInput) {
-    await permission(viewer, input.spaceId);
+    await permission(viewer, input.spaceId, input.kind);
     if (!input.rows.length || input.rows.length > 100)
       throw new AppError(400, "validation_failed", "Choose 1–100 absence rows");
     const seen = new Set<string>();
@@ -73,7 +98,8 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
       const loaded = [];
       for (const row of input.rows) {
         const item = await tickets.load(viewer, row.key);
-        tickets.requireRight(item.acc, "bulk");
+        tickets.requireRight(item.acc, "edit");
+        tickets.requireRight(item.acc, "dates");
         if (
           item.row.type_id !== ABSENCE_TYPE_ID ||
           item.row.space_id !== input.spaceId ||
@@ -112,7 +138,7 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
       return { typeId: ABSENCE_TYPE_ID };
     },
     async selection(viewer: UserRow, spaceId: string, query: string) {
-      await permission(viewer, spaceId);
+      await permission(viewer, spaceId, "dates");
       const parsed = await tql.parse(query);
       const type = {
         kind: "cond" as const,
@@ -120,16 +146,29 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
         op: "=" as const,
         value: { kind: "string" as const, text: ABSENCE_TYPE_ID },
       };
-      parsed.where = parsed.where ? { kind: "and", items: [parsed.where, type] } : type;
+      const people = await absencePeople(db, viewer);
+      if (!people.length) return { items: [] };
+      const personScope = {
+        kind: "cond" as const,
+        field: "assignee",
+        op: "in" as const,
+        values: people.map((id) => ({ kind: "string" as const, text: id })),
+      };
+      parsed.where = { kind: "and", items: [...(parsed.where ? [parsed.where] : []), type, personScope] };
       const found = await tql.match(viewer, parsed, { spaceId, fullOnly: true, page: { offset: 0, limit: 101 } });
       if (found.total > 100)
         throw new AppError(422, "validation_failed", "Choose no more than 100 absences; narrow the filter");
       const items = [];
       for (const id of found.ids) {
         const loaded = await tickets.load(viewer, id);
-        tickets.requireRight(loaded.acc, "bulk");
-        tickets.requireRight(loaded.acc, "edit");
-        tickets.requireRight(loaded.acc, "dates");
+        const person = await absenceAssignee(db, loaded.row.id);
+        if (
+          !person ||
+          !(await canManageAbsence(db, viewer, person)) ||
+          !loaded.acc.rights.has("edit") ||
+          !loaded.acc.rights.has("dates")
+        )
+          continue;
         const card = await tickets.get(viewer, id);
         if (!card.startDate || !card.endDate)
           throw new AppError(403, "forbidden", "Dates must be readable for bulk recovery");
@@ -171,7 +210,12 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
           if (saved) return replay(viewer, input, saved);
           const events: NotifyEvent[] = [];
           const { items, snapshots } = await notifier(db).enter(events, () => perform(viewer, input));
-          const receipt: Receipt = { kind: "absence-batch", keys: items.map((item) => item.key), snapshots };
+          const receipt: Receipt = {
+            kind: "absence-batch",
+            spaceId: input.spaceId,
+            keys: items.map((item) => item.key),
+            snapshots,
+          };
           await db
             .prepare(
               "INSERT INTO ticket_operations(actor_id,request_id,fingerprint,result_key,result_keys) VALUES(?,?,?,?,?)",
@@ -199,6 +243,9 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
             "conflict",
             "Created absences must be reviewed and archived individually; history is preserved",
           );
+        if (!receipt.spaceId)
+          throw new AppError(409, "conflict", "Review this legacy batch individually before recovery");
+        await permission(viewer, receipt.spaceId, "dates");
         const already = await prior(viewer, `undo:${id}`);
         if (already && already.fingerprint !== "absence-undo")
           throw new AppError(409, "conflict", "Undo request id belongs to another operation");
@@ -206,7 +253,11 @@ export function absenceBatchService(db: Database, keyPrefix: string) {
         const loaded = [];
         for (const snapshot of receipt.snapshots) {
           const item = await tickets.load(viewer, snapshot.key);
-          tickets.requireRight(item.acc, "bulk");
+          if (item.row.space_id !== receipt.spaceId)
+            throw new AppError(409, "conflict", "Absence space changed; review before recovery");
+          const person = await absenceAssignee(db, item.row.id);
+          if (item.row.type_id !== ABSENCE_TYPE_ID || !person || !(await canManageAbsence(db, viewer, person)))
+            throw new AppError(403, "forbidden", "Person outside absence scope");
           tickets.requireRight(item.acc, "dates");
           tickets.requireRight(item.acc, "edit");
           if (item.row.key !== snapshot.key) throw new AppError(409, "conflict", "An absence was redirected");

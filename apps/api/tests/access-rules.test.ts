@@ -17,6 +17,7 @@ import {
 } from "@yourtask/contracts";
 import { openDatabase } from "../src/db/index.js";
 import { migrate } from "../src/db/index.js";
+import { profileCapabilities } from "../src/access/policy.js";
 
 // Контекст выдачи: человек в команде «Жабы» и в колодце «ГД».
 const me: ScopeContext = { userId: "me", teams: new Set(["toads"]), guilds: new Set(["gd"]) };
@@ -79,7 +80,7 @@ describe("space roles and legacy scopes", () => {
       60, 70, 80, 90,
     ]);
   });
-  test("the migration persists the same rights as the contracts", async () => {
+  test("legacy profiles retain their stored grants and expose the same capabilities as the contracts", async () => {
     const db = openDatabase(":memory:");
     await migrate(db);
     const rows = (await db.prepare("SELECT key, rights FROM access_profiles WHERE is_system = 1").all()) as {
@@ -87,7 +88,12 @@ describe("space roles and legacy scopes", () => {
       rights: string;
     }[];
     expect(rows.map((row) => row.key).sort()).toEqual([...STARTER_PROFILE_KEYS].sort());
-    for (const row of rows) expect(JSON.parse(row.rights), row.key).toEqual(starterRights(row.key));
+    for (const row of rows) {
+      const saved = JSON.parse(row.rights);
+      expect(saved, row.key).not.toHaveProperty("archive");
+      expect(profileCapabilities(saved, true), row.key).toEqual(starterRights(row.key));
+      expect(profileCapabilities(saved, false), row.key).toEqual(saved);
+    }
     await db.close();
   });
 });

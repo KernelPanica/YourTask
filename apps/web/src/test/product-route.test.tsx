@@ -16,4 +16,8 @@ test("saved Task product links survive sign-in and retain the selected Dash pane
     workspace + "/game-1?stage=s1&entry=e1&source=git",
   );
   expect(productDestination(workspace, "another/path", "?source=git")).toBe(workspace);
+  expect(productDestination(workspace, "game-1", "?panel=stages&release=r2", "#entry-4")).toBe(
+    workspace + "/game-1?panel=stages&release=r2#entry-4",
+  );
+  expect(productDestination(workspace, "game-1", "?other=private", "#token=private")).toBe(workspace + "/game-1");
 });

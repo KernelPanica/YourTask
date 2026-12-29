@@ -219,6 +219,12 @@ function WorkspaceShell({ me }: { me: Me }) {
   const canConfigureProcess = canAdminister || spaces.data?.items.some((space) => space.rights?.includes("configure"));
   const setup = canAdminister
     ? [
+        {
+          to: "/settings/planning",
+          label: locale === "en" ? "Planning" : "Планирование",
+          icon: "SlidersHorizontal",
+          end: false,
+        },
         { to: "/types", label: t("shell.types"), icon: "Types", end: false },
         { to: "/fields", label: t("shell.fields"), icon: "Rows", end: false },
         ...(canConfigureProcess ? [processEditor] : []),

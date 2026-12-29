@@ -124,3 +124,40 @@ test("reporting a problem needs only summary and evidence", async () => {
     expect(request).toEqual({ version: 7, title: "Камера дёргается", evidence: "Повторяется при прыжке" }),
   );
 });
+
+test("custom feature reports send only server-provided severity option IDs", async () => {
+  let request: unknown;
+  const view = {
+    feature: { id: "custom", key: "CUSTOM-20", title: "Custom workflow", version: 7 },
+    owner: coder,
+    bugs: [],
+    counts: { undecided: 0, rework: 0, known: 0 },
+    canReport: true,
+    canSetOwner: false,
+    severityOptions: [{ id: "severity-urgent-custom", label: "Urgent custom" }],
+  };
+  mockApi({
+    "GET /api/v1/tickets/CUSTOM-20/rework": () => ({ status: 200, body: view }),
+    "POST /api/v1/tickets/CUSTOM-20/test-bugs": (init) => {
+      request = JSON.parse(String(init?.body));
+      return { status: 200, body: { ticket } };
+    },
+  });
+  renderRework(
+    <ReworkPanel ticket={{ ...ticket, key: "CUSTOM-20", typeId: "custom-feature", reworkAvailable: true }} />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Нашёл проблему" }));
+  const form = screen.getByRole("form", { name: "Нашёл проблему" });
+  fireEvent.change(within(form).getByLabelText("Кратко о проблеме"), { target: { value: "Custom report" } });
+  fireEvent.change(within(form).getByLabelText("Что произошло"), { target: { value: "Observed issue" } });
+  fireEvent.change(within(form).getByLabelText("Критичность"), { target: { value: "severity-urgent-custom" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Создать баг" }));
+  await waitFor(() =>
+    expect(request).toEqual({
+      version: 7,
+      title: "Custom report",
+      evidence: "Observed issue",
+      severity: "severity-urgent-custom",
+    }),
+  );
+});

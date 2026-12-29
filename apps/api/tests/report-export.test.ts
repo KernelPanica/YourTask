@@ -42,6 +42,8 @@ test("report export requires explicit authority and records a successful report 
     expect(visible.get(res.json().id)).toMatchObject({ team: [], guild: [], goal: [], parent: [], size: null });
     expect((await tql.search(actor, { q: "ExportSelectionProbe" })).total).toBe(1);
     await expect(read(actor)).rejects.toMatchObject({ code: "forbidden" });
+    const approved = () => exportSelection(app.db, tickets, tql, actor, "ExportSelectionProbe", true);
+    await expect(approved()).rejects.toMatchObject({ code: "forbidden" });
     for (const profile of ["profile-guild-lead", "profile-space-admin", "profile-administrator"]) {
       // Only this disposable grant changes. All three profiles have the ordinary Task export right.
       await app.db
@@ -49,13 +51,14 @@ test("report export requires explicit authority and records a successful report 
         .run(profile, profile === "profile-administrator" ? null : "space-production", grant.json().id);
       const access = await tickets.access.evaluate(actor, res.json().id);
       expect(access.rights.has("export")).toBe(true);
+      if (profile === "profile-guild-lead") expect((await approved()).items).toHaveLength(1);
       if (profile === "profile-administrator") expect((await read(actor)).items).toHaveLength(1);
       else await expect(read(actor)).rejects.toMatchObject({ code: "forbidden" });
     }
     await app.db.prepare("DELETE FROM access_grants WHERE id=?").run(grant.json().id);
     await expect(read(actor)).rejects.toMatchObject({ code: "forbidden" });
     expect((await read(people.find((u) => u.role === "superadmin")!)).items).toHaveLength(1);
-    expect(await app.db.prepare("SELECT id FROM security_events WHERE action='export.yourdash'").all()).toHaveLength(2);
+    expect(await app.db.prepare("SELECT id FROM security_events WHERE action='export.yourdash'").all()).toHaveLength(3);
   } finally {
     await app.close();
   }

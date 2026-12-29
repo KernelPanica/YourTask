@@ -99,6 +99,47 @@ test.each([
     expect((await admin.request("GET", "/api/v1/tickets/" + foreign.key)).json().archived).toBeNull();
   },
 );
+test("an explicitly delegated archive action works without edit, stays scoped and is revocable", async () => {
+  const id = (await actor.request("GET", "/api/v1/me")).json().user.id;
+  const scope = await space("Scoped archive"),
+    other = await space("Outside archive");
+  const own = await card(scope, "Scoped test"),
+    outside = await card(other, "Outside");
+  await app.db
+    .prepare(
+      "INSERT INTO access_profiles(id,key,name,rights,is_system,created_at,updated_at,home_space_id) VALUES('archive-role','archive-role','Archiver',?,0,1,1,?)",
+    )
+    .run(JSON.stringify({ view: ["all"], archive: ["all"] }), scope);
+  await app.db
+    .prepare(
+      "INSERT INTO access_grants(id,subject_kind,subject_id,space_id,profile_id,created_at) VALUES('archive-grant','person',?,?,'archive-role',1)",
+    )
+    .run(id, scope);
+  const path = "/api/v1/tickets/" + own.key;
+  const archive = await write(actor, "POST", path + "/archive", { version: own.version, reason: "unmarked" });
+  expect(archive.statusCode, archive.body).toBe(200);
+  expect(
+    (await write(actor, "PATCH", path, { version: archive.json().version, description: "Denied" })).statusCode,
+  ).toBe(403);
+  const restored = await write(actor, "POST", path + "/unarchive", { version: archive.json().version });
+  expect(restored.statusCode, restored.body).toBe(200);
+  expect([403, 404]).toContain(
+    (
+      await write(actor, "POST", "/api/v1/tickets/" + outside.key + "/archive", {
+        version: outside.version,
+        reason: "unmarked",
+      })
+    ).statusCode,
+  );
+  await app.db
+    .prepare("UPDATE access_profiles SET rights=? WHERE id='archive-role'")
+    .run(JSON.stringify({ view: ["all"] }));
+  expect(
+    (await write(actor, "POST", path + "/archive", { version: restored.json().version, reason: "unmarked" }))
+      .statusCode,
+  ).toBe(403);
+});
+
 test("ST15 superadmin can archive a disposable card without changing its identity or destroying history", async () => {
   const s = await space("ST15 superadmin fixture"),
     c = await card(s, "Synthetic administrative card");

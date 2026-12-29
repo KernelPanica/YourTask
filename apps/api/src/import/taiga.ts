@@ -20,65 +20,45 @@ function scalar(value: unknown): string | undefined {
       : undefined;
 }
 
+import { aosLegacyProfile } from "./taiga-profile.js";
 export interface TaigaProjectSuggestion {
-  space: "Дирекция" | "Core" | "Инфраструктура" | "Производство" | null;
+  space: string | null;
+  spaceSlug?: string;
   roadmap: boolean;
   requiresDecision: boolean;
   archiveReason: string | null;
 }
-
-export function suggestTaigaProject(name: string): TaigaProjectSuggestion {
-  const key = name.trim().toLocaleLowerCase("en-US");
-  const directorate = ["directorate", "рэднек сенситив"].includes(key);
-  const production = [
-    "roadmap",
-    "general",
-    "general (feature teams)",
-    "game design",
-    "narrative design",
-    "coding",
-    "2d-art",
-    "3d-art",
-    "sound",
-    "smm",
-    "локации",
-    "локация тюрьма",
-    "локация галерея",
-    "локация пещера",
-    "locations",
-    "hypotheses",
-    "production",
-  ].includes(key);
-  const archive = /^(?:archives?|архивы?)(?:$|\s|[-_])/u.test(key);
+export function suggestTaigaProject(name: string, profile?: "aos-legacy"): TaigaProjectSuggestion {
+  if (!profile) return { space: null, roadmap: false, requiresDecision: true, archiveReason: null };
+  const key = name.trim().toLocaleLowerCase("en-US"),
+    data = aosLegacyProfile;
+  const archive = new RegExp(data.archivePattern, "u").test(key);
+  const project = data.directorate.includes(key)
+    ? { space: "Дирекция", spaceSlug: "direction" }
+    : data.production.includes(key) || archive
+      ? { space: "Производство", spaceSlug: "production" }
+      : data.projects[key as keyof typeof data.projects];
   return {
-    space: directorate
-      ? "Дирекция"
-      : key === "core"
-        ? "Core"
-        : key === "infra"
-          ? "Инфраструктура"
-          : production || archive
-            ? "Производство"
-            : null,
+    space: project?.space ?? null,
+    spaceSlug: project?.spaceSlug,
     roadmap: key === "roadmap",
-    requiresDecision:
-      ["hypotheses", "production"].includes(key) ||
-      (!directorate && !production && !archive && !["core", "infra"].includes(key)),
+    requiresDecision: !project || ["hypotheses", "production"].includes(key),
     archiveReason: archive ? "не размечено" : null,
   };
 }
-
-export function suggestTaigaStatus(name: string): { name: string; archiveReason: string | null } {
+export function suggestTaigaStatus(name: string, profile?: "aos-legacy") {
   const key = name.trim().toLocaleLowerCase("en-US");
   return {
-    name: key === "to research" ? "Backlog" : key === "testing" ? "Test" : name,
-    archiveReason: key === "archived" ? "не размечено" : null,
+    name: profile ? (aosLegacyProfile.statuses[key as keyof typeof aosLegacyProfile.statuses] ?? name) : name,
+    archiveReason: profile && key === "archived" ? "не размечено" : null,
   };
 }
 
 import type { ReportImport, TaigaImport, TaigaOptions, TaigaTicket } from "./model.js";
 
 export function normalizeTaiga(projects: unknown[], options: TaigaOptions, report: ReportImport): TaigaImport {
+  if (options.profile !== undefined && options.profile !== "aos-legacy")
+    throw new Error("Unknown Taiga import profile");
   const result: TaigaImport = { people: [], tickets: [], relations: [], attachments: [] };
   const people = new Map<string, string>();
   const seen = new Set<string>();
@@ -177,29 +157,18 @@ export function normalizeTaiga(projects: unknown[], options: TaigaOptions, repor
     const slug = scalar(project.slug) ?? name;
     const projectIdentity = scalar(project.id) ?? slug;
     const projectKey = key("project", projectIdentity);
-    const suggestion = suggestTaigaProject(name);
+    const suggestion = suggestTaigaProject(name, options.profile);
     const override = options.projectMap?.[name] ?? options.projectMap?.[slug];
-    const spaceSlug =
-      override?.spaceSlug ??
-      (suggestion.space === "Дирекция"
-        ? "direction"
-        : suggestion.space === "Core"
-          ? "core"
-          : suggestion.space === "Инфраструктура"
-            ? "infrastructure"
-            : suggestion.space === "Производство"
-              ? "production"
-              : undefined);
+    const spaceSlug = override?.spaceSlug ?? suggestion.spaceSlug;
     const priorKey =
-      name.toLowerCase() === "hypotheses"
+      (options.profile || options.priorWork) && name.toLowerCase() === "hypotheses"
         ? "hypotheses"
-        : name.toLowerCase() === "production"
+        : (options.profile || options.priorWork) && name.toLowerCase() === "production"
           ? "production"
           : undefined;
     const prior = priorKey ? options.priorWork?.[priorKey] : undefined;
     const usable = Boolean(spaceSlug && (!suggestion.requiresDecision || override || prior));
-    if (!usable)
-      loss("project", projectKey, "Project needs an explicit space mapping or Hypotheses/Production decision");
+    if (!usable) loss("project", projectKey, "Project needs an explicit space mapping or profile decision");
     else report({ kind: "project", sourceKey: projectKey, state: "unchanged", message: `Mapped to ${spaceSlug}` });
     person(project.owner);
     for (const item of list(project.memberships ?? project.members, `${name}.memberships`)) {
@@ -538,4 +507,39 @@ export function normalizeTaiga(projects: unknown[], options: TaigaOptions, repor
     }
   }
   return result;
+}
+
+/** Pure source preview: unresolved projects/statuses remain decisions, never inferred writes. */
+export function previewTaiga(projects: unknown[], options: TaigaOptions) {
+  return projects.map((input) => {
+    const raw = taigaObject(typeof input === "string" ? JSON.parse(input) : input, "project");
+    const project =
+      raw.project && typeof raw.project === "object" ? { ...taigaObject(raw.project, "project.project"), ...raw } : raw;
+    const name = scalar(project.name) ?? "",
+      slug = scalar(project.slug) ?? name;
+    const mapping = options.projectMap?.[name] ?? options.projectMap?.[slug];
+    return {
+      name,
+      slug,
+      mapping: mapping ?? null,
+      suggestion: suggestTaigaProject(name, options.profile),
+      statuses: ["user_stories", "tasks", "issues", "epics"].flatMap((field) =>
+        list(project[field], "project." + field).map((value) => {
+          const row = taigaObject(value, "ticket"),
+            source =
+              typeof row.status === "object" && row.status
+                ? scalar(taigaObject(row.status, "status").name)
+                : scalar(row.status);
+          const type = (
+            { user_stories: "story", tasks: "task", issues: "bug", epics: "epic" } as Record<string, string>
+          )[field]!;
+          const target = source
+            ? (options.statusByType?.[name]?.[type]?.[source] ??
+              (options.statusMap?.[name] ?? options.statusMap?.[slug])?.[source])
+            : undefined;
+          return { type, source: source ?? null, target: target ?? null, requiresDecision: !target };
+        }),
+      ),
+    };
+  });
 }

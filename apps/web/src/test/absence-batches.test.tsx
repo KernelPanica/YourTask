@@ -37,7 +37,7 @@ test("batch creation requires preview and keeps the request id across an explici
     }),
   });
   view();
-  await userEvent.click(screen.getByText("Batch absences and dates"));
+  await userEvent.click(await screen.findByText("Batch absences and dates"));
   await screen.findByRole("option", { name: "Synthetic person" });
   await userEvent.type(screen.getByLabelText("First day for new rows"), "2027-01-02");
   await userEvent.type(screen.getByLabelText("Last day for new rows"), "2027-01-04");
@@ -72,7 +72,7 @@ test("date selection preserves reviewed versions, omits reason and title, and re
     }),
   });
   view();
-  await userEvent.click(screen.getByText("Batch absences and dates"));
+  await userEvent.click(await screen.findByText("Batch absences and dates"));
   await userEvent.selectOptions(screen.getByLabelText("Operation"), "dates");
   await userEvent.click(screen.getByRole("button", { name: "Load absences by filter" }));
   await screen.findByText("AOS-5");
@@ -111,7 +111,7 @@ test("undo completion stays scoped to its batch and a later batch can be undone"
     "POST /api/v1/absence/batches/batch-1/undo": () => ({ status: 200, body: {} }),
   });
   view();
-  await userEvent.click(screen.getByText("Batch absences and dates"));
+  await userEvent.click(await screen.findByText("Batch absences and dates"));
   await userEvent.selectOptions(screen.getByLabelText("Operation"), "dates");
   await userEvent.click(screen.getByRole("button", { name: "Load absences by filter" }));
   await screen.findByText("AOS-5");
@@ -128,4 +128,17 @@ test("undo completion stays scoped to its batch and a later batch can be undone"
   await screen.findByText(/Rows validated: 1/);
   await userEvent.click(apply);
   await waitFor(() => expect(screen.getByRole("button", { name: "Undo date changes" })).toBeEnabled());
+});
+
+test("ordinary members do not see batch controls when the server denies manager capability", async () => {
+  const calls = mockApi({
+    ...common,
+    "GET /api/v1/absence/batches/options?spaceId=space-production": () => ({
+      status: 403,
+      body: { error: { code: "forbidden", message: "Absence management permission required" } },
+    }),
+  });
+  view();
+  await waitFor(() => expect(calls.some((call) => call.path.includes("/absence/batches/options"))).toBe(true));
+  await waitFor(() => expect(screen.queryByText("Batch absences and dates")).not.toBeInTheDocument());
 });

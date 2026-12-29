@@ -62,6 +62,7 @@ const meSchema = {
     accentAccount: { type: "string" },
     hasWorkspaceAccess: { type: "boolean" },
     canAdminister: { type: "boolean" },
+    ticketKeyPrefix: { type: "string" },
     canEditTicketTypes: { type: "boolean" },
     csrfToken: { type: "string", description: "Send it in the x-yourtask-csrf header with every mutation." },
     session: {
@@ -102,8 +103,9 @@ function safeReturnTo(value: unknown): string {
   return safeLoginReturn(value, isTaskLoginScreen);
 }
 
-export async function toMe(auth: Auth, db: Database): Promise<Me> {
+export async function toMe(auth: Auth, db: Database, ticketKeyPrefix?: string): Promise<Me> {
   return {
+    ...(ticketKeyPrefix ? { ticketKeyPrefix } : {}),
     user: toUser(auth.user),
     accentAccount: auth.user.yourspaceSubject || `local:${auth.user.id}`,
     ...(await catalogueCapabilities(db, auth)),
@@ -352,7 +354,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
         response: { 200: meSchema, ...problemResponses },
       },
     },
-    async (request) => await toMe(requireAuth(request), db),
+    async (request) => await toMe(requireAuth(request), db, config.ticketKeyPrefix),
   );
 
   app.patch(
@@ -384,7 +386,7 @@ export const authRoutes: FastifyPluginAsync<AuthRouteOptions> = async (
       if (animationsEnabled !== undefined) {
         user = await setAnimationsEnabled(orm, user.id, animationsEnabled);
       }
-      return await toMe({ ...auth, user }, db);
+      return await toMe({ ...auth, user }, db, config.ticketKeyPrefix);
     },
   );
 
