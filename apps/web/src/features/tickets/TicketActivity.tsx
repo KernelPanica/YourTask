@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { StudioIcon } from "../../components/StudioIcon";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import type { HistoryEntry, HistoryValue, Ticket, TicketComment } from "@yourtask/contracts";
 import { useAttachments, useCommentAction, useComments, usePeople, useTicketHistory } from "../../api/hooks";
 import { attachmentMarkdown, UploadRow, useTicketUploads } from "./Attachments";
@@ -26,6 +26,27 @@ export function TicketActivity({ ticket, openComment }: { ticket: Ticket; openCo
   );
   const { t } = useI18n();
   const comments = useComments(ticket.key);
+  const { hash, key: navigation } = useLocation();
+  const anchor = /^#comment-[a-zA-Z0-9_-]{1,100}$/.test(hash) ? hash : "";
+  const list = useRef<HTMLOListElement>(null);
+  const restored = useRef(false);
+  useEffect(() => {
+    restored.current = false;
+    if (anchor) setTab("comments");
+  }, [ticket.key, navigation, anchor]);
+  // The browser's initial fragment lookup can run before the comments arrive.
+  // Only restore once per navigation, never on a background refresh or tab switch.
+  useEffect(() => {
+    if (!anchor || restored.current || tab !== "comments") return;
+    const target = list.current?.querySelector<HTMLElement>(anchor);
+    if (!target) return;
+    const frame = requestAnimationFrame(() => {
+      if (!target.isConnected) return;
+      target.scrollIntoView?.({ block: "start", inline: "nearest", behavior: "instant" });
+      restored.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ticket.key, navigation, anchor, tab, comments.data]);
   useEffect(() => {
     if (!focusRequested || comments.isPending) return;
     setFocusRequested(false);
@@ -48,7 +69,13 @@ export function TicketActivity({ ticket, openComment }: { ticket: Ticket; openCo
             id: "comments",
             label: t("activity.comments", { count }),
             content: (
-              <Comments composer={composer} items={comments.data?.items} loading={comments.isPending} ticket={ticket} />
+              <Comments
+                list={list}
+                composer={composer}
+                items={comments.data?.items}
+                loading={comments.isPending}
+                ticket={ticket}
+              />
             ),
           },
           { id: "actions", label: t("activity.actions"), content: <Actions ticket={ticket} /> },
@@ -61,11 +88,13 @@ export function TicketActivity({ ticket, openComment }: { ticket: Ticket; openCo
 // ---- Комментарии ----
 
 function Comments({
+  list,
   composer,
   ticket,
   items,
   loading,
 }: {
+  list: React.RefObject<HTMLOListElement | null>;
   ticket: Ticket;
   composer: React.RefObject<HTMLDetailsElement | null>;
   items: TicketComment[] | undefined;
@@ -76,7 +105,7 @@ function Comments({
   return (
     <div className="comments">
       {items?.length ? (
-        <ol className="comment-list">
+        <ol ref={list} className="comment-list">
           {items.map((comment) => (
             <CommentItem comment={comment} key={comment.id} ticket={ticket} />
           ))}

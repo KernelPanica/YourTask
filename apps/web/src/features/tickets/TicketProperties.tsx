@@ -197,6 +197,10 @@ export function PropertiesCard({
     hint: person.email ?? undefined,
   }));
   const datesWrong = Boolean(form.startDate && form.endDate && form.endDate < form.startDate);
+  const soleAssignee =
+    form.assigneeIds.length === 1
+      ? knownPeople.find((person) => person.id === form.assigneeIds[0] && !person.deactivated)
+      : undefined;
 
   function save(reason?: string) {
     setAssignmentOverride(false);
@@ -209,7 +213,7 @@ export function PropertiesCard({
         .map(({ key }) => [key, form.values[key] ?? null]),
     );
     const people = {
-      ...(form.ownerId !== previous.ownerId ? { ownerId: form.ownerId || null } : {}),
+      ...(!soleAssignee && form.ownerId !== previous.ownerId ? { ownerId: form.ownerId || null } : {}),
       ...(changed(form.assigneeIds, previous.assigneeIds) ? { assigneeIds: form.assigneeIds } : {}),
       ...(changed(form.watcherIds, previous.watcherIds) ? { watcherIds: form.watcherIds } : {}),
       ...(changed(form.customerIds, previous.customerIds) ? { customerIds: form.customerIds } : {}),
@@ -330,8 +334,12 @@ export function PropertiesCard({
           {ticket.people.owner !== undefined ? (
             <TicketProperty
               label={t("rework.owner")}
-              value={options.find((person) => person.id === form.ownerId)?.label ?? t("rework.ownerUnset")}
-              editable={Boolean(ticket.canSetOwner)}
+              value={
+                soleAssignee?.name ??
+                options.find((person) => person.id === form.ownerId)?.label ??
+                t("rework.ownerUnset")
+              }
+              editable={!soleAssignee && Boolean(ticket.canSetOwner)}
             >
               <Select
                 label={t("rework.owner")}

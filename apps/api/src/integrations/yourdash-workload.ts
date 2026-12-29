@@ -14,6 +14,8 @@ import { roadmapDimensions } from "./roadmap-dimensions.js";
 import { listYourDashPeople } from "./yourdash-people.js";
 
 type Group = { id: string; name: string };
+// Match the ACL fact batch so a full calendar doesn't repeat all joins per 100 cards.
+const workloadBatch = 500;
 export interface WorkloadSnapshot {
   version: 1;
   query: string;
@@ -101,6 +103,7 @@ export async function readYourDashWorkload(
     from: string;
     to: string;
     coreSpaceId?: string;
+    signal?: AbortSignal;
     workloadCapacity?: WorkloadCapacityConfig | undefined;
   },
 ): Promise<WorkloadSnapshot> {
@@ -115,6 +118,7 @@ export async function readYourDashWorkload(
     throw new AppError(400, "validation_failed", "Choose a valid calendar period of at most ten years");
   return largeRead(db, () =>
     db.transaction(async () => {
+      input.signal?.throwIfAborted();
       if (db.dialect === "postgres") await db.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
       const roster = await listYourDashPeople(
         db,
@@ -185,8 +189,9 @@ export async function readYourDashWorkload(
             `SELECT t.id,t.key,t.title,t.type_id,ty.key AS type_key,t.space_id,s.category,s.name AS status_name,s.waiting,t.start_date,t.end_date,t.field_values FROM tickets t JOIN ${each}(?) j ON j.value=t.id JOIN ticket_types ty ON ty.id=t.type_id JOIN scheme_statuses s ON s.id=t.status_id WHERE t.is_test=0 AND t.deleted_at IS NULL AND t.archived_at IS NULL AND COALESCE(t.outcome,'')<>'cancelled' AND t.cancel_reason IS NULL AND NOT EXISTS(SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id) ORDER BY t.id`,
           )
           .all(JSON.stringify(ids))) as Row[];
-      for (let offset = 0; offset < selected.ids.length; offset += 100) {
-        const ids = selected.ids.slice(offset, offset + 100),
+      for (let offset = 0; offset < selected.ids.length; offset += workloadBatch) {
+        input.signal?.throwIfAborted();
+        const ids = selected.ids.slice(offset, offset + workloadBatch),
           access = await tickets.access.evaluateMany(viewer, ids, ctx);
         const masks = await tickets.access.maskedFieldsFor(new Map([...access].map(([id, a]) => [id, a.profiles])));
         const rows = await readRows(ids),
@@ -202,6 +207,12 @@ export async function readYourDashWorkload(
               )
               .all(JSON.stringify(visibleIds))) as { ticket_id: string; user_id: string; role: string }[])
           : [];
+        const byTicket = new Map<string, { assignee: string[]; tester: string[] }>();
+        for (const p of assignments) {
+          const roles = byTicket.get(p.ticket_id) ?? { assignee: [], tester: [] };
+          if (p.role === "assignee" || p.role === "tester") roles[p.role].push(p.user_id);
+          byTicket.set(p.ticket_id, roles);
+        }
         for (const row of readable) {
           if (row.type_id === ABSENCE_TYPE_ID) continue;
           selectedKeys.set(row.id, row.key);
@@ -210,16 +221,9 @@ export async function readYourDashWorkload(
           const assignmentsMasked = mask.has("assignee") || mask.has("assignees"),
             reviewersMasked = mask.has("tester") || mask.has("reviewers");
           if (assignmentsMasked || reviewersMasked) limits.add("ASSIGNMENT_COVERAGE_INCOMPLETE");
-          const roles = (role: string, masked: boolean) =>
-            masked
-              ? []
-              : [
-                  ...new Set(
-                    assignments.filter((p) => p.ticket_id === row.id && p.role === role).map((p) => p.user_id),
-                  ),
-                ];
-          const assigneeIds = roles("assignee", assignmentsMasked),
-            reviewerIds = roles("tester", reviewersMasked);
+          const roles = byTicket.get(row.id);
+          const assigneeIds = assignmentsMasked ? [] : [...new Set(roles?.assignee)],
+            reviewerIds = reviewersMasked ? [] : [...new Set(roles?.tester)];
           if ([...assigneeIds, ...reviewerIds].some((id) => !rosterIds.has(id))) limits.add("OUTSIDE_MANAGED_ROSTER");
           if (fieldRows.some((field) => field.type_id === row.type_id && mask.has(field.key)))
             limits.add("ESTIMATE_MASKED");
@@ -268,8 +272,9 @@ export async function readYourDashWorkload(
         : [];
       const descendantIds = [...new Set(descendants.map((row) => row.descendant_id))],
         riskIds = new Set<string>();
-      for (let offset = 0; offset < descendantIds.length; offset += 100) {
-        const ids = descendantIds.slice(offset, offset + 100),
+      for (let offset = 0; offset < descendantIds.length; offset += workloadBatch) {
+        input.signal?.throwIfAborted();
+        const ids = descendantIds.slice(offset, offset + workloadBatch),
           rights = await tickets.access.evaluateMany(viewer, ids, ctx);
         const masks = await tickets.access.maskedFieldsFor(new Map([...rights].map(([id, a]) => [id, a.profiles])));
         const readable = ids.filter(
@@ -287,6 +292,7 @@ export async function readYourDashWorkload(
         }
       let after = "";
       for (;;) {
+        input.signal?.throwIfAborted();
         const rows = (await db
           .prepare(
             `SELECT DISTINCT t.id,t.key,t.start_date,t.end_date,t.field_values FROM tickets t JOIN ticket_people p ON p.ticket_id=t.id AND p.role='assignee' JOIN ${each}(?) j ON j.value=p.user_id WHERE t.type_id=? AND t.id>? AND t.is_test=0 AND t.deleted_at IS NULL AND t.archived_at IS NULL AND COALESCE(t.outcome,'')<>'cancelled' AND t.cancel_reason IS NULL AND NOT EXISTS(SELECT 1 FROM ticket_redirects r WHERE r.source_id=t.id) ORDER BY t.id LIMIT 500`,

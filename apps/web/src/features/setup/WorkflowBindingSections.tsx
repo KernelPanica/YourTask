@@ -48,6 +48,11 @@ export function OwnerRules({ type, patch }: { type: WorkflowTypeBindings; patch:
         <div className="workflow-grid">
           <Select
             label={ru ? "Если владелец не назначен" : "If no owner is assigned"}
+            hint={
+              ru
+                ? "Единственный активный исполнитель автоматически становится владельцем."
+                : "A sole active assignee automatically owns the feature."
+            }
             value={order || "none"}
             onChange={(e) => patch({ owner: { ...owner, sources: e.target.value.split(",") as typeof owner.sources } })}
           >

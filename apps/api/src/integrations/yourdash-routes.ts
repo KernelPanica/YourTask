@@ -196,13 +196,24 @@ export const yourDashRoutes: FastifyPluginAsync<{
       reply.header("Cache-Control", "private, no-store");
       const viewer = await workViewer(request, reply);
       const { q = "", from, to } = request.query;
-      return readYourDashWorkload(db, tickets, viewer, {
-        q,
-        from,
-        to,
-        workloadCapacity,
-        ...(coreSpaceId ? { coreSpaceId } : {}),
-      });
+      const controller = new AbortController();
+      const disconnect = () => controller.abort();
+      reply.raw.once("close", disconnect);
+      try {
+        if (reply.raw.destroyed) return;
+        return await readYourDashWorkload(db, tickets, viewer, {
+          q,
+          from,
+          to,
+          signal: controller.signal,
+          workloadCapacity,
+          ...(coreSpaceId ? { coreSpaceId } : {}),
+        });
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        reply.raw.off("close", disconnect);
+      }
     },
   );
   const progress = progressService(db, keyPrefix);

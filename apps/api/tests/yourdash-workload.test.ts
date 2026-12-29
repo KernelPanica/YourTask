@@ -7,6 +7,7 @@ import { orm } from "../src/db/index.js";
 import { users } from "../src/db/schema.js";
 import { ticketService } from "../src/tickets/service.js";
 import { readYourDashWorkload } from "../src/integrations/yourdash-workload.js";
+import { insertLoadTickets } from "./load-tickets.js";
 let app: FastifyInstance, admin: Client, anna: Client, viewer: typeof users.$inferSelect, annaId: string, benId: string;
 beforeEach(async () => {
   app = await createTestApp({
@@ -56,6 +57,31 @@ async function create(title: string, typeId = "type-task", extra: Record<string,
 }
 const read = (q = "", actor = viewer) =>
   readYourDashWorkload(app.db, ticketService(app.db, "AOS"), actor, { q, from: "2027-01-01", to: "2027-01-31" });
+
+test("refreshing the year-end calendar returns every page once, independent of an interrupted request", async () => {
+  const service = ticketService(app.db, "AOS");
+  const period = { from: "2026-12-22", to: "2027-01-19", q: "CalendarBatch" };
+  await insertLoadTickets(app.db, "space-production", 1001, (i) => ({
+    title: "CalendarBatch " + i,
+    statusId: "status-story-backlog",
+    fields: {},
+    assignee: i % 2 ? annaId : benId,
+  }));
+  const first = await readYourDashWorkload(app.db, service, viewer, period);
+  expect(new Set(first.items.map((row) => row.key)).size).toBe(1001);
+  expect(first.items.filter((row) => row.assigneeIds.includes(annaId))).toHaveLength(501);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await expect(
+    readYourDashWorkload(app.db, service, viewer, { ...period, signal: cancelled.signal }),
+  ).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  const again = await readYourDashWorkload(app.db, service, viewer, period);
+  expect(again.items).toEqual(first.items);
+  expect(again).toMatchObject({ query: period.q, from: period.from, to: period.to });
+}, 20_000);
+
 test("workload follows the status policy after renames, including explicit overrides", async () => {
   const task = await create("Status load policy", "type-task", { people: { assigneeIds: [annaId] } });
   const current = async () => (await read(`key = ${task.key}`)).items[0]?.countsLoad;

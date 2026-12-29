@@ -11,6 +11,14 @@ export async function projectFeatureOwner(
 ) {
   const { config } = await workflowTypeBindings(db, ticket.typeId);
   if (!config.feature) return;
+  const [sole] = ticket.people.assignees;
+  if (ticket.people.assignees.length === 1 && sole && !sole.deactivated) {
+    // Use the live assignment, including after bulk edits and integrations. Never
+    // copy it into the legacy override, where it could outlive a reassignment.
+    ticket.people.owner = sole;
+    ticket.canSetOwner = false;
+    return;
+  }
   const row = (await db
     .prepare(
       `SELECT u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated
@@ -75,6 +83,9 @@ export async function featureOwnerSql(db: Database) {
     if (!config.feature) continue;
     const stops = new Map<number, string>();
     const sources = [
+      // Count all assignments before checking activity, just like the card.
+      `(SELECT MIN(u.id) FROM ticket_people p LEFT JOIN users u ON u.id=p.user_id AND u.deactivated_at IS NULL
+        WHERE p.ticket_id=t.id AND p.role='assignee' HAVING COUNT(*)=1)`,
       `(SELECT rw.owner_id FROM ticket_rework rw JOIN users u ON u.id=rw.owner_id WHERE rw.ticket_id=t.id AND u.deactivated_at IS NULL)`,
     ];
     for (const source of config.owner.sources) {

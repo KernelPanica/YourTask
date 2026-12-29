@@ -62,6 +62,32 @@ test("owner in standard properties saves with priority in a single card PATCH", 
   expect(screen.queryByRole("button", { name: "Назначить владельца" })).toBeNull();
 });
 
+test("single assignee changes preview the new owner and only send the ordinary assignment", async () => {
+  const next = { ...person, id: "next", name: "Новый исполнитель" };
+  let submitted: unknown;
+  const original = { ...ticket, canSetOwner: false, people: { ...ticket.people, assignees: [person], owner: person } };
+  mockApi({
+    "GET /api/v1/people": () => ({ status: 200, body: { items: [person, next] } }),
+    "GET /api/v1/fields": () => ({ status: 200, body: { items: [] } }),
+    "PATCH /api/v1/tickets/AOS-1": (init) => {
+      submitted = JSON.parse(String(init?.body));
+      return { status: 200, body: { ...original, people: { ...original.people, assignees: [next], owner: next } } };
+    },
+  });
+  const { container } = mount(
+    <PropertiesCard ticket={original} type={type} onError={() => () => {}} statusControl={null} />,
+  );
+  const ownerRow = screen.getByText("Владелец фичи").closest(".ticket-property")!;
+  expect(ownerRow).toHaveTextContent(person.name);
+  expect(ownerRow.querySelector("summary")).toBeNull();
+  await userEvent.click(container.querySelector('[data-transition-editor="assignees"] summary')!);
+  await userEvent.click(await screen.findByRole("checkbox", { name: person.name }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: next.name }));
+  expect(ownerRow).toHaveTextContent(next.name);
+  await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(submitted).toEqual({ version: 3, people: { assigneeIds: [next.id] } }));
+});
+
 test("readers see the existing owner without an owner editor", () => {
   api();
   mount(

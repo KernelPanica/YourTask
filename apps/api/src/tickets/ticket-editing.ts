@@ -298,7 +298,14 @@ export function ticketEditing(
       const feature = await get(viewer, current.id);
       if (feature.people.owner === undefined)
         throw new AppError(422, "validation_failed", "Only stories have a feature owner");
-      if (!feature.canSetOwner)
+      const selected = assignees ?? ids("assignees");
+      if (
+        selected.length === 1 &&
+        selected[0] !== peoplePatch.ownerId &&
+        !before.people.assignees.some((person) => person.id === selected[0] && person.deactivated)
+      )
+        throw new AppError(422, "validation_failed", "The sole active assignee is the feature owner");
+      if (!feature.permissions.edit || feature.archived)
         throw new AppError(403, "forbidden", "Editing this feature is required to change its owner");
       if (peoplePatch.ownerId) {
         await requireVisiblePeople(db, viewer, [peoplePatch.ownerId], "people.ownerId");
