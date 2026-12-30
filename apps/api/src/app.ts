@@ -50,7 +50,7 @@ import {
   BOT_NOTIFICATION_FEED,
   botNotificationRoutes,
 } from "./integrations/bot-notifications.js";
-import { attachmentRoutes } from "./attachments/routes.js";
+import { attachmentRoutes, attachmentService } from "./attachments/routes.js";
 import { createTrash, trashRoutes } from "./tickets/trash.js";
 import { sharedWorkRoutes } from "./tickets/shared-work.js";
 import { tagRoutes } from "./tags/routes.js";
@@ -737,11 +737,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(spaceTemplateRoutes, { db });
   await app.register(peopleRoutes, { db, catalog: catalogSync });
   await app.register(catalogRoutes, { db, sync: catalogSync, exportToken: config.catalogExportToken });
+  const attachments = attachmentService(db, config.attachmentsPath, config.ticketKeyPrefix);
   await app.register(yourDashRoutes, {
     db,
     registerProductManagement,
     publicKey: config.yourDashDelegationPublicKey,
-    attachmentsPath: config.attachmentsPath,
+    listAttachments: attachments.list,
     workloadCapacity: config.workloadCapacity,
     publicUrl: config.publicUrl,
     ...(config.coreSpaceId ? { coreSpaceId: config.coreSpaceId } : {}),
@@ -783,7 +784,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     const dev = provider instanceof DevYourSpace ? provider : null;
     await app.register(devYourWikiRoutes, { db, wiki, userinfo: (token) => dev?.userinfo(token) ?? null });
   }
-  await app.register(attachmentRoutes, { db, root: config.attachmentsPath, keyPrefix: config.ticketKeyPrefix });
+  await app.register(attachmentRoutes, { service: attachments });
   // Корзина и след родителя (YT-14, docs/adr/0020): очистка по сроку — системным правилом.
   const trash = createTrash(db, config.ticketKeyPrefix, config.attachmentsPath);
   app.decorate("trash", trash);

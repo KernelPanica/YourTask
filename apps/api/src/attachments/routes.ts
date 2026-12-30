@@ -692,11 +692,10 @@ const settingsSchema = {
 } as const;
 const loose = { type: "object", additionalProperties: true } as const;
 
-export const attachmentRoutes: FastifyPluginAsync<{ db: Database; root: string; keyPrefix: string }> = async (
+export const attachmentRoutes: FastifyPluginAsync<{ service: ReturnType<typeof attachmentService> }> = async (
   app,
-  { db, root, keyPrefix },
+  { service },
 ) => {
-  const service = attachmentService(db, root, keyPrefix);
   const tags = ["attachments"];
   app.addContentTypeParser(
     "application/octet-stream",

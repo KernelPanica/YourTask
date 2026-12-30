@@ -37,7 +37,7 @@ import { eq } from "drizzle-orm";
 import { orm, type Database } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { isAbsenceType } from "../tickets/absence.js";
-import { attachmentService } from "../attachments/routes.js";
+import type { UserRow } from "../auth/sessions.js";
 import { createCommentService } from "../tickets/comment-service.js";
 import { roadmapColumns, roadmapFields } from "./yourdash-columns.js";
 import { projectTicketHistory } from "../tickets/comments.js";
@@ -46,6 +46,7 @@ import { hierarchyService } from "../tickets/hierarchy.js";
 import {
   descriptionWithoutFields,
   PRIORITIES,
+  type Attachment,
   type Priority,
   type FieldValue,
   type TicketCreateInput,
@@ -94,13 +95,13 @@ export const yourDashRoutes: FastifyPluginAsync<{
   registerProductManagement: typeof registerProductManagement;
   publicKey: string;
   keyPrefix: string;
-  attachmentsPath: string;
+  listAttachments: (viewer: UserRow, key: string) => Promise<Attachment[]>;
   coreSpaceId?: string;
   workloadCapacity?: WorkloadCapacityConfig | undefined;
   publicUrl: string;
 }> = async (
   app,
-  { db, publicKey, keyPrefix, attachmentsPath, coreSpaceId, publicUrl, workloadCapacity, registerProductManagement },
+  { db, publicKey, keyPrefix, listAttachments, coreSpaceId, publicUrl, workloadCapacity, registerProductManagement },
 ) => {
   configureAbsenceCapacity(db, workloadCapacity?.fields);
   configureWorkloadCapacity(db, workloadCapacity);
@@ -445,7 +446,6 @@ export const yourDashRoutes: FastifyPluginAsync<{
 
   const editing = dashEditOptions(db, tickets);
   const comments = createCommentService(db, tickets);
-  const attachments = attachmentService(db, attachmentsPath, keyPrefix);
 
   app.get<{ Querystring: { keys: string } }>(
     "/api/v1/integrations/yourdash/planning-columns",
@@ -899,7 +899,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
       const planning = await editing.detail(viewer, ticket);
       const [cells] = await roadmapFields(db, tickets, viewer, [ticket]);
       const discussion = await comments.list(viewer, ticket.key);
-      const files = await attachments.list(viewer, ticket.key);
+      const files = await listAttachments(viewer, ticket.key);
       const status = (await db.prepare("SELECT name FROM scheme_statuses WHERE id=?").get(ticket.statusId)) as
         | { name: string }
         | undefined;
