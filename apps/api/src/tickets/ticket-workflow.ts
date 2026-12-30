@@ -2,6 +2,7 @@ import {
   CANCELLED_OUTCOME,
   canTransition,
   cancelTarget,
+  cancellationRequirements,
   type TransitionReadiness,
   type WorkflowStatus,
   type StatusScheme,
@@ -178,12 +179,13 @@ export function ticketWorkflow(db: Database, access: ReturnType<typeof accessSer
       return await get(viewer, current.id);
     },
 
-    /** Отмена из любого статуса: в Done с исходом «отменено» и обязательной причиной (R-2.10). */
+    /** Separate, permissioned exit. No client-supplied outcome or list of omissions. */
     async cancel(viewer: UserRow, keyOrId: string, input: { version: number; reason: string }) {
       const { row: current, acc } = await load(viewer, keyOrId);
       requireRight(acc, "status");
       await checkVersion(viewer, current, input.version);
       if (current.archived_at !== null) throw new AppError(409, "conflict", "Return the ticket from the archive first");
+      requireRight(acc, "close_without_completion");
       if (
         await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id = ? AND feature_id IS NOT NULL").get(current.id)
       ) {
@@ -195,8 +197,21 @@ export function ticketWorkflow(db: Database, access: ReturnType<typeof accessSer
           { field: "reason", message: "a reason is required" },
         ]);
       }
-      const target = cancelTarget(await schemeFor(viewer, current));
+      const scheme = await schemeFor(viewer, current);
+      if (
+        current.outcome !== null ||
+        scheme.statuses.some((status) => status.id === current.status_id && status.category === "done")
+      )
+        throw new AppError(409, "conflict", "Reopen the ticket before closing it again");
+      const target = cancelTarget(scheme);
       if (!target) throw new AppError(409, "conflict", "The scheme has no status for cancelling");
+      await assertTicketRequirements(
+        db,
+        access,
+        cancellationRequirements(target),
+        { ...(await snapshot(current)), outcome: CANCELLED_OUTCOME },
+        viewer,
+      );
       await bump(current, viewer, [
         ["status_id", target.id],
         ["outcome", CANCELLED_OUTCOME],

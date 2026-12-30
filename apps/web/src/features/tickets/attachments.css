@@ -222,7 +222,10 @@ form.document-inline-url {
   flex: 1 0 auto;
 }
 .document-source-actions > .wiki-document-picker:has(.wiki-document-browser) {
-  flex-basis: 100%;
+  display: contents;
+}
+.document-source-actions .wiki-document-browser {
+  flex: 1 0 100%;
 }
 .document-purpose {
   display: block;
@@ -244,6 +247,38 @@ form.document-inline-url {
   max-height: 14rem;
   overflow: auto;
   margin: 0;
+}
+.wiki-document-browser li,
+.wiki-document-location {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+.wiki-document-browser li .ui-button:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.wiki-document-browser li .ui-button:not(:first-child) {
+  flex-shrink: 0;
+  width: auto;
+}
+.wiki-document-browser ul {
+  grid-template-columns: minmax(0, 1fr);
+}
+.wiki-document-result {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.wiki-document-path,
+.wiki-document-result small {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.45;
 }
 .wiki-document-browser li .ui-button {
   display: flex;

@@ -9,6 +9,7 @@ import {
   ARCHIVE_REASONS,
   CANCELLED_OUTCOME,
   canTransition,
+  cancelTarget,
   missingRequirements,
   reviewTarget,
   type ArchiveReason,
@@ -20,11 +21,12 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../../api/client";
 import { useFields, useMe, useScheme, useTicketAction, useTicketTypes } from "../../api/hooks";
-import { Button, Card, Dialog, Input, Select } from "../../components/ui";
+import { Button, Card, Dialog, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
 import { WipExceptionDialog } from "../boards/WipExceptionDialog";
 import { Notice, useErrorText } from "../directory/shared";
 
+import { CloseWithoutCompletion } from "./CloseWithoutCompletion";
 import { TransitionDraft, hasInlineTransitionControl } from "./TransitionDraft";
 import type { OnError } from "./ticket-editor-types";
 
@@ -150,7 +152,7 @@ export function StatusCard({
   const [target, setTarget] = useState("");
   const [action, setAction] = useState<"archive" | "cancel" | null>(null);
   const [outcome, setOutcome] = useState("");
-  const [reason, setReason] = useState("");
+  const cancellation = ticket.permissions.closeWithoutCompletion && cancelTarget(scheme);
   const [archiveReason, setArchiveReason] = useState<ArchiveReason>("postponed");
   useEffect(() => {
     setTarget("");
@@ -391,46 +393,36 @@ export function StatusCard({
                 {t("ticket.archive")}
               </Button>
             )}
-            <Button
-              variant="secondary"
-              type="button"
-              aria-expanded={action === "cancel"}
-              onClick={() => setAction(action === "cancel" ? null : "cancel")}
-            >
-              {t("ticket.cancel")}
-            </Button>
+            {cancellation && (
+              <Button
+                variant="secondary"
+                type="button"
+                aria-expanded={action === "cancel"}
+                onClick={() => {
+                  cancel.reset();
+                  setAction(action === "cancel" ? null : "cancel");
+                }}
+              >
+                {t("ticket.cancel")}
+              </Button>
+            )}
           </div>
-          <form
-            hidden={action !== "cancel"}
-            className="status-secondary-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              cancel.mutate(
-                { version: ticket.version, reason },
-                {
-                  onSuccess: () => {
-                    setReason("");
-                    setAction(null);
-                  },
-                  onError: onError(ticket),
-                },
-              );
-            }}
-          >
-            <Input
-              label={t("ticket.cancelReason")}
-              maxLength={1000}
-              onChange={(e) => setReason(e.target.value)}
-              required
-              value={reason}
+          {cancellation && action === "cancel" && (
+            <CloseWithoutCompletion
+              ticket={ticket}
+              destination={cancellation.name}
+              fieldName={fieldName}
+              pending={cancel.isPending}
+              error={cancel.error instanceof ApiError && cancel.error.code === "version_conflict" ? null : cancel.error}
+              reset={cancel.reset}
+              submit={(reason) =>
+                cancel.mutate(
+                  { version: ticket.version, reason },
+                  { onSuccess: () => setAction(null), onError: onError(ticket) },
+                )
+              }
             />
-            {cancel.isError && !(cancel.error instanceof ApiError && cancel.error.code === "version_conflict") ? (
-              <Notice error={errorText(cancel.error)} onDismiss={() => cancel.reset()} />
-            ) : null}
-            <Button loading={cancel.isPending} disabled={!reason.trim()} type="submit" variant="danger">
-              {t("ticket.cancelConfirm")}
-            </Button>
-          </form>
+          )}
 
           {ticket.permissions.archive ? (
             <form

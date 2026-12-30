@@ -1,7 +1,7 @@
 import { IdentityProviderError } from "../auth/provider.js";
 import { mapSeries } from "../db/series.js";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import type { WikiDocument } from "@yourtask/contracts";
+import type { WikiDocument, WikiResource } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { AppError } from "../errors.js";
 
@@ -21,11 +21,13 @@ export interface WikiCredential {
 }
 
 export interface WikiMatches {
-  items: { id: string; title: string; url: string }[];
+  items: (WikiResource & { id: string; title: string; url: string })[];
   nextCursor: string | null;
 }
+type WikiBrowse = { resources?: boolean; parent?: string };
 export interface YourWiki {
-  search?(q: string, who: WikiCredential, after?: string): Promise<WikiMatches>;
+  search?(q: string, who: WikiCredential, after?: string, options?: WikiBrowse): Promise<WikiMatches>;
+  folder?(id: string, who: WikiCredential): Promise<WikiDocument>;
   readonly baseUrl: string;
   /** Адрес ведёт в YourWiki (а не на внешний сайт). */
   owns(url: string): boolean;
@@ -37,18 +39,29 @@ export class SignInAgainError extends Error {
   override name = "SignInAgainError";
 }
 
-export const documentIdFrom = (baseUrl: string, url: string) => {
+export class WikiSecondFactorError extends SignInAgainError {}
+
+export const resourceFrom = (baseUrl: string, url: string) => {
   try {
     const parsed = new URL(url);
     const base = new URL(baseUrl);
-    if (parsed.origin !== base.origin) return null;
-    const prefix = `${base.pathname.replace(/\/+$/, "")}/documents/`;
+    if (parsed.origin !== base.origin || parsed.username || parsed.password) return null;
+    const prefix = base.pathname.replace(/\/+$/, "") + "/";
     if (!parsed.pathname.startsWith(prefix)) return null;
-    const id = decodeURIComponent(parsed.pathname.slice(prefix.length)).replace(/\/+$/, "");
-    return /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : null;
+    const parts = /^(documents|folders)\/([^/]+)\/?$/.exec(parsed.pathname.slice(prefix.length));
+    if (!parts) return null;
+    const id = decodeURIComponent(parts[2]!);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
+    const kind = parts[1] === "folders" ? ("folder" as const) : ("document" as const);
+    return { id, kind, url: base.origin + prefix + parts[1] + "/" + id };
   } catch {
     return null;
   }
+};
+
+export const documentIdFrom = (baseUrl: string, url: string) => {
+  const match = resourceFrom(baseUrl, url);
+  return match?.kind === "document" ? match.id : null;
 };
 
 /** Клиент настоящего YourWiki (WK-02): каждый вызов — с новым делегированным токеном человека. */
@@ -63,7 +76,7 @@ export class YourWikiApi implements YourWiki {
   ) {}
 
   owns(url: string) {
-    return documentIdFrom(this.baseUrl, url) !== null;
+    return resourceFrom(this.baseUrl, url) !== null;
   }
 
   private async call<T>(path: string, who: WikiCredential): Promise<T> {
@@ -84,6 +97,8 @@ export class YourWikiApi implements YourWiki {
       headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
       signal: AbortSignal.timeout(this.timeoutMs),
     });
+    if (response.status === 401 && response.headers.get("www-authenticate")?.includes('acr_values="mfa"'))
+      throw new WikiSecondFactorError("A second factor is required to open Wiki");
     // The user's token was just exchanged successfully. A downstream rejection indicates
     // a trust or account policy mismatch; another login cannot establish that permission.
     if (response.status === 401 || response.status === 403)
@@ -92,27 +107,46 @@ export class YourWikiApi implements YourWiki {
     return (await response.json()) as T;
   }
 
-  async search(q: string, who: WikiCredential, after?: string): Promise<WikiMatches> {
+  async search(q: string, who: WikiCredential, after?: string, options?: WikiBrowse): Promise<WikiMatches> {
     const page = await this.call<WikiMatches>(
-      `/search?${new URLSearchParams({ q, ...(after ? { after } : {}) })}`,
+      `/search?${new URLSearchParams({
+        q,
+        ...(after ? { after } : {}),
+        ...(options?.resources ? { resources: "1" } : {}),
+        ...(options?.resources && !q && options.parent ? { parent: options.parent } : {}),
+      })}`,
       who,
     );
     if (
       !Array.isArray(page.items) ||
       page.items.length > 20 ||
-      page.items.some(
-        (item) => !item.id || typeof item.title !== "string" || documentIdFrom(this.baseUrl, item.url) !== item.id,
-      )
+      (page.nextCursor !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(page.nextCursor)) ||
+      page.items.some((item) => {
+        const match = resourceFrom(this.baseUrl, item.url);
+        return (
+          !match ||
+          match.id !== item.id ||
+          match.kind !== (item.kind ?? "document") ||
+          (!options?.resources && match.kind === "folder") ||
+          typeof item.title !== "string" ||
+          (item.path !== undefined && (!Array.isArray(item.path) || item.path.some((name) => typeof name !== "string")))
+        );
+      })
     )
       throw new AppError(502, "integration_unavailable", "Invalid Wiki search response");
     return {
-      items: page.items.map(({ id, title }) => ({
+      items: page.items.map(({ id, title, url, kind, path }) => ({
         id,
         title,
-        url: this.baseUrl.replace(/\/+$/, "") + "/documents/" + encodeURIComponent(id),
+        url: resourceFrom(this.baseUrl, url)!.url,
+        ...(options?.resources ? { kind: kind ?? "document", path: path ?? [] } : {}),
       })),
       nextCursor: page.nextCursor,
     };
+  }
+
+  folder(id: string, who: WikiCredential) {
+    return this.call<WikiDocument>(`/folders/${encodeURIComponent(id)}`, who);
   }
 
   document(id: string, who: WikiCredential) {
@@ -179,7 +213,7 @@ export class DevYourWiki implements YourWiki {
   }
 
   owns(url: string) {
-    return documentIdFrom(this.baseUrl, url) !== null;
+    return resourceFrom(this.baseUrl, url) !== null;
   }
 
   async search(q: string, who: WikiCredential, after = ""): Promise<WikiMatches> {

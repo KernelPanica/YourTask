@@ -1,3 +1,4 @@
+import { nameSchema, visibleSql } from "../directory/common.js";
 import { configureWorkloadCapacity } from "./workload-capacity.js";
 import { dashEditOptions } from "./yourdash-edit-options.js";
 import { configureAbsenceCapacity } from "../tickets/absence.js";
@@ -36,10 +37,19 @@ import { eq } from "drizzle-orm";
 import { orm, type Database } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { isAbsenceType } from "../tickets/absence.js";
+import { attachmentService } from "../attachments/routes.js";
+import { createCommentService } from "../tickets/comment-service.js";
+import { roadmapColumns, roadmapFields } from "./yourdash-columns.js";
 import { projectTicketHistory } from "../tickets/comments.js";
 import { linkService } from "../tickets/links.js";
 import { hierarchyService } from "../tickets/hierarchy.js";
-import type { FieldValue, TicketCreateInput } from "@yourtask/contracts";
+import {
+  descriptionWithoutFields,
+  PRIORITIES,
+  type Priority,
+  type FieldValue,
+  type TicketCreateInput,
+} from "@yourtask/contracts";
 import { ticketService } from "../tickets/service.js";
 import { tqlService } from "../tickets/tql-service.js";
 import { AppError, problemResponses } from "../errors.js";
@@ -84,10 +94,14 @@ export const yourDashRoutes: FastifyPluginAsync<{
   registerProductManagement: typeof registerProductManagement;
   publicKey: string;
   keyPrefix: string;
+  attachmentsPath: string;
   coreSpaceId?: string;
   workloadCapacity?: WorkloadCapacityConfig | undefined;
   publicUrl: string;
-}> = async (app, { db, publicKey, keyPrefix, coreSpaceId, publicUrl, workloadCapacity, registerProductManagement }) => {
+}> = async (
+  app,
+  { db, publicKey, keyPrefix, attachmentsPath, coreSpaceId, publicUrl, workloadCapacity, registerProductManagement },
+) => {
   configureAbsenceCapacity(db, workloadCapacity?.fields);
   configureWorkloadCapacity(db, workloadCapacity);
   const key = publicKey ? readDelegationPublicKey(publicKey) : null;
@@ -430,6 +444,31 @@ export const yourDashRoutes: FastifyPluginAsync<{
   );
 
   const editing = dashEditOptions(db, tickets);
+  const comments = createCommentService(db, tickets);
+  const attachments = attachmentService(db, attachmentsPath, keyPrefix);
+
+  app.get<{ Querystring: { keys: string } }>(
+    "/api/v1/integrations/yourdash/planning-columns",
+    {
+      schema: {
+        tags: ["integrations"],
+        security,
+        response,
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          required: ["keys"],
+          properties: {
+            keys: { type: "string", maxLength: 3249, pattern: "^[a-zA-Z0-9_-]{1,64}(,[a-zA-Z0-9_-]{1,64}){0,49}$" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const viewer = await workViewer(request, reply);
+      return roadmapColumns(db, tickets, viewer, [...new Set(request.query.keys.split(","))]);
+    },
+  );
   app.get("/api/v1/integrations/yourdash/planning-options", async (request, reply) => {
     const viewer = await workViewer(request, reply);
     if (!(await tickets.access.hasWorkspaceAccess(viewer, await tickets.access.context(viewer))))
@@ -451,6 +490,9 @@ export const yourDashRoutes: FastifyPluginAsync<{
     | { action: "dates-undo"; operationId: string }
     | { action: "export"; q: string }
     | { action: "roster-export"; subjectIds: string[]; columns: string[]; audit: boolean }
+    | { action: "title"; key: string; version: number; title: string }
+    | { action: "priority"; key: string; version: number; priority: Priority }
+    | { action: "comment"; key: string; version: number; body: string }
     | { action: "field"; key: string; version: number; fieldKey: string; value: FieldValue }
     | { action: "transition"; key: string; version: number; statusId: string; outcome?: string }
     | { action: "move"; key: string; fromParentKey: string | null; toParentKey: string | null }
@@ -530,6 +572,9 @@ export const yourDashRoutes: FastifyPluginAsync<{
                 "dates-undo",
                 "export",
                 "roster-export",
+                "title",
+                "priority",
+                "comment",
                 "field",
                 "transition",
                 "move",
@@ -543,6 +588,8 @@ export const yourDashRoutes: FastifyPluginAsync<{
                 "create",
               ],
             },
+            priority: { type: "string", enum: PRIORITIES },
+            body: { type: "string", minLength: 1, maxLength: 50000 },
             fieldKey: keyValue,
             value: {
               anyOf: [
@@ -569,7 +616,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
             spaceId: keyValue,
             typeId: keyValue,
             templateId: keyValue,
-            title: { type: "string", minLength: 1, maxLength: 500 },
+            title: { ...nameSchema, maxLength: 500 },
             childKey: keyValue,
           },
           allOf: Object.entries({
@@ -578,6 +625,9 @@ export const yourDashRoutes: FastifyPluginAsync<{
             "dates-undo": ["operationId"],
             export: ["q"],
             "roster-export": ["subjectIds", "columns", "audit"],
+            title: ["key", "version", "title"],
+            priority: ["key", "version", "priority"],
+            comment: ["key", "version", "body"],
             field: ["key", "version", "fieldKey", "value"],
             transition: ["key", "version", "statusId"],
             move: ["key", "fromParentKey", "toParentKey"],
@@ -619,6 +669,19 @@ export const yourDashRoutes: FastifyPluginAsync<{
           command.q,
           delegatedReportExport(request.headers.authorization, key, viewer.yourspaceSubject, true),
         );
+      if (command.action === "title")
+        return tickets.update(viewer, command.key, { version: command.version, title: command.title });
+      if (command.action === "priority")
+        return tickets.update(viewer, command.key, { version: command.version, priority: command.priority });
+      if (command.action === "comment") {
+        return db.transaction(async () => {
+          const { row, acc } = await tickets.load(viewer, command.key);
+          tickets.requireRight(acc, "comment");
+          await tickets.checkVersion(viewer, row, command.version);
+          const comment = await comments.create(viewer, command.key, command.body);
+          return { id: comment.id };
+        })();
+      }
       if (command.action === "field")
         return editing.setField(viewer, command.key, command.version, command.fieldKey, command.value);
       if (command.action === "transition")
@@ -786,6 +849,82 @@ export const yourDashRoutes: FastifyPluginAsync<{
       const ticket = await tickets.get(viewer, request.params.key);
       const planning = await editing.detail(viewer, ticket);
       return planning ? { ...ticket, planning } : ticket;
+    },
+  );
+  app.get<{ Params: { key: string } }>(
+    "/api/v1/integrations/yourdash/tickets/:key/assignees",
+    {
+      schema: {
+        tags: ["integrations"],
+        summary: "Active assignment candidates for one editable ticket",
+        params,
+        security,
+        response,
+      },
+    },
+    async (request, reply) => {
+      const viewer = await workViewer(request, reply);
+      const ticket = await tickets.get(viewer, request.params.key);
+      if (
+        ticket.archived ||
+        !ticket.permissions.assign ||
+        ticket.masked.some((key) => ["people", "assignees", "people.assigneeIds"].includes(key))
+      )
+        throw new AppError(403, "forbidden", "Assignment is not available for this ticket");
+      // A filter facet omits colleagues without any work. Use the same active directory
+      // as Task's picker and disclose only the selection key and display name.
+      const items = await db
+        .prepare(
+          `SELECT id,name FROM users WHERE deactivated_at IS NULL AND ${visibleSql(viewer)}
+        ORDER BY lower(name),id LIMIT 5000`,
+        )
+        .all();
+      return { items };
+    },
+  );
+  app.get<{ Params: { key: string } }>(
+    "/api/v1/integrations/yourdash/tickets/:key/card",
+    {
+      schema: {
+        tags: ["integrations"],
+        summary: "Open one roadmap ticket with its discussion and authorized file links",
+        params,
+        security,
+        response,
+      },
+    },
+    async (request, reply) => {
+      const viewer = await workViewer(request, reply);
+      const ticket = await tickets.get(viewer, request.params.key);
+      const planning = await editing.detail(viewer, ticket);
+      const [cells] = await roadmapFields(db, tickets, viewer, [ticket]);
+      const discussion = await comments.list(viewer, ticket.key);
+      const files = await attachments.list(viewer, ticket.key);
+      const status = (await db.prepare("SELECT name FROM scheme_statuses WHERE id=?").get(ticket.statusId)) as
+        | { name: string }
+        | undefined;
+      return {
+        ...ticket,
+        planning,
+        statusName: status?.name,
+        fields: cells?.fields,
+        descriptionBody: descriptionWithoutFields(
+          ticket.description,
+          (cells?.fields ?? []).flatMap((field) => {
+            const heading = ticket.descriptionSections?.[field.key];
+            return heading ? [{ heading, text: field.text }] : [];
+          }),
+        ),
+        comments: discussion.map(({ id, authorName, body, createdAt, editedAt, deleted }) => ({
+          id,
+          authorName,
+          body,
+          createdAt,
+          editedAt,
+          deleted,
+        })),
+        attachments: files.map(({ id, name, size, url }) => ({ id, name, size, url })),
+      };
     },
   );
   app.get<{ Params: { key: string } }>(

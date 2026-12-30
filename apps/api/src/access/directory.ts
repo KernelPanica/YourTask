@@ -185,7 +185,7 @@ export function roleDirectory(db: Database) {
           key: p.is_system && p.key.startsWith("system:") ? p.key.split(":")[1]! : p.key,
           system: Boolean(p.is_system),
           name: p.name,
-          rights: profileCapabilities(rights, Boolean(p.is_system)),
+          rights: profileCapabilities(rights, p.is_system ? p.key : null),
           rank: roleRank(rights, p.base_rank),
           canAssign: mayAssign(manager, rights, p.base_rank, policy),
           canEdit: custom && manager.canDesign && workingRights(rights),

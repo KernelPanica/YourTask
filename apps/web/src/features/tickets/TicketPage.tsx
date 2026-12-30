@@ -162,6 +162,12 @@ function TicketView({
   const { t, locale } = useI18n();
   const scheme = useScheme(type.id, ticket.spaceId);
   const openComment = useRef<() => void>(null);
+  const inPanel = Boolean(onExpand && onDismiss);
+  const discussion = (
+    <div className="ticket-discussion">
+      <TicketActivity ticket={ticket} openComment={openComment} />
+    </div>
+  );
   const layout = useRef<HTMLDivElement>(null);
   const { hash } = useLocation();
   useEffect(() => {
@@ -471,10 +477,13 @@ function TicketView({
           {type.key.toLowerCase() === "absence" ? (
             <AbsenceDetails ticket={ticket} onError={onError} />
           ) : (
+            <div data-transition-editor="description" tabIndex={-1}>
+              <DescriptionEditor onError={onError} status={status} ticket={ticket} />
+            </div>
+          )}
+          {!inPanel && discussion}
+          {type.key.toLowerCase() !== "absence" && (
             <>
-              <div data-transition-editor="description" tabIndex={-1}>
-                <DescriptionEditor onError={onError} status={status} ticket={ticket} />
-              </div>
               {!ticket.values.team ||
               ticket.relations.children.length ||
               ticket.values.coordinator ||
@@ -531,9 +540,7 @@ function TicketView({
             </details>
           </div>
         </div>
-        <div className="ticket-discussion">
-          <TicketActivity ticket={ticket} openComment={openComment} />
-        </div>
+        {inPanel && discussion}
       </div>
     </>
   );

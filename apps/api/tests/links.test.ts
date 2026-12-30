@@ -258,6 +258,7 @@ describe("links block and YourWiki documents (R-2.24, R-2.40)", () => {
       document: { state: "unavailable", access: "none", canRequestAccess: false, requested: false, wikiUrl: null },
     });
     expect(JSON.stringify(before)).not.toContain("ТехГДД");
+    expect(JSON.stringify(before)).not.toContain("tech-camera");
     expect((await send(anna, "POST", `/api/v1/web-links/${before.id}/request-access`)).status).toBe(404);
     expect(await app.db.prepare("SELECT count(*) AS n FROM dev_yourwiki_requests").get()).toEqual({ n: 0 });
   });

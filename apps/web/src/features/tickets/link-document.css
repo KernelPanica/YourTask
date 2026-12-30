@@ -207,3 +207,26 @@
     padding: 12px 0;
   }
 }
+.wiki-linked-ticket {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  padding: 12px 8px;
+  border-top: 1px solid var(--yw-line);
+}
+.wiki-linked-ticket a {
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  color: var(--yw-ink);
+}
+.wiki-linked-ticket a:first-child {
+  flex: 1 1 14rem;
+}
+.wiki-linked-ticket a:last-child {
+  color: var(--yw-sub);
+  font-size: 0.875rem;
+}
+.wiki-linked-ticket a:hover {
+  text-decoration: underline;
+}

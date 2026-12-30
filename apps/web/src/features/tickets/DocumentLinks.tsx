@@ -62,7 +62,7 @@ export function DocumentLinks({
               <LinkSimple size={16} aria-hidden="true" />
               {ru ? "По ссылке" : "From URL"}
             </Button>
-            <WikiDocumentPicker ticketKey={ticket.key} busy={add.isPending} choose={attach} />
+            <WikiDocumentPicker allowFolder={!purpose} ticketKey={ticket.key} busy={add.isPending} choose={attach} />
           </>
         )}
       </div>
@@ -140,12 +140,19 @@ export function DocumentLinks({
                   )}{" "}
                   <span className="relation__meta">
                     ·{" "}
-                    {link.kind === "web"
-                      ? t("weblinks.external")
-                      : doc?.source && doc.source.type !== "local"
-                        ? `YourWiki · ${doc.source.name}`
-                        : "YourWiki"}
+                    {doc?.kind === "folder"
+                      ? ru
+                        ? "Папка YourWiki"
+                        : "YourWiki folder"
+                      : link.kind === "web"
+                        ? t("weblinks.external")
+                        : doc?.source && doc.source.type !== "local"
+                          ? `YourWiki · ${doc.source.name}`
+                          : "YourWiki"}
                   </span>
+                  {!!doc?.path?.length && (
+                    <small className="wiki-document-path">{[ru ? "Файлы" : "Files", ...doc.path].join(" / ")}</small>
+                  )}
                 </span>
                 {link.kind === "yourwiki" ? (
                   <span className="weblink__state">

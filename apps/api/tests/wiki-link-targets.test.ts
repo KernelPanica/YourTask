@@ -163,6 +163,17 @@ test("picker excludes hidden, title-only, deleted and noneditable tickets and re
   expect((await search(ben, forbiddenDoc)).statusCode).toBe(404);
   expect((await save(ben, [tickets[0]!.key], forbiddenDoc)).statusCode).toBe(404);
   expect((await search(admin, url.replace("gdd-combat", "missing"))).statusCode).toBe(404);
+  expect((await save(admin, [tickets[0]!.key, tickets[1]!.key, tickets[2]!.key])).statusCode).toBe(200);
+  const linkedPath = route + "?" + new URLSearchParams({ url, view: "linked" });
+  const readOnly = await anna.request("GET", linkedPath);
+  expect(readOnly.statusCode, readOnly.body).toBe(200);
+  expect(readOnly.json().items).toEqual([
+    { key: tickets[0]!.key, title: tickets[0]!.title, space: expect.any(String) },
+  ]);
+  expect((await admin.request("GET", linkedPath)).json().items).toHaveLength(3);
+  expect(
+    (await anna.request("GET", route + "?" + new URLSearchParams({ url: forbiddenDoc, view: "linked" }))).statusCode,
+  ).toBe(404);
 });
 
 test("disabled Wiki integration produces an explicit product error", async () => {

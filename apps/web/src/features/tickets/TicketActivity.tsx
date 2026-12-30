@@ -9,6 +9,7 @@ import { Loading } from "../../app/states";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { TicketMarkdownEditor } from "./TicketMarkdownEditor";
+import { ShareTicket } from "./ShareTicket";
 import { MarkdownPreview } from "../setup/shared";
 
 /** Вкладки «Комментарии» и «Действия» внизу карточки тикета (R-2.25, YT-07). */
@@ -219,13 +220,16 @@ function CommentItem({ comment, ticket }: { comment: TicketComment; ticket: Tick
 
   return (
     <li className="comment" id={`comment-${comment.id}`}>
-      <p className="comment__meta">
-        <strong>{comment.authorName}</strong>
-        <span>
-          <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString(locale)}</time>
-          {comment.editedAt ? ` · ${t("comment.edited")}` : ""}
-        </span>
-      </p>
+      <div className="comment__header">
+        <p className="comment__meta">
+          <strong>{comment.authorName}</strong>
+          <span>
+            <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString(locale)}</time>
+            {comment.editedAt ? ` · ${t("comment.edited")}` : ""}
+          </span>
+        </p>
+        {!comment.deleted && <ShareTicket ticketKey={ticket.key} commentId={comment.id} />}
+      </div>
       {error ? (
         <Notice error={errorText(error)} onDismiss={() => [update, remove, make].forEach((m) => m.reset())} />
       ) : null}

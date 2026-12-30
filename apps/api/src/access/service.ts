@@ -82,6 +82,7 @@ const RIGHT_TEXT: Record<Right, string> = {
   comment: "You cannot comment on this ticket",
   attach: "You cannot attach files to this ticket",
   archive: "You cannot archive or restore this ticket",
+  close_without_completion: "You cannot close this ticket without completing the work",
   delegate: "You cannot assign roles in this space",
   manage_roles: "You cannot manage roles in this space",
   manage_types: "You cannot manage the shared ticket type catalogue",
@@ -340,6 +341,7 @@ export function accessService(db: Database) {
           rights.delete("archive");
         }
       }
+      if (!rights.has("status")) rights.delete("close_without_completion");
       result.set(
         id,
         level === "full"
@@ -397,7 +399,7 @@ export function accessService(db: Database) {
         suggestRole: false,
       };
       if (!ticket) return result;
-      if (archived && right === "status" && effective.level === "full") {
+      if (archived && (right === "status" || right === "close_without_completion") && effective.level === "full") {
         result.allowed = false;
         result.reasons.push("archived");
         return result;

@@ -100,7 +100,9 @@ for (const width of [1366, 390])
     let before = await position(page);
     let focusTarget = title;
     expect(before.left).toBeGreaterThan(100);
-    expect(before.page).toBeGreaterThan(100);
+    // Both axes now belong to the board. The document should stay put behind the pinned header.
+    expect(before.top).toBeGreaterThan(100);
+    expect(before.page).toBe(0);
     const expectedUrl = page.url();
     const assertRestored = async () => {
       await expect(page).toHaveURL(expectedUrl);

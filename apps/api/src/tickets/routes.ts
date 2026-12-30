@@ -638,7 +638,7 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
     {
       schema: {
         tags,
-        summary: "Cancel from any status: Done with the outcome «cancelled» and a reason",
+        summary: "Close an open ticket without completion. Requires status and close_without_completion, plus a reason",
         params: keyParams,
         body: withVersion({ reason: { type: "string", maxLength: 1000 } }, ["reason"]),
         response: one,

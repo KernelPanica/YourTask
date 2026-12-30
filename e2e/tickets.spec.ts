@@ -69,6 +69,21 @@ test("admin shows the story scheme and adds a required field on entry to To Do",
   await card.getByRole("button", { name: "Изменить" }).click();
   await expect(toDo.getByLabel("Стрим")).toBeChecked();
 
+  await selectStatus("Done");
+  await card.getByRole("button", { name: "Изменить" }).click();
+  const normalDone = card.getByRole("group", { name: "Done: Обязательно на входе" });
+  await normalDone.getByLabel("Описание", { exact: true }).check();
+  const allowEmpty = card.getByRole("group", { name: "Можно оставить пустыми при закрытии без выполнения" });
+  await expect(allowEmpty.getByLabel("Описание")).not.toBeChecked();
+  await allowEmpty.getByLabel("Описание").check();
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.getByText("Сохранено")).toBeVisible();
+  await page.reload();
+  await selectStatus("Done");
+  await card.getByRole("button", { name: "Изменить" }).click();
+  await expect(normalDone.getByLabel("Описание", { exact: true })).toBeChecked();
+  await expect(allowEmpty.getByLabel("Описание")).toBeChecked();
+
   // Статус без категории не сохраняется.
   await page.getByRole("button", { name: "Добавить статус" }).click();
   await page.getByRole("button", { name: "Сохранить" }).click();
@@ -78,6 +93,8 @@ test("admin shows the story scheme and adds a required field on entry to To Do",
 
 test("PM creates a story from the template, fills it, assigns two people, moves it, cancels another", async ({
   page,
+  browser,
+  baseURL,
 }) => {
   await signIn(page, "anna");
   await page.getByRole("link", { name: /Тестовое пространство/ }).click();
@@ -201,10 +218,41 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
   const second = (await page.locator(".ticket-header .ticket-key").textContent()) ?? "";
   expect(Number(second.split("-")[1])).toBe(Number(key.split("-")[1]) + 2);
   await page.locator(".ticket-status-control > summary", { hasText: "Backlog" }).click();
-  await page.getByRole("button", { name: "Отменить тикет", exact: true }).click();
-  await page.getByLabel("Причина отмены").fill("Дублирует жабу");
-  await page.getByRole("button", { name: "Отменить", exact: true }).click();
-  await expect(page.getByText("Отменён: Дублирует жабу")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Закрыть без выполнения", exact: true })).toHaveCount(0);
+  // The PM keeps normal status rights. An additional role grants only the exception in this space.
+  const admin = await browser.newPage({ baseURL: baseURL!, locale: "ru-RU" });
+  try {
+    await signIn(admin, "admin", "123456");
+    const { user } = await (await page.request.get("/api/v1/me")).json();
+    const { spaceId } = await (await page.request.get("/api/v1/tickets/" + second)).json();
+    const { csrfToken } = await (await admin.request.get("/api/v1/me")).json();
+    const headers = { "x-yourtask-csrf": csrfToken };
+    const profile = await admin.request.post("/api/v1/access/profiles", {
+      headers,
+      data: {
+        name: "Закрытие без выполнения",
+        rights: { view: ["all"], close_without_completion: ["all"] },
+      },
+    });
+    expect(profile.status(), await profile.text()).toBe(201);
+    const grant = await admin.request.post("/api/v1/access/grants", {
+      headers,
+      data: {
+        subject: { kind: "person", id: user.id },
+        place: { spaceId, branchKey: null, fieldKey: null, fieldValue: null },
+        profileId: (await profile.json()).id,
+      },
+    });
+    expect(grant.status(), await grant.text()).toBe(201);
+  } finally {
+    await admin.close();
+  }
+  await page.reload();
+  await page.locator(".ticket-status-control > summary", { hasText: "Backlog" }).click();
+  await page.getByRole("button", { name: "Закрыть без выполнения", exact: true }).click();
+  await page.getByLabel("Причина закрытия").fill("Дублирует жабу");
+  await page.getByRole("button", { name: "Закрыть карточку", exact: true }).click();
+  await expect(page.getByText("Закрыто без выполнения. Причина — Дублирует жабу")).toBeVisible();
   await expect(page.getByText("Исход: Отменено")).toBeVisible();
 
   // В архив и обратно — со статусом Done.

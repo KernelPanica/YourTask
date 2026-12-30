@@ -34,6 +34,28 @@ test("an incoming Wiki address survives sign in, leaves the first visit availabl
     false,
   );
 });
+test("the read view opens a ticket or its actual branch without requesting edit targets", async () => {
+  const calls = mockApi({
+    ...shared,
+    ["GET " + route + "?" + new URLSearchParams({ url, view: "linked" })]: () => ({
+      status: 200,
+      body: { ...list().body, items: [{ ...existing, space: "team-docs" }], canLink: false },
+    }),
+  });
+  renderApp(path + "&view=linked");
+  expect(await screen.findByRole("link", { name: /AOS-11 Установить сборку/ })).toHaveAttribute(
+    "href",
+    "/tickets/AOS-11",
+  );
+  expect(screen.getByRole("link", { name: "Ветка в дереве AOS-11" })).toHaveAttribute(
+    "href",
+    "/spaces/team-docs/tree?root=AOS-11",
+  );
+  expect(screen.queryByRole("link", { name: "Связать с задачей" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(calls.filter((call) => call.path.startsWith(route))).toHaveLength(1);
+});
+
 test("keeps checked tasks while searching and saves only new links on explicit confirmation", async () => {
   const user = userEvent.setup();
   const calls = mockApi({

@@ -741,6 +741,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     db,
     registerProductManagement,
     publicKey: config.yourDashDelegationPublicKey,
+    attachmentsPath: config.attachmentsPath,
     workloadCapacity: config.workloadCapacity,
     publicUrl: config.publicUrl,
     ...(config.coreSpaceId ? { coreSpaceId: config.coreSpaceId } : {}),

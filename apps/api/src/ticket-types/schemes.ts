@@ -5,6 +5,8 @@ import { requireAdministrator } from "../access/administrator.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
+  CANCELLED_OUTCOME,
+  isCancellableField,
   mapStatusOnTypeChange,
   RESPONSIBLE_ROLES,
   STATUS_CATEGORIES,
@@ -71,6 +73,7 @@ const requirementSchema = {
       ],
     },
     fieldKey: { type: "string", maxLength: 40 },
+    allowEmptyOnCancel: { type: "boolean" },
     linkTypeId: { type: "string", maxLength: 64 },
     direction: { type: "string", enum: ["in", "out"] },
     minCount: { type: "integer", minimum: 1, maximum: 10000 },
@@ -262,6 +265,14 @@ export function schemeService(db: Database) {
       input.statuses.forEach((status, index) => {
         status.requirements.forEach((requirement, position) => {
           const field = `statuses/${index}/requirements/${position}`;
+          if (
+            "allowEmptyOnCancel" in requirement &&
+            requirement.allowEmptyOnCancel &&
+            (!isCancellableField(requirement) ||
+              status.category !== "done" ||
+              !status.outcomes.includes(CANCELLED_OUTCOME))
+          )
+            problems.push({ field, message: "Only fields of a cancellation status may be left empty on cancellation" });
           if (requirement.kind === "field" && !fieldKeys.has(requirement.fieldKey ?? "")) {
             problems.push({ field, message: `the type has no field "${requirement.fieldKey ?? ""}"` });
           }
@@ -313,22 +324,16 @@ export function schemeService(db: Database) {
                 ? (before.statuses.find((old) => old.id === status.id)?.countsLoad ?? null)
                 : status.countsLoad,
             outcomes: status.category === "done" ? [...new Set(status.outcomes)] : [],
-            requirements: status.requirements.map((requirement) =>
-              requirement.kind === "field"
-                ? { kind: "field", fieldKey: requirement.fieldKey }
-                : requirement.kind === "people"
-                  ? {
-                      kind: "people",
-                      role: requirement.role,
-                    }
-                  : requirement.kind === "comment"
-                    ? {
-                        kind: "comment",
-                        role: requirement.role,
-                        ...(requirement.outcome ? { outcome: requirement.outcome } : {}),
-                      }
-                    : { kind: requirement.kind },
-            ) as EntryRequirement[],
+            requirements: status.requirements.map((item): EntryRequirement => {
+              const omission = isCancellableField(item) && item.allowEmptyOnCancel ? { allowEmptyOnCancel: true } : {};
+              if (item.kind === "field") return { kind: item.kind, fieldKey: item.fieldKey, ...omission };
+              if (item.kind === "people") return { kind: item.kind, role: item.role, ...omission };
+              if (item.kind === "description") return { kind: item.kind, ...omission };
+              if (item.kind === "comment")
+                return { kind: item.kind, role: item.role, ...(item.outcome ? { outcome: item.outcome } : {}) };
+              if (item.kind === "linked_complete") return item;
+              return { kind: item.kind };
+            }),
             responsibleRoles: [...new Set(status.responsibleRoles)],
             freezeRequirements: status.freezeRequirements,
           };

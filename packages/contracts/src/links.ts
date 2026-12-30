@@ -55,7 +55,13 @@ export interface TicketLinkPatch {
  * (`GET {YourWiki}/api/integrations/documents/{id}` и `/resolve?url=`, Bearer — токен YourSpace человека).
  * Недоступный человеку документ приходит как `unavailable` без id, названия и адреса. Права не синхронизируются.
  */
-export interface WikiDocument {
+export interface WikiResource {
+  kind?: "document" | "folder";
+  /** Только текущие читаемые родительские папки. В YourTask не сохраняются. */
+  path?: string[];
+}
+
+export interface WikiDocument extends WikiResource {
   id: string | null;
   url: string | null;
   title: string | null;
@@ -80,18 +86,20 @@ export interface WebLink {
   url: string;
   /** Заголовок страницы (web). У документа YourWiki — только живое название из WK-02 для этого зрителя. */
   title: string | null;
-  document: {
-    state: WikiDocument["state"];
-    access: WikiDocument["access"];
-    source: WikiDocument["source"];
-    /** Страница документа в YourWiki — если человеку он доступен. */
-    wikiUrl: string | null;
-    /** Оригинал в исходном сервисе — только при доступе в источнике. */
-    originalUrl: string | null;
-    /** Compatibility fields for older Task clients. Wiki manages access independently. */
-    canRequestAccess: false;
-    requested: false;
-  } | null;
+  document:
+    | (WikiResource & {
+        state: WikiDocument["state"];
+        access: WikiDocument["access"];
+        source: WikiDocument["source"];
+        /** Страница документа в YourWiki — если человеку он доступен. */
+        wikiUrl: string | null;
+        /** Оригинал в исходном сервисе — только при доступе в источнике. */
+        originalUrl: string | null;
+        /** Compatibility fields for older Task clients. Wiki manages access independently. */
+        canRequestAccess: false;
+        requested: false;
+      })
+    | null;
   /** YourWiki не ответил или нет токена YourSpace в сессии: состояние неизвестно. */
   unavailable?: "wiki_down" | "sign_in_again";
   warning: LinkWarning | null;

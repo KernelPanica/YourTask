@@ -862,8 +862,12 @@ export function ticketService(
         status.category === "done"
           ? current.outcome && status.outcomes.includes(current.outcome)
             ? current.outcome
-            : (status.outcomes.find((item) => item !== CANCELLED_OUTCOME) ?? status.outcomes[0] ?? null)
+            : (status.outcomes.find((item) => item !== CANCELLED_OUTCOME) ?? null)
           : null;
+      if (status.category === "done" && !outcome)
+        throw new AppError(422, "transition_blocked", "Use the separate action to close without completion", [
+          { field: "outcome", message: "use the cancel action" },
+        ]);
       const before = await snapshot(current);
       const preservesMappedStatus =
         mappedSource &&
@@ -898,6 +902,9 @@ export function ticketService(
         ["type_id", type.id],
         ["status_id", status.id],
         ["outcome", outcome],
+        ...(outcome !== CANCELLED_OUTCOME && current.cancel_reason !== null
+          ? ([["cancel_reason", null]] as [string, unknown][])
+          : []),
         ...(status.id !== current.status_id ? ([["status_changed_at", Date.now()]] as [string, unknown][]) : []),
       ]);
       return await service.get(viewer, current.id);

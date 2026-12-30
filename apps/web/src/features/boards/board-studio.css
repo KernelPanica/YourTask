@@ -1,8 +1,17 @@
 /* One navigation row. Filters, planning and presentation keep independent state. */
+.app-main:has(.board-page) {
+  --board-inset: 20px;
+  padding-block: var(--board-inset);
+}
 .page.board-page {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(100dvh - var(--appbar-h) - 2 * var(--board-inset, 20px));
   gap: 0;
-  align-content: start;
   container: task-board / inline-size;
+}
+.page.board-page > :not(.board-scroll) {
+  flex-shrink: 0;
 }
 .board-page .board-heading {
   display: grid;
@@ -321,22 +330,34 @@
   --column-padding: 8px;
   min-width: 0;
   max-width: 100%;
+  min-block-size: min(45dvh, 20rem);
   overflow: auto;
+  scroll-padding-block-start: var(--board-sticky-height, 3rem);
   padding-bottom: 8px;
   overscroll-behavior-x: contain;
 }
+.board-page .board-groups,
 .board-page .board-head,
 .board-page .board-row {
+  display: grid;
   gap: 0 var(--column-gap);
   min-width: 100%;
   max-width: none;
 }
-.board-page .board-head {
+.board-page :is(.board-groups, .board-head) {
   background: var(--yw-rack);
-  border-radius: 9px 9px 0 0;
   padding: 0;
   margin: 0;
   align-items: stretch;
+}
+.board-page .board-scroll > :first-child {
+  border-radius: 9px 9px 0 0;
+}
+.board-page .board-head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 4;
+  box-shadow: inset 0 -1px var(--yw-line);
 }
 .board-page .board-zone {
   display: grid;
@@ -349,8 +370,7 @@
   border-radius: 0;
   background: transparent;
 }
-/* A short branch spans several levels. Its label starts in the last one,
-   alongside the other columns. Hints grow below the first line. */
+/* All leaf labels share one track, including the leaves of short branches. */
 .board-page .board-zone__content {
   grid-row: -2;
   align-self: start;
@@ -374,7 +394,9 @@
 .board-page .board-zone__title strong {
   min-width: 0;
   font-weight: 550;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
   line-height: 1.36;
   letter-spacing: -0.01em;
 }
@@ -383,6 +405,12 @@
   font-size: 12px;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+/* A long list of ungrouped statuses must not consume the whole sticky viewport. */
+.board-page .board-zone--unmapped .board-zone__sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .board-page .board-zone__count {
   flex: none;
@@ -505,6 +533,9 @@
   background: var(--yw-sel);
 }
 .board-page .board-lane__title {
+  position: sticky;
+  inset-inline-start: 0;
+  inline-size: min(100%, 100cqi);
   margin: 0;
   padding: 10px 0;
 }
@@ -716,6 +747,7 @@
   .board-tabs {
     gap: 14px;
   }
+  .board-page .board-groups,
   .board-page .board-head,
   .board-page .board-row {
     gap: 0 12px;
@@ -768,10 +800,6 @@
   .board-page .board-cell {
     background-color: transparent;
     scroll-snap-align: start;
-  }
-  .board-page .board-head {
-    position: static;
-    background: transparent;
   }
   .board-page .board-zone__toggle {
     min-width: 40px;

@@ -4,6 +4,8 @@ import { flushSync } from "react-dom";
 import "./scheme-page.css";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
+  CANCELLED_OUTCOME,
+  isCancellableField,
   canTransition,
   RESPONSIBLE_ROLES,
   STATUS_CATEGORIES,
@@ -255,6 +257,12 @@ function SchemeEditor({
         ...status,
         category: (status.category || undefined) as StatusCategory,
         outcomes: status.category === "done" ? status.outcomes : [],
+        requirements: status.requirements.map((item) => {
+          if (!isCancellableField(item) || (status.category === "done" && status.outcomes.includes(CANCELLED_OUTCOME)))
+            return item;
+          const { allowEmptyOnCancel: _, ...plain } = item;
+          return plain;
+        }),
         ...(scheme.inherited ? { id: undefined } : {}),
       })),
     };
@@ -683,6 +691,37 @@ function SchemeEditor({
                                   );
                                 })}
                               </fieldset>
+                              {status.category === "done" &&
+                                status.outcomes.includes(CANCELLED_OUTCOME) &&
+                                status.requirements.some(isCancellableField) && (
+                                  <fieldset className="chips">
+                                    <legend className="ui-field__label">{t("scheme.optionalOnCancel")}</legend>
+                                    {status.requirements.filter(isCancellableField).map((field) => {
+                                      const id = requirementId(field);
+                                      return (
+                                        <label key={id} className="checkbox-inline">
+                                          <input
+                                            type="checkbox"
+                                            checked={field.allowEmptyOnCancel ?? false}
+                                            onChange={(event) => {
+                                              const checked = event.target.checked;
+                                              patch(index, {
+                                                requirements: status.requirements.map((item) =>
+                                                  item !== field
+                                                    ? item
+                                                    : checked
+                                                      ? { ...field, allowEmptyOnCancel: true }
+                                                      : fromId(id),
+                                                ),
+                                              });
+                                            }}
+                                          />
+                                          {requirementOptions.find((option) => option.id === id)?.label ?? id}
+                                        </label>
+                                      );
+                                    })}
+                                  </fieldset>
+                                )}
                               <fieldset className="chips" aria-label={`${status.name}: ${t("scheme.roles")}`}>
                                 <legend className="ui-field__label">{t("scheme.roles")}</legend>
                                 {RESPONSIBLE_ROLES.map((role) => (

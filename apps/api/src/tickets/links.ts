@@ -24,7 +24,7 @@ import { forbidden, type ViewerContext } from "../access/service.js";
 import { idParams, isUniqueViolation, nameSchema, visibleSql } from "../directory/common.js";
 import { systemKey } from "../ticket-types/common.js";
 import { fetchTitle } from "../integrations/link-preview.js";
-import { documentIdFrom, SignInAgainError, type WikiCredential, type YourWiki } from "../integrations/yourwiki.js";
+import { resourceFrom, SignInAgainError, type WikiCredential, type YourWiki } from "../integrations/yourwiki.js";
 import { ticketService, type TicketRow, type TicketService } from "./service.js";
 
 /**
@@ -399,6 +399,10 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
     if (!wiki) return { error: "wiki_down" as const };
     if (!who.token) return { error: "sign_in_again" as const };
     try {
+      if (row.document_id && resourceFrom(wiki.baseUrl, row.url)?.kind === "folder") {
+        if (!wiki.folder) return { error: "wiki_down" as const };
+        return { doc: await wiki.folder(row.document_id, who) };
+      }
       return { doc: row.document_id ? await wiki.document(row.document_id, who) : await wiki.resolve(row.url, who) };
     } catch (error) {
       return { error: error instanceof SignInAgainError ? ("sign_in_again" as const) : ("wiki_down" as const) };
@@ -443,7 +447,11 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
           purpose ?? null,
         );
       await tickets.history.record(ticket.id, tickets.actorOf(viewer), [
-        { field: "webLinks", from: null, to: { raw: url.href, text: isWiki ? url.href : (title ?? url.href) } },
+        {
+          field: "webLinks",
+          from: null,
+          to: isWiki ? { raw: "YourWiki", text: "YourWiki" } : { raw: url.href, text: title ?? url.href },
+        },
       ]);
     })();
   }
@@ -468,8 +476,19 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
           if (row.kind === "web") return { ...base, title: row.title, document: null, warning: null };
           const result = await documentFor(row, who);
           if ("error" in result)
-            return { ...base, title: null, document: null, warning: null, unavailable: result.error };
+            return { ...base, url: "", title: null, document: null, warning: null, unavailable: result.error };
           const doc = result.doc;
+          const readable =
+            doc.state === "available" &&
+            doc.access !== "none" &&
+            doc.id &&
+            wiki &&
+            (!row.document_id || doc.id === row.document_id) &&
+            /^[A-Za-z0-9_-]{1,128}$/.test(doc.id);
+          const wikiUrl =
+            readable && wiki && doc.id
+              ? `${wiki.baseUrl.replace(/\/+$/, "")}/${doc.kind === "folder" ? "folders" : "documents"}/${encodeURIComponent(doc.id)}`
+              : null;
           // Расхождение доступов (R-2.24): считаем, только если YourWiki сообщает, кому открыт документ.
           const warning: LinkWarning | null =
             doc.state !== "available" || !doc.audience
@@ -482,16 +501,15 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
           return {
             ...base,
             // Название — только живое и только если YourWiki его показал этому человеку.
-            title: doc.title,
+            url: wikiUrl ?? "",
+            title: doc.state === "unavailable" ? null : doc.title,
             document: {
+              ...(wikiUrl && doc.kind ? { kind: doc.kind, path: doc.path ?? [] } : {}),
               state: doc.state,
               access: doc.access,
               source: doc.source,
-              wikiUrl:
-                doc.access !== "none" && doc.id && /^[A-Za-z0-9_-]{1,128}$/.test(doc.id) && wiki
-                  ? `${wiki.baseUrl.replace(/\/+$/, "")}/documents/${encodeURIComponent(doc.id)}`
-                  : null,
-              originalUrl: doc.original.available && doc.original.url ? doc.original.url : null,
+              wikiUrl,
+              originalUrl: wikiUrl && doc.original.available && doc.original.url ? doc.original.url : null,
               canRequestAccess: false,
               requested: false,
             },
@@ -525,10 +543,14 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
         ]);
       }
       const isWiki = Boolean(wiki?.owns(url.href));
-      const documentId = isWiki && wiki ? documentIdFrom(wiki.baseUrl, url.href) : null;
+      const match = isWiki && wiki ? resourceFrom(wiki.baseUrl, url.href) : null;
+      const documentId = match?.id ?? null;
+      if (match?.kind === "folder" && input.purpose)
+        throw new AppError(400, "validation_failed", "This field requires a document, not a folder");
+      if (match) url = new URL(match.url);
       // У документа YourWiki название не храним: его показывают живым и только тем, кому YourWiki его открыл.
       const title = isWiki ? null : input.title?.trim() || (await fetchTitle(url.href, allowPrivate));
-      if (input.purpose && wiki && isWiki && documentId) {
+      if (wiki && isWiki && documentId) {
         const access = await documentFor(
           {
             id: "",
@@ -538,7 +560,7 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
             document_id: documentId,
             title: null,
             created_at: 0,
-            purpose: input.purpose,
+            purpose: input.purpose ?? null,
           },
           who,
         );
@@ -575,7 +597,8 @@ export function webLinkService(db: Database, tickets: TicketService, wiki: YourW
         await tickets.history.record(ticket.id, tickets.actorOf(viewer), [
           {
             field: "webLinks",
-            from: { raw: row.url, text: row.kind === "web" ? (row.title ?? row.url) : row.url },
+            from:
+              row.kind === "web" ? { raw: row.url, text: row.title ?? row.url } : { raw: "YourWiki", text: "YourWiki" },
             to: null,
           },
         ]);
