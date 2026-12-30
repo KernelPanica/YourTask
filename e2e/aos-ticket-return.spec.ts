@@ -188,6 +188,13 @@ for (const width of [1366, 390])
     expect((await api<Ticket>(page, "GET", `/api/v1/tickets/${target.key}`)).statusId).toBe(original.statusId);
     await drawer.getByRole("button", { name: "Use current version", exact: true }).focus();
     await page.keyboard.press("Enter");
+    // Let the drawer close before the board receives the new column for this card.
+    let resumeBoard!: () => void;
+    const release = new Promise<void>((resolve) => (resumeBoard = resolve));
+    await page.route(`**/api/v1/boards/${board.id}?*`, async (route) => {
+      await release;
+      await route.continue();
+    });
     await move.focus();
     await page.keyboard.press("Enter");
     await expect
@@ -198,7 +205,14 @@ for (const width of [1366, 390])
     );
     // The API read can observe the committed row before Chromium receives the transition's HTTP response.
     await expect.poll(() => [...responses]).toEqual([409, 200]);
-    await page.keyboard.press("Escape");
+    try {
+      await page.keyboard.press("Escape");
+      await expect(drawer).toHaveCount(0);
+      await assertRestored();
+    } finally {
+      resumeBoard();
+    }
+    await expect(page.locator('.board-cell[aria-label="Review"]').locator(card)).toHaveCount(1);
     await assertRestored();
     expect(responses).toEqual([409, 200]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

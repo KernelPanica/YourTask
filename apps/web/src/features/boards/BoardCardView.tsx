@@ -1,7 +1,7 @@
 import { QuickEditTicket } from "../tickets/TicketCellEditor";
 import { ShareTicket } from "../tickets/ShareTicket";
 import { RelationList } from "../tickets/RelationList";
-import { captureBoardPosition } from "./board-return";
+import { captureBoardPosition, preserveBoardLinkFocus } from "./board-return";
 import type { MouseEvent } from "react";
 import { ArrowsDownUp, LockSimple, Warning } from "@phosphor-icons/react";
 import { type BoardCard, type BoardReworkBug, type CardDensity, type PersonLoad } from "@yourtask/contracts";
@@ -110,6 +110,7 @@ export function CardView({
   const people = card.assignees.map((person) => person.name).join(", ");
   return (
     <article
+      ref={preserveBoardLinkFocus}
       aria-label={`${card.key} ${card.title}`}
       style={accent ? { borderInlineStart: `4px solid ${accent}` } : undefined}
       className={`board-card ${customFields ? "board-card--custom-fields" : ""} board-card--${density} ${repeat ? "board-card--repeat" : ""} ${dragging ? "is-dragging" : ""} ${placement ? "board-card--drop-" + placement : ""} ${card.overdue ? "board-card--overdue" : ""}`}

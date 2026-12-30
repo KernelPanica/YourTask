@@ -63,6 +63,7 @@ import "./board-mobile.css";
 import { useBoardPersonal } from "./board-personal";
 import "./board-personal.css";
 import { writeUrl } from "./board-preferences";
+import { focusBoardLink } from "./board-return";
 import "./board-rework.css";
 import type { NoticeState } from "./board-screen-types";
 import "./board-sdk.css";
@@ -141,11 +142,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     scrollArea.current.scrollLeft = position(scroll.left);
     scrollArea.current.scrollTop = position(scroll.top);
     if (document.scrollingElement) document.scrollingElement.scrollTop = position(scroll.page);
-    const focus = returnLocation.state?.boardFocus;
-    if (typeof focus?.key === "string" && ["title", "key"].includes(focus.part)) {
-      const selector = `[data-board-key="${CSS.escape(focus.key)}"] [data-board-ticket-link="${focus.part}"]`;
-      boardArea.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
-    }
+    focusBoardLink(boardArea.current, returnLocation.state?.boardFocus);
   }, [returnLocation.key]);
   const [createTarget, setCreateTarget] = useState<{ columnId: string; target?: CreationTarget } | null>(null);
 
