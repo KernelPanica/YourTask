@@ -106,16 +106,34 @@ test("board column titles, counts and create buttons align across mixed levels a
 test("shared board filter controls stay aligned and usable on desktop and phone", async ({ page }) => {
   await signIn(page, "admin", "123456");
   const board = await api<{ id: string }>(page, "POST", "/api/v1/boards", {
-    name: "Выравнивание общих фильтров",
+    name: "Подготовка релиза",
     spaceId: "space-production",
     query: 'space = "production"',
   });
+  const path = `/api/v1/boards/${board.id}`;
+  const other = await api<{ id: string }>(page, "POST", "/api/v1/boards", {
+    name: "Планирование",
+    spaceId: "space-production",
+    query: 'space = "production"',
+  });
+  const pinned = await api<{ id: string }>(page, "POST", path + "/shared-filters", {
+    name: "Высокий приоритет",
+    query: 'priority = "high"',
+  });
+  const otherFilters = `/api/v1/boards/${other.id}/shared-filters`;
+  await api(page, "POST", otherFilters + "/" + pinned.id, {});
+  await api(page, "POST", otherFilters, { name: "Ошибки", query: 'type = "bug"' });
+  await api(page, "POST", path + "/hierarchy-views", {
+    name: "Эпики и задачи",
+    typeIds: ["type-epic", "type-task"],
+    childDepth: 1,
+  });
+  await api(page, "POST", path + "/hierarchy-views", { name: "Дерево целей", typeIds: ["type-goal"], childDepth: -1 });
   await page.goto(`/boards/${board.id}`);
-  const filters = page.getByRole("region", { name: "Общие фильтры доски" });
-  await filters.getByText("Управление общими фильтрами", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Высокий приоритет", exact: true })).toBeVisible();
+  const catalog = page.getByRole("button", { name: "Общие фильтры", exact: true });
+  const hierarchy = page.getByRole("button", { name: "Иерархия", exact: true });
   await page.evaluate(() => document.fonts.ready);
-  const catalog = filters.getByLabel("Из общего справочника");
-  const attach = filters.getByRole("button", { name: "Добавить на доску" });
   const aligned = async (controls: Locator[]) => {
     const boxes = await Promise.all(controls.map((control) => control.boundingBox()));
     expect(boxes.every(Boolean)).toBe(true);
@@ -123,10 +141,39 @@ test("shared board filter controls stay aligned and usable on desktop and phone"
     expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(1);
   };
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(catalog).toBeVisible();
-  await aligned([catalog, attach]);
-  expect(Math.abs((await catalog.boundingBox())!.height - (await attach.boundingBox())!.height)).toBeLessThanOrEqual(1);
-
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await aligned([hierarchy, catalog]);
+    const navigation = page.locator(".board-navigation");
+    const startY = (await navigation.boundingBox())!.y;
+    for (const trigger of [hierarchy, catalog]) {
+      await trigger.click();
+      const popup = page.getByRole("dialog");
+      const optionName = trigger === catalog ? "Добавить на доску: Ошибки" : "Эпики и задачи";
+      await expect(popup.getByRole("button", { name: optionName, exact: true })).toBeVisible();
+      await expect(popup).toBeInViewport({ ratio: 1 });
+      expect(await popup.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      if (process.env.YOURTASK_VIEW_SHOTS) {
+        const name = trigger === catalog ? "filters" : "hierarchy";
+        await page.screenshot({ path: `${process.env.YOURTASK_VIEW_SHOTS}/menu-${name}-${width}.png` });
+      }
+      expect((await navigation.boundingBox())!.y).toBe(startY);
+      await page.keyboard.press("Escape");
+      await expect(popup).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
+  }
+  await catalog.click();
+  await page.getByRole("button", { name: "Изменить: Высокий приоритет" }).click();
+  await page.getByRole("button", { name: "Удалить из справочника" }).click();
+  await page.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(page.getByText("Сначала уберите фильтр с других досок.")).toBeVisible();
+  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(page.getByLabel("Название общего фильтра")).toHaveValue("Высокий приоритет");
+  await page.keyboard.press("Escape");
+  await catalog.click();
+  await page.getByRole("button", { name: "Создать фильтр", exact: true }).click();
+  const filters = page.getByRole("dialog", { name: "Новый общий фильтр", exact: true });
   await filters.getByRole("button", { name: "условие", exact: true }).click();
   const condition = filters.getByRole("group", { name: "Условие", exact: true });
   const field = condition.getByLabel("Поле", { exact: true });
@@ -139,7 +186,7 @@ test("shared board filter controls stay aligned and usable on desktop and phone"
 
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const control of [catalog, attach, field, operator, value, save, cancel]) {
+    for (const control of [filters.getByLabel("Название общего фильтра"), field, operator, value, save, cancel]) {
       await expect(control).toBeVisible();
       const bounds = await control.evaluate((element) => {
         const rect = element.getBoundingClientRect();

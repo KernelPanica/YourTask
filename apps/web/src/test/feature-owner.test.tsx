@@ -40,7 +40,7 @@ function api() {
   });
 }
 
-test("owner in standard properties saves with priority in a single card PATCH", async () => {
+test("owner and priority save as independent patches without a global save", async () => {
   let submitted: unknown;
   mockApi({
     "GET /api/v1/people": () => ({ status: 200, body: { items: [person] } }),
@@ -55,10 +55,10 @@ test("owner in standard properties saves with priority in a single card PATCH", 
   const select = await screen.findByLabelText("Владелец фичи");
   await screen.findByRole("option", { name: person.name });
   fireEvent.change(select, { target: { value: person.id } });
+  await waitFor(() => expect(submitted).toEqual({ version: 3, people: { ownerId: person.id } }));
   await userEvent.click(screen.getByText("Приоритет").closest("summary")!);
-  fireEvent.change(await screen.findByLabelText("Приоритет"), { target: { value: "high" } });
-  await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(submitted).toEqual({ version: 3, people: { ownerId: person.id }, priority: "high" }));
+  await userEvent.click(screen.getByRole("button", { name: "высокий" }));
+  await waitFor(() => expect(submitted).toEqual({ version: 3, priority: "high" }));
   expect(screen.queryByRole("button", { name: "Назначить владельца" })).toBeNull();
 });
 
@@ -81,10 +81,9 @@ test("single assignee changes preview the new owner and only send the ordinary a
   expect(ownerRow).toHaveTextContent(person.name);
   expect(ownerRow.querySelector("summary")).toBeNull();
   await userEvent.click(container.querySelector('[data-transition-editor="assignees"] summary')!);
-  await userEvent.click(await screen.findByRole("checkbox", { name: person.name }));
-  await userEvent.click(await screen.findByRole("checkbox", { name: next.name }));
-  expect(ownerRow).toHaveTextContent(next.name);
-  await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Удалить: " + person.name }));
+  await userEvent.click(await screen.findByRole("option", { name: next.name }));
+  await userEvent.keyboard("{Enter}");
   await waitFor(() => expect(submitted).toEqual({ version: 3, people: { assigneeIds: [next.id] } }));
 });
 

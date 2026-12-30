@@ -75,7 +75,7 @@ export function registerTypeRetirement(app: FastifyInstance, db: Database) {
       .all(typeId, typeId);
     const templateContents = await db
       .prepare(
-        "SELECT id,name,description,description_field_ids,checklist,field_values,tags,updated_at FROM ticket_templates WHERE type_id=? ORDER BY id",
+        "SELECT id,name,description,description_field_ids,creator_as_coordinator,checklist,field_values,tags,updated_at FROM ticket_templates WHERE type_id=? ORDER BY id",
       )
       .all(typeId);
     const snapshot = {

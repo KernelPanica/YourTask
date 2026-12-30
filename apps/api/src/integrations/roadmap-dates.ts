@@ -16,6 +16,10 @@ export type RoadmapDateInput = {
   startDate: string | null;
   endDate: string | null;
   autoShift: boolean;
+  /** When shifting a chain, preserve each previous gap, including on earlier moves. */
+  preserveGaps?: boolean;
+  /** Event markers chosen in the current view stay in place during automatic scheduling. */
+  milestones?: string[];
 };
 export type RoadmapDateWarning = {
   code: "DEPENDENCY_CONFLICT" | "DEPENDENCY_UNAVAILABLE" | "ABSENCE_RISK" | "AVAILABILITY_UNAVAILABLE";
@@ -78,6 +82,8 @@ export function roadmapDateService(db: Database, tickets: TicketService) {
   async function plan(viewer: UserRow, input: RoadmapDateInput) {
     await graphLock();
     const source = await readable(viewer, input.key);
+    if (input.preserveGaps && !input.autoShift)
+      throw new AppError(422, "validation_failed", "Preserving gaps requires automatic shift");
     if (source.version !== input.version) throw conflict();
     for (const value of [input.startDate, input.endDate])
       if (value !== null && date(value) === null) throw new AppError(422, "validation_failed", "Invalid calendar date");
@@ -205,6 +211,7 @@ export function roadmapDateService(db: Database, tickets: TicketService) {
       [...selected].map(([id, ticket]) => [id, { startDate: ticket.startDate, endDate: ticket.endDate }]),
     );
     dates.set(source.id, { startDate: input.startDate, endDate: input.endDate });
+    const fixed = new Set(input.milestones ?? []);
     for (const id of order) {
       if (id === source.id) {
         const start = date(input.startDate);
@@ -225,14 +232,30 @@ export function roadmapDateService(db: Database, tickets: TicketService) {
           "validation_failed",
           "Autoshift requires valid dates throughout the dependent schedule",
         );
-      const predecessors = edges.filter((edge) => edge.to === id).map((edge) => date(dates.get(edge.from)!.endDate));
-      predecessors.push(
-        ...boundaryEdges.filter((edge) => edge.to === id).map((edge) => date(boundaries.get(edge.from)!.endDate)),
-      );
-      if (predecessors.some((end) => end === null))
-        throw new AppError(422, "validation_failed", "A predecessor has no planned end");
-      const required = Math.max(...(predecessors as number[])) + DAY;
-      if (start < required) dates.set(id, { startDate: format(required), endDate: format(end + required - start) });
+      // Only a predecessor inside the forward chain carries its former gap.
+      // Other predecessors constrain the earliest possible start without moving.
+      let required = input.preserveGaps ? -Infinity : start;
+      for (const edge of [...edges, ...boundaryEdges]) {
+        if (edge.to !== id) continue;
+        const before = date(selected.get(edge.from)?.endDate ?? null);
+        const after = date(dates.get(edge.from)?.endDate ?? boundaries.get(edge.from)?.endDate ?? null);
+        if (after === null) throw new AppError(422, "validation_failed", "A predecessor has no planned end");
+        const gap = input.preserveGaps && before !== null ? Math.max(0, start - before - DAY) : 0;
+        required = Math.max(required, after + DAY + gap);
+      }
+      const task = selected.get(id)!;
+      if (task.typeId === ABSENCE_TYPE_ID || fixed.has(task.key)) {
+        for (const edge of [...edges, ...boundaryEdges].filter((e) => e.to === id)) {
+          const until = date(dates.get(edge.from)?.endDate ?? boundaries.get(edge.from)?.endDate ?? null);
+          if (until !== null && until >= start)
+            warnings.push({
+              code: "DEPENDENCY_CONFLICT",
+              key: task.key,
+              relatedKey: (selected.get(edge.from) ?? boundaries.get(edge.from))!.key,
+            });
+        }
+      } else if (start !== required)
+        dates.set(id, { startDate: format(required), endDate: format(end + required - start) });
     }
     const changes: Change[] = [];
     for (const id of order) {
@@ -250,11 +273,13 @@ export function roadmapDateService(db: Database, tickets: TicketService) {
               ? []
               : [...edges, ...boundaryEdges]
                   .filter((edge) => edge.to === id)
-                  .filter(
-                    (edge) =>
-                      date(dates.get(edge.from)?.endDate ?? boundaries.get(edge.from)?.endDate ?? null)! >=
-                      date(ticket.startDate)!,
-                  )
+                  .filter((edge) => {
+                    const next = dates.get(edge.from)?.endDate ?? boundaries.get(edge.from)?.endDate ?? null;
+                    return (
+                      (input.preserveGaps && selected.has(edge.from) && next !== selected.get(edge.from)?.endDate) ||
+                      date(next)! >= date(ticket.startDate)!
+                    );
+                  })
                   .map((edge) => (selected.get(edge.from) ?? boundaries.get(edge.from))!.key)
                   .sort(),
         });

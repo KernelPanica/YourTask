@@ -694,7 +694,7 @@ test("only explicit No skips the optional review comment; mandatory reviewer req
   expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(200);
 });
 
-test("multiple customers/reviewers retain legacy aliases, TQL and all-reviewer confirmation", async () => {
+test.each(["any", "all"] as const)("multiple reviewers, aliases, TQL and %s confirmation", async (reviewPolicy) => {
   const { type, space, scheme } = await setup();
   const users = (await app.db
     .prepare(
@@ -710,7 +710,7 @@ test("multiple customers/reviewers retain legacy aliases, TQL and all-reviewer c
   });
   const { body: assigned, status } = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
     version: created.version,
-    reviewPolicy: "all",
+    reviewPolicy,
     people: { customerIds: ids, reviewerIds: ids },
   });
   expect(status).toBe(200);
@@ -718,7 +718,7 @@ test("multiple customers/reviewers retain legacy aliases, TQL and all-reviewer c
   expect(assigned.people.reviewers?.map((person) => person.id)).toEqual(ids);
   expect(assigned.people.customer?.id).toBe(ids[0]);
   expect(assigned.people.tester?.id).toBe(ids[0]);
-  expect(assigned.reviewPolicy).toBe("all");
+  expect(assigned.reviewPolicy).toBe(reviewPolicy);
   // Old clients sending a scalar first person do not erase additional assignments.
   const { body: retained } = await send<Ticket>(admin, "PATCH", `/api/v1/tickets/${created.key}`, {
     version: assigned.version,
@@ -748,10 +748,14 @@ test("multiple customers/reviewers retain legacy aliases, TQL and all-reviewer c
     app.db
       .prepare("INSERT INTO ticket_comments (id,ticket_id,author_id,author_name,body,created_at) VALUES (?,?,?,?,?,?)")
       .run(`synthetic-review-${index}`, created.id, users[index]!.id, users[index]!.name, "Reviewed", 200);
+  const finish = async () => (await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status;
+  expect(await finish()).toBe(422);
   await comment(0);
-  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(422);
-  await comment(1);
-  expect((await send(admin, "POST", `/api/v1/tickets/${created.key}/transition`, input)).status).toBe(200);
+  if (reviewPolicy === "all") {
+    expect(await finish()).toBe(422);
+    await comment(1);
+  }
+  expect(await finish()).toBe(200);
 });
 
 test("new template sections synchronize description and searchable values without rewriting old tickets", async () => {

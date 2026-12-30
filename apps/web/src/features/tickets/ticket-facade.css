@@ -1,0 +1,174 @@
+.ticket-facade-action {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  color: var(--yw-muted, var(--color-text-secondary));
+  background: transparent;
+  border: 0;
+  width: 28px;
+  min-height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  padding: 0;
+  vertical-align: middle;
+}
+.ticket-facade-action:is(:hover, :focus-visible) {
+  color: var(--yw-ink, var(--color-text));
+  background: var(--yw-rack, var(--color-surface-raised));
+}
+@media (pointer: coarse) {
+  .ticket-facade-action {
+    min-height: 36px;
+    width: 36px;
+  }
+}
+
+.ticket-inline-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.ticket-field-error {
+  font-size: 13px;
+  color: var(--color-danger, var(--yw-ink));
+}
+.ticket-field-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ticket-priority-choices,
+.ticket-people-input {
+  display: grid;
+  background: var(--yw-bg, var(--color-surface));
+  border: 1px solid var(--yw-edge, var(--color-border));
+  border-radius: 8px;
+  min-width: 0;
+  padding: 4px;
+}
+.ticket-priority-choices > button,
+.ticket-people-options > button,
+.ticket-person-chip button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  min-height: 34px;
+  min-width: 0;
+  border: none;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+}
+.ticket-priority-choices > button:is(:hover, [aria-pressed="true"]),
+.ticket-people-options > button:is(:hover, [aria-selected="true"]),
+.ticket-person-chip {
+  background: var(--yw-rack, var(--color-surface-raised));
+}
+.ticket-priority-choices > button:focus-visible,
+.ticket-people-selected:focus-within {
+  outline: 2px solid var(--yw-tint, var(--color-primary));
+  outline-offset: -2px;
+}
+.ticket-people-selected {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  border-radius: 5px;
+  gap: 4px;
+  padding: 5px;
+}
+.ticket-people-selected input {
+  flex: 1 1 120px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: 0;
+  outline: 0;
+  color: inherit;
+  font: inherit;
+  min-height: 30px;
+  background: transparent;
+}
+.ticket-person-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+  padding-left: 6px;
+}
+.ticket-person-chip button {
+  padding: 2px 7px;
+  min-height: 28px;
+  min-width: 26px;
+  font-size: 17px;
+}
+.ticket-people-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 178px;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  padding-top: 4px;
+  font-size: 13px;
+}
+.ticket-people-options > button {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.ticket-people-options small {
+  color: var(--yw-muted, var(--color-text-secondary));
+}
+.ticket-transition-people > legend {
+  padding-bottom: 6px;
+}
+
+.ticket-quick-dialog {
+  width: min(460px, calc(100vw - 24px));
+}
+.ticket-quick-dialog .ui-dialog__body,
+.ticket-result-table__editor .ticket-property__editor {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.ticket-result-table td:has(.ticket-result-table__editor) {
+  min-width: 258px;
+}
+.ticket-quick-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ticket-quick-fields button,
+.ticket-cell-value {
+  cursor: pointer;
+  text-align: start;
+  background: none;
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.ticket-quick-fields button {
+  font-size: 13px;
+}
+.ticket-quick-fields button:is(:hover, [aria-pressed="true"]),
+.ticket-cell-value:hover {
+  background: var(--yw-rack, var(--color-surface-raised));
+}
+.ticket-quick-fields button[aria-pressed="true"] {
+  color: var(--yw-tint, var(--color-primary));
+}
+.ticket-cell-value {
+  margin: -6px -8px;
+}

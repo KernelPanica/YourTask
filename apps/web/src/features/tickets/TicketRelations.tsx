@@ -1,9 +1,7 @@
 import { useTicketKeyExample } from "../../api/ticket-key";
-import { wikiReturnHref } from "./wiki-return";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
-import { ErrorState } from "../../app/states";
 import { TicketTypeSelect } from "./TicketTypeSelect";
-import { LinkBreak, LockSimple, Plus, Target, Trash, Warning } from "@phosphor-icons/react";
+import { LinkBreak, LockSimple, Plus, Target } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { RelationList } from "./RelationList";
@@ -18,12 +16,9 @@ import {
 import {
   useAddLink,
   useAddParent,
-  useAddWebLink,
   useChangeLink,
   useLinkTypes,
   useRemoveLink,
-  useRemoveWebLink,
-  useWebLinks,
   useGroups,
   usePeople,
   useQuickCreate,
@@ -39,8 +34,6 @@ import { Notice, useErrorText } from "../directory/shared";
 import { TypeMark } from "../setup/shared";
 import { ParentTraces } from "../trash/Trash";
 import "./ticket-detail.css";
-import { WikiDocumentPicker } from "./WikiDocumentPicker";
-import { EmptyTicketSection } from "./TicketDetailControls";
 
 /** Полоса прогресса: дети и пункты чеклиста, общие считаются один раз (R-2.12). Число рядом — не только цвет. */
 export function ProgressBar({ progress, label }: { progress: Progress; label?: string }) {
@@ -486,153 +479,6 @@ export function RelationsCard({
         </form>
       ) : null}
     </Card>
-  );
-}
-
-/**
- * Блок «Ссылки» (R-2.24, R-2.40): любой адрес с заголовком страницы; документ YourWiki — живое название,
- * доступ этого человека, состояние, «Открыть оригинал» при доступе в источнике.
- */
-export function WebLinksCard({
-  ticket,
-  purpose = "",
-  purposeNames = {},
-}: {
-  ticket: Ticket;
-  purpose?: string;
-  purposeNames?: Record<string, string>;
-}) {
-  const { t } = useI18n();
-  const errorText = useErrorText();
-  const links = useWebLinks(ticket.key);
-  const add = useAddWebLink(ticket.key);
-  const remove = useRemoveWebLink(ticket.key);
-  const [url, setUrl] = useState("");
-  const failed = [add, remove].find((mutation) => mutation.isError);
-  const items = links.isError ? [] : (links.data?.items ?? []);
-  return (
-    <EmptyTicketSection empty={!items.length && !links.isPending && !links.isError} label={t("weblinks.title")}>
-      <section className="ticket-document-links" aria-label={t("weblinks.title")}>
-        {items.length > 0 && <h3>{t("weblinks.title")}</h3>}
-        <Notice
-          error={failed ? errorText(failed.error) : null}
-          onDismiss={() => [add, remove].forEach((m) => m.reset())}
-        />
-        {items.length ? (
-          <ul className="relation-list">
-            {items.map((link) => {
-              const doc = link.document;
-              const title = link.kind === "web" ? (link.title ?? link.url) : (link.title ?? t("weblinks.wikiDocument"));
-              const href = link.kind === "web" ? link.url : (doc?.wikiUrl ?? null);
-              return (
-                <li className="relation weblink" key={link.id}>
-                  <span className="relation__main">
-                    {link.purpose && (
-                      <span className="document-purpose">{purposeNames[link.purpose] ?? link.purpose}</span>
-                    )}
-                    {href ? (
-                      <a
-                        className="link-row"
-                        href={link.kind === "yourwiki" ? wikiReturnHref(href, ticket.key) : href}
-                        rel="noopener noreferrer nofollow"
-                        target="_blank"
-                      >
-                        {title}
-                      </a>
-                    ) : (
-                      <span>{title}</span>
-                    )}{" "}
-                    <span className="relation__meta">
-                      ·{" "}
-                      {link.kind === "web"
-                        ? t("weblinks.external")
-                        : doc?.source && doc.source.type !== "local"
-                          ? `YourWiki · ${doc.source.name}`
-                          : "YourWiki"}
-                    </span>
-                  </span>
-                  {link.kind === "yourwiki" ? (
-                    <span className="weblink__state">
-                      {link.unavailable ? (
-                        <Badge variant="warning">{t(`weblinks.unavailable.${link.unavailable}` as MessageKey)}</Badge>
-                      ) : doc?.state === "trashed" ? (
-                        <Badge variant="warning">{t("weblinks.trashed")}</Badge>
-                      ) : doc?.state === "deleted" ? (
-                        <Badge variant="danger">{t("weblinks.deleted")}</Badge>
-                      ) : doc?.state === "unavailable" ? (
-                        <Badge variant="danger">
-                          <LockSimple aria-hidden="true" size={12} /> {t("weblinks.noAccess")}
-                        </Badge>
-                      ) : doc ? (
-                        <Badge variant="success">{t("weblinks.hasAccess")}</Badge>
-                      ) : null}
-                      {doc?.originalUrl ? (
-                        <a
-                          className="ui-button ui-button--ghost"
-                          href={doc.originalUrl}
-                          rel="noopener noreferrer"
-                          target="_blank"
-                        >
-                          {t("weblinks.openOriginal")}
-                        </a>
-                      ) : null}
-                    </span>
-                  ) : null}
-                  {link.warning ? (
-                    <p className="weblink__warning" role="note">
-                      <Warning aria-hidden="true" size={14} /> {t(`weblinks.warning.${link.warning}` as MessageKey)}
-                    </p>
-                  ) : null}
-                  {ticket.permissions.edit ? (
-                    <Button
-                      aria-label={t("weblinks.remove", { title })}
-                      loading={remove.isPending && remove.variables === link.id}
-                      onClick={() => remove.mutate(link.id)}
-                      variant="ghost"
-                    >
-                      <Trash aria-hidden="true" size={16} />
-                    </Button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        ) : links.isPending ? null : links.isError ? (
-          <ErrorState error={links.error} onRetry={() => void links.refetch()} />
-        ) : (
-          <p className="ui-field__hint">{t("weblinks.empty")}</p>
-        )}
-        {ticket.permissions.edit ? (
-          <form
-            className="ticket-inline-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (url.trim())
-                add.mutate({ url: url.trim(), ...(purpose ? { purpose } : {}) }, { onSuccess: () => setUrl("") });
-            }}
-          >
-            <Input
-              hint={t("weblinks.hint")}
-              label={t("weblinks.add")}
-              maxLength={2000}
-              onChange={(e) => setUrl(e.target.value)}
-              type="url"
-              value={url}
-            />
-            <Button loading={add.isPending} type="submit" variant="secondary">
-              {t("weblinks.addButton")}
-            </Button>
-          </form>
-        ) : null}
-        {ticket.permissions.edit && (
-          <WikiDocumentPicker
-            ticketKey={ticket.key}
-            busy={add.isPending}
-            choose={(url) => add.mutate({ url, ...(purpose ? { purpose } : {}) })}
-          />
-        )}
-      </section>
-    </EmptyTicketSection>
   );
 }
 

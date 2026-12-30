@@ -176,14 +176,18 @@ test("isolated workflow controls: templates, scoped rules, people, atomic transi
   const reviewerNames = ["anna", "ben"].map(
     (login) => directory.items.find((person) => person.catalog?.username === login)!.name,
   );
-  const reviewers = properties.locator('[data-transition-editor="tester"] .ticket-property');
+  const reviewers = properties.locator('[data-transition-editor="tester"] .ticket-property').first();
   await reviewers.locator("summary").click();
   for (const name of reviewerNames) {
     await reviewers.getByRole("searchbox").fill(name);
-    await reviewers.getByRole("checkbox", { name: new RegExp(name) }).check();
+    await reviewers.getByRole("option", { name: new RegExp(name) }).click();
   }
-  await properties.getByLabel("Подтверждение проверки").selectOption("all");
-  await properties.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await reviewers.getByRole("searchbox").press("Enter");
+  await properties.locator(".ticket-property > summary").filter({ hasText: "Подтверждение проверки" }).click();
+  await properties.getByLabel("Подтверждение проверки", { exact: true }).selectOption("all");
+  await expect
+    .poll(async () => (await api<Ticket>(page, "GET", `/api/v1/tickets/${issue.key}`)).reviewPolicy)
+    .toBe("all");
   await expect
     .poll(async () => (await api<Ticket>(page, "GET", `/api/v1/tickets/${issue.key}`)).people.reviewers?.length)
     .toBe(2);

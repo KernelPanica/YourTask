@@ -477,6 +477,9 @@ export function useTicketAction<TInput extends { version: number }>(key: string,
       }),
     onSuccess: (ticket) => {
       client.setQueryData(ticketKeys.one(ticket.key), ticket);
+      // A quick edit can move a ticket out of the current search or board.
+      void client.invalidateQueries({ queryKey: ["search", "run"], refetchType: "active" });
+      void client.invalidateQueries({ queryKey: ["boards", "one"], refetchType: "active" });
       // Свёртки и связи меняют и другие тикеты (родителей, детей, дерево): обновляем всё про тикеты.
       return client.invalidateQueries({
         queryKey: ticketKeys.all,

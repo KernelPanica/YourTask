@@ -101,7 +101,7 @@ export const ru = {
   "backup.state.disabled": "Выключено",
   "app.name": "YourTask",
   "app.skipToContent": "Перейти к содержимому",
-  "ticket.workflow.view": "Посмотреть workflow",
+  "ticket.workflow.view": "Схема переходов",
   "ticket.workflow.legend":
     "Для каждого статуса показаны входящие и исходящие переходы по активной схеме. Причины под статусами относятся к переходу из текущего состояния.",
   "ticket.workflow.current": "Текущий статус",
@@ -653,6 +653,7 @@ export const ru = {
   "ticket.edit": "Изменить",
   "ticket.save": "Сохранить",
   "ticket.cancelEdit": "Отмена",
+  "ticket.useLatest": "Использовать текущую версию",
   "ticket.copyLink": "Скопировать ссылку",
   "ticket.linkCopied": "Ссылка скопирована",
   "ticket.copyLinkManually": "Не удалось скопировать ссылку. Скопируйте её вручную.",
@@ -679,7 +680,7 @@ export const ru = {
   "ticket.nextStep": "Далее по схеме — {name}",
   "ticket.noNext": "Нет следующего шага",
   "ticket.finished": "Работа завершена",
-  "ticket.outcomePending": "Исход не выбран",
+  "ticket.outcomePending": "Без исхода",
   "ticket.req.childOpen": "Завершите дочерние карточки из чеклиста. Связанные пункты отметятся автоматически.",
   "ticket.req.mixedChecklist": "Закройте дочерние карточки и отметьте остальные пункты чеклиста.",
   "ticket.req.hidden": "Обязательное поле скрыто. Попросите коллегу с доступом заполнить его.",
@@ -1453,6 +1454,7 @@ export const ru = {
   "board.waiting": "ожидание",
   "board.wipOver": "WIP превышен",
   "board.unmapped": "Не сопоставлено",
+  "board.unmappedSummary": "Статусы без зоны · {count}",
   "board.unmappedIcon": "предупреждение",
   "board.unmappedWarning":
     "Статус без зоны: {statuses}. Карточки не пропадают — они в колонке «Не сопоставлено», пока статус не привяжут к зоне в настройках доски.",

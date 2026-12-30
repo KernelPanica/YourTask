@@ -35,7 +35,7 @@ export function CardLayoutSettings({
   const { locale } = useI18n();
   if (!layout.data?.canEdit) return null;
   return (
-    <details>
+    <details className="ticket-field-settings">
       <summary>{locale === "ru" ? "Группы и порядок полей" : "Field groups and order"}</summary>
       <Editor
         key={`${layout.data.version}:${layout.data.inherited}`}
@@ -120,14 +120,6 @@ function Editor({
               </Button>
             </div>
           ))}
-          <label>
-            <input
-              type="checkbox"
-              checked={group.collapsed}
-              onChange={(event) => update(index, { collapsed: event.target.checked })}
-            />
-            {locale === "ru" ? "Сворачивать по умолчанию" : "Collapse by default"}
-          </label>
           <div className="ticket-type-actions">
             <Button type="button" variant="secondary" disabled={index === 0} onClick={() => move(index, -1)}>
               ↑

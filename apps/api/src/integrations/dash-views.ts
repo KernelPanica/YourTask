@@ -10,6 +10,7 @@ export function registerDashViews(
   ) => Promise<{ id: string; originBoardId: string; name: string; query: string; version: number }[]> = async () => [],
 ) {
   app.get("/api/v1/integrations/yourdash/shared-views", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
     const viewer = await identify(request, reply);
     const filters = await tql.filters(viewer);
     return {

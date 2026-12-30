@@ -319,10 +319,12 @@ describe("ticket card", () => {
       within(properties).getByText("Исполнители").closest(".ticket-property")!.querySelector("summary")!,
     );
     const search = await within(properties).findByRole("searchbox");
+    expect(search).toHaveFocus();
     await userEvent.type(search, "Анна");
-    expect(within(properties).queryByLabelText("Борис")).toBeNull();
-    await userEvent.click(within(properties).getByLabelText(/Анна/));
-    await userEvent.click(within(properties).getByRole("button", { name: "Сохранить" }));
+    expect(within(properties).queryByRole("option", { name: "Борис" })).toBeNull();
+    await userEvent.click(within(properties).getByRole("option", { name: /Анна/ }));
+    expect(search).toHaveFocus();
+    await userEvent.click(within(properties).getByRole("heading", { name: "Свойства" }));
     await waitFor(() => expect(submitted).toMatchObject({ version: 3, people: { assigneeIds: ["anna"] } }));
     await waitFor(() => expect(within(properties).queryByRole("searchbox")).toBeNull());
   });
@@ -334,9 +336,8 @@ describe("ticket card", () => {
       ".ticket-properties",
     ) as HTMLElement;
     await userEvent.click(within(properties).getByText("Приоритет").closest("summary")!);
-    const select = await within(properties).findByLabelText("Приоритет");
-    await userEvent.selectOptions(select, "high");
-    await userEvent.click(within(properties).getByRole("button", { name: "Отмена" }));
+    expect(await within(properties).findByRole("button", { name: "обычный" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
     expect(within(properties).queryByLabelText("Приоритет")).toBeNull();
     expect(within(properties).getByText("обычный")).toBeInTheDocument();
     expect(calls.some((call) => call.method === "PATCH" && call.path === "/api/v1/tickets/AOS-7")).toBe(false);
@@ -1402,7 +1403,6 @@ test("PM picks only a managed FT and submits no people or unrelated fields", asy
   const select = await within(properties).findByRole("combobox", { name: /Фичекоманда/ });
   expect(within(select).queryByText("Чужая")).toBeNull();
   await userEvent.selectOptions(select, "my");
-  await userEvent.click(within(properties).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(submitted).toEqual({ version: 3, values: { team: "my" } }));
 });
 
@@ -1541,7 +1541,7 @@ test("transition exposes missing fields without opening More and cancellation le
   await userEvent.selectOptions(await screen.findByLabelText("Перевести в"), "s-todo");
   const panel = await screen.findByRole("region", { name: "Что нужно для перехода в «To Do»" });
   expect(within(panel).getByLabelText("Срок")).toHaveAttribute("type", "date");
-  expect(document.querySelector<HTMLDetailsElement>(".ticket-more-properties")?.open).toBe(false);
+  expect(document.querySelector(".ticket-more-properties")).toBeNull();
   await userEvent.type(within(panel).getByLabelText("Срок"), "2026-12-28");
   await userEvent.click(within(panel).getByRole("button", { name: "Отмена" }));
   expect(screen.queryByRole("region", { name: "Что нужно для перехода в «To Do»" })).not.toBeInTheDocument();

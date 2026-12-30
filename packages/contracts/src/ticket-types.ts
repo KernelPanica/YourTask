@@ -204,6 +204,8 @@ export type FieldValue = string | number | string[] | null;
 export interface TicketTemplate {
   /** Text fields projected into Markdown sections on new tickets, by stable field ID. */
   descriptionFieldIds?: string[];
+  /** A template default, resolved by the server before the first history entry. */
+  creatorAsCoordinator?: boolean;
   tags?: string[];
   id: string;
   typeId: string;
@@ -217,6 +219,8 @@ export interface TicketTemplate {
 
 export interface TicketTemplateInput {
   descriptionFieldIds?: string[];
+  /** A template default, resolved by the server before the first history entry. */
+  creatorAsCoordinator?: boolean;
   tags?: string[];
   name: string;
   description?: string;

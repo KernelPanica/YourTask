@@ -3,14 +3,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useRef, useState, type DragEvent } from "react";
 import {
   checkUpload,
-  isDocumentUrl,
   FILE_KINDS,
   type Attachment,
   type AttachmentSettings,
   type Ticket,
   type UploadRefusal,
 } from "@yourtask/contracts";
-import { WebLinksCard } from "./TicketRelations";
+import { DocumentLinks } from "./DocumentLinks";
 import { DocumentPreview, VersionActions, revisionUrl } from "./AttachmentHistory";
 import { ApiError } from "../../api/client";
 import {
@@ -26,7 +25,6 @@ import { uploadFile, UploadRefusedError } from "../../api/upload";
 import { Button, Card } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
-import { EmptyTicketSection } from "./TicketDetailControls";
 import "./attachments.css";
 
 /** «12,4 МБ» — размер по-человечески. */
@@ -179,10 +177,6 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
   const purposes = Object.keys(ticket.documentBindings ?? {});
   const purpose = purposes.includes(selectedPurpose) ? selectedPurpose : "";
   const addFiles = (files: File[]) => add(files, purpose ? { purpose } : {});
-  const oldDocuments = purposes.flatMap((key) => {
-    const value = ticket.values[key];
-    return typeof value === "string" && value.trim() ? [{ key, value }] : [];
-  });
 
   // Вставка из буфера на странице тикета, когда курсор не в поле ввода (там вставку обрабатывает само поле).
   useEffect(() => {
@@ -211,46 +205,39 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
 
   return (
     <Card className="ticket-section ticket-documents">
-      {purposes.length > 0 && ticket.permissions.edit && (
-        <label className="ui-field">
-          <span className="ui-field__label">{locale === "ru" ? "Назначение документа" : "Document purpose"}</span>
-          <select className="ui-select" value={purpose} onChange={(event) => setPurpose(event.target.value)}>
-            <option value="">{locale === "ru" ? "Без назначения" : "No purpose"}</option>
-            {purposes.map((key) => (
-              <option key={key} value={key}>
-                {names[key] ?? key}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {oldDocuments.map(({ key, value }) => (
-        <div key={key} className="legacy-document">
-          <span>{names[key] ?? key}</span>
-          {isDocumentUrl(value) ? (
-            <a href={value} target="_blank" rel="noopener noreferrer">
-              {value}
-            </a>
-          ) : (
-            <span>{value}</span>
-          )}
+      <section
+        aria-label={t("attachments.title")}
+        className={`attachments ${over ? "attachments--over" : ""}`}
+        onDragLeave={() => setOver(false)}
+        onDragOver={(event) => {
+          if (!canUpload) return;
+          event.preventDefault();
+          setOver(true);
+        }}
+        onDrop={onDrop}
+      >
+        <div className="ticket-section__head">
+          <h2>{t("attachments.title")}</h2>
         </div>
-      ))}
-      <EmptyTicketSection empty={empty} label={t("attachments.title")}>
-        <section
-          aria-label={t("attachments.title")}
-          className={`attachments ${over ? "attachments--over" : ""}`}
-          onDragLeave={() => setOver(false)}
-          onDragOver={(event) => {
-            if (!canUpload) return;
-            event.preventDefault();
-            setOver(true);
-          }}
-          onDrop={onDrop}
-        >
-          <div className="ticket-section__head">
-            {!empty && <h2>{t("attachments.title")}</h2>}
-            {canUpload ? (
+        {purposes.length > 0 && ticket.permissions.edit && (
+          <label className="ui-field document-purpose-field">
+            <span className="ui-field__label">{locale === "ru" ? "Назначение документа" : "Document purpose"}</span>
+            <select className="ui-input" value={purpose} onChange={(event) => setPurpose(event.target.value)}>
+              <option value="">{locale === "ru" ? "Без назначения" : "No purpose"}</option>
+              {purposes.map((key) => (
+                <option key={key} value={key}>
+                  {names[key] ?? key}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <DocumentLinks
+          ticket={ticket}
+          purpose={purpose}
+          purposeNames={names}
+          files={
+            canUpload ? (
               <>
                 <Button onClick={() => input.current?.click()} variant="secondary" size="sm">
                   <Paperclip aria-hidden="true" size={16} /> {t("attachments.attach")}
@@ -267,123 +254,120 @@ export function AttachmentsCard({ ticket }: { ticket: Ticket }) {
                   type="file"
                 />
               </>
-            ) : null}
-          </div>
-          {formats && settings.data ? (
-            <details className="attachments__help ui-field__hint">
-              <summary>
-                <span>
-                  <span className="attachments__drop-hint">{t("attachments.hint")} </span>
-                  {t("attachments.fileLimit", { size: formatSize(settings.data.maxFileBytes, locale) })}
-                </span>
-                <span className="attachments__formats">
-                  {t("attachments.formats")}
-                  <CaretDown aria-hidden="true" size={13} />
-                </span>
-              </summary>
-              <p>{formats}</p>
-            </details>
-          ) : null}
-          <Notice
-            error={remove.isError ? errorText(remove.error) : update.isError ? errorText(update.error) : null}
-            onDismiss={() => {
-              remove.reset();
-              update.reset();
-            }}
-          />
-          {uploads.map((upload) => (
-            <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
-          ))}
-          {items.length ? (
-            <ul className="attachment-grid">
-              {items.map((item) => (
-                <li className={`attachment attachment--${item.group}`} key={item.id}>
-                  {item.group === "image" ? (
-                    <a className="attachment__image" href={item.url} rel="noopener" target="_blank">
-                      <img alt={item.name} className="attachment__preview" loading="lazy" src={revisionUrl(item)} />
-                    </a>
-                  ) : item.group === "video" ? (
-                    <video
-                      aria-label={item.name}
-                      className="attachment__preview"
-                      controls
-                      preload="metadata"
-                      src={revisionUrl(item)}
-                    />
-                  ) : (
-                    <span className="attachment__doc" aria-hidden="true">
-                      {item.kind === "zip" ? <FileZip size={24} /> : <FileText size={24} />}
-                    </span>
-                  )}
-                  <span className="attachment__name">
-                    {item.purpose && <span className="document-purpose">{names[item.purpose] ?? item.purpose}</span>}
-                    {item.name.split(/(?<=_)/).map((part, index) => (
-                      <Fragment key={index}>
-                        {index > 0 && <wbr />}
-                        {part}
-                      </Fragment>
-                    ))}
+            ) : null
+          }
+        />
+        {formats && settings.data ? (
+          <details className="attachments__help ui-field__hint">
+            <summary>
+              <span>
+                <span className="attachments__drop-hint">{t("attachments.hint")} </span>
+                {t("attachments.fileLimit", { size: formatSize(settings.data.maxFileBytes, locale) })}
+              </span>
+              <span className="attachments__formats">
+                {t("attachments.formats")}
+                <CaretDown aria-hidden="true" size={13} />
+              </span>
+            </summary>
+            <p>{formats}</p>
+          </details>
+        ) : null}
+        <Notice
+          error={remove.isError ? errorText(remove.error) : update.isError ? errorText(update.error) : null}
+          onDismiss={() => {
+            remove.reset();
+            update.reset();
+          }}
+        />
+        {uploads.map((upload) => (
+          <UploadRow key={upload.id} onDismiss={() => dismiss(upload.id)} upload={upload} />
+        ))}
+        {items.length ? (
+          <ul className="attachment-grid">
+            {items.map((item) => (
+              <li className={`attachment attachment--${item.group}`} key={item.id}>
+                {item.group === "image" ? (
+                  <a className="attachment__image" href={item.url} rel="noopener" target="_blank">
+                    <img alt={item.name} className="attachment__preview" loading="lazy" src={revisionUrl(item)} />
+                  </a>
+                ) : item.group === "video" ? (
+                  <video
+                    aria-label={item.name}
+                    className="attachment__preview"
+                    controls
+                    preload="metadata"
+                    src={revisionUrl(item)}
+                  />
+                ) : (
+                  <span className="attachment__doc" aria-hidden="true">
+                    {item.kind === "zip" ? <FileZip size={24} /> : <FileText size={24} />}
                   </span>
-                  <span className="attachment__meta ui-field__hint">
-                    {formatSize(item.size, locale)} · {item.uploadedBy?.name ?? "—"}
-                  </span>
-                  <span className="attachment__actions">
-                    <a
-                      aria-label={t("attachments.download", { name: item.name })}
-                      title={t("attachments.download", { name: item.name })}
+                )}
+                <span className="attachment__name">
+                  {item.purpose && <span className="document-purpose">{names[item.purpose] ?? item.purpose}</span>}
+                  {item.name.split(/(?<=_)/).map((part, index) => (
+                    <Fragment key={index}>
+                      {index > 0 && <wbr />}
+                      {part}
+                    </Fragment>
+                  ))}
+                </span>
+                <span className="attachment__meta ui-field__hint">
+                  {formatSize(item.size, locale)} · {item.uploadedBy?.name ?? "—"}
+                </span>
+                <span className="attachment__actions">
+                  <a
+                    aria-label={t("attachments.download", { name: item.name })}
+                    title={t("attachments.download", { name: item.name })}
+                    className="ui-icon-button"
+                    href={`${item.url}?download=1`}
+                  >
+                    <DownloadSimple aria-hidden="true" size={16} />
+                  </a>
+                  {ticket.permissions.edit ? (
+                    <Button
+                      aria-label={t("attachments.toDescription", { name: item.name })}
+                      title={t("attachments.toDescription", { name: item.name })}
                       className="ui-icon-button"
-                      href={`${item.url}?download=1`}
-                    >
-                      <DownloadSimple aria-hidden="true" size={16} />
-                    </a>
-                    {ticket.permissions.edit ? (
-                      <Button
-                        aria-label={t("attachments.toDescription", { name: item.name })}
-                        title={t("attachments.toDescription", { name: item.name })}
-                        className="ui-icon-button"
-                        loading={Boolean(update.isPending && update.variables?.description?.includes(item.url))}
-                        onClick={() =>
-                          update.mutate({
-                            version: ticket.version,
-                            description: `${ticket.description.trimEnd()}\n\n${attachmentMarkdown(item)}\n`.trimStart(),
-                          })
-                        }
-                        variant="ghost"
-                      >
-                        <TextAlignLeft aria-hidden="true" size={16} />
-                      </Button>
-                    ) : null}
-                    {item.canDelete ? (
-                      <Button
-                        aria-label={t("attachments.delete", { name: item.name })}
-                        title={t("attachments.delete", { name: item.name })}
-                        className="ui-icon-button attachment__delete"
-                        loading={remove.isPending && remove.variables === item.id}
-                        onClick={() => remove.mutate(item.id)}
-                        variant="ghost"
-                      >
-                        <Trash aria-hidden="true" size={16} />
-                      </Button>
-                    ) : null}
-                  </span>
-                  <DocumentPreview file={item} />
-                  {(item.canReplace || (item.revision ?? 1) > 1) && (
-                    <VersionActions
-                      item={item}
-                      replace={(file) =>
-                        void add([file], { replacesId: item.id, previousRevision: item.revision ?? 1 })
+                      loading={Boolean(update.isPending && update.variables?.description?.includes(item.url))}
+                      onClick={() =>
+                        update.mutate({
+                          version: ticket.version,
+                          description: `${ticket.description.trimEnd()}\n\n${attachmentMarkdown(item)}\n`.trimStart(),
+                        })
                       }
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : empty && !canUpload ? (
-            <p className="ui-field__hint">{t("attachments.empty")}</p>
-          ) : null}
-        </section>
-      </EmptyTicketSection>
-      <WebLinksCard ticket={ticket} purpose={purpose} purposeNames={names} />
+                      variant="ghost"
+                    >
+                      <TextAlignLeft aria-hidden="true" size={16} />
+                    </Button>
+                  ) : null}
+                  {item.canDelete ? (
+                    <Button
+                      aria-label={t("attachments.delete", { name: item.name })}
+                      title={t("attachments.delete", { name: item.name })}
+                      className="ui-icon-button attachment__delete"
+                      loading={remove.isPending && remove.variables === item.id}
+                      onClick={() => remove.mutate(item.id)}
+                      variant="ghost"
+                    >
+                      <Trash aria-hidden="true" size={16} />
+                    </Button>
+                  ) : null}
+                </span>
+                <DocumentPreview file={item} />
+                {(item.canReplace || (item.revision ?? 1) > 1) && (
+                  <VersionActions
+                    item={item}
+                    replace={(file) => void add([file], { replacesId: item.id, previousRevision: item.revision ?? 1 })}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : empty && !canUpload ? (
+          <p className="ui-field__hint">{t("attachments.empty")}</p>
+        ) : null}
+      </section>
     </Card>
   );
 }

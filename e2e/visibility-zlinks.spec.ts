@@ -94,14 +94,12 @@ test("a story blocks another → a bug is caused by the story → a YourWiki GDD
 
   // Ссылка на ГДД в YourWiki — живое название; переименовали в YourWiki — название в тикете тоже.
   const wiki = `${baseURL}/dev/yourwiki/documents`;
-  await page
-    .locator(".ticket-empty-section > summary")
-    .filter({ hasText: /^Ссылки$/ })
-    .click();
+  await page.getByRole("button", { name: "По ссылке", exact: true }).click();
   await page.getByLabel("Адрес").fill(`${wiki}/gdd-combat`);
   await page.getByRole("button", { name: "Добавить ссылку" }).click();
   await expect(page.getByRole("link", { name: "ГДД: боевая система" })).toBeVisible();
   await expect(page.getByText("доступ есть")).toBeVisible();
+  await page.getByRole("button", { name: "По ссылке", exact: true }).click();
   await page.getByLabel("Адрес").fill(`${wiki}/tech-camera`);
   await page.getByRole("button", { name: "Добавить ссылку" }).click();
   await expect(page.getByRole("link", { name: "ТехГДД: камера" })).toBeVisible();

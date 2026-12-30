@@ -64,26 +64,25 @@ test("edits show up in Actions; a comment mentions a person and a ticket; a task
     page
       .locator(".ticket-property")
       .filter({ has: page.locator(".ticket-property__label").getByText(label, { exact: true }) });
-  await property("Исполнители").locator("summary").click();
-  await property("Исполнители")
-    .getByRole("checkbox", { name: /Ben Tester/ })
-    .check();
-  await page.locator(".ticket-more-properties > summary").click();
+  const assignees = property("Исполнители");
+  await assignees.locator("summary").click();
+  await expect(assignees.getByRole("searchbox")).toBeFocused();
+  await assignees.getByRole("searchbox").fill("Ben");
+  await assignees.getByRole("option", { name: /Ben Tester/ }).click();
+  await assignees.getByRole("searchbox").press("Enter");
+  await expect(assignees.locator("summary")).toContainText("Ben Tester");
   await property("Приоритет").locator("summary").click();
-  await page.getByLabel("Приоритет", { exact: true }).selectOption("high");
+  await property("Приоритет").getByRole("button", { name: "высокий", exact: true }).click();
+  await expect(property("Приоритет").locator("summary")).toContainText("высокий");
   await property("Размер").locator("summary").click();
   await page.getByLabel("Размер", { exact: true }).selectOption({ label: "M" });
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
-  await property("Исполнители").locator("summary").click();
-  await property("Исполнители")
-    .getByRole("checkbox", { name: /Ben Tester/ })
-    .uncheck();
-  await property("Исполнители")
-    .getByRole("checkbox", { name: /Анна Тестова/ })
-    .check();
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
+  await expect(property("Размер").locator("summary")).toContainText("M");
+  await assignees.locator("summary").click();
+  await assignees.getByRole("button", { name: /Удалить: Ben Tester/ }).click();
+  await assignees.getByRole("searchbox").fill("Анна");
+  await assignees.getByRole("option", { name: /Анна Тестова/ }).click();
+  await assignees.getByRole("searchbox").press("Enter");
+  await expect(assignees.locator("summary")).toContainText("Анна Тестова");
 
   // Вкладка «Действия»: кто, когда, было → стало.
   await page.getByRole("tab", { name: "Действия" }).click();

@@ -74,8 +74,8 @@ function SharedWorkViewPanel({ view }: { view: SharedWorkView }) {
       {!explicit && (
         <p className="ui-field__hint">
           {ru
-            ? "Владелец задаётся отдельно. Команды дочерних карточек не назначают владельца и не делают задачу общей автоматически."
-            : "Ownership is set separately. Child teams do not assign an owner or make this a shared task automatically."}
+            ? "Команды дочерних карточек показаны для справки. Чтобы сделать задачу общей, укажите участвующие команды."
+            : "Child teams are shown for reference. Choose participating teams to share this task."}
         </p>
       )}
       <dl className="shared-work__facts">

@@ -59,8 +59,8 @@ test("missing controls retain multiline drafts locally and omit existing or mask
   expect(screen.queryByLabelText("Masked field")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Specification"), { target: { value: "One\nTwo" } });
   fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Draft description" } });
-  fireEvent.click(screen.getByText("Search"));
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Reviewer One" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  fireEvent.click(await screen.findByRole("option", { name: "Reviewer One" }));
   expect(screen.getByText("Filled in form: 3 of 3")).toBeInTheDocument();
   expect(screen.getByLabelText("Specification")).toHaveValue("One\nTwo");
   expect(screen.getByRole("status")).toHaveTextContent(

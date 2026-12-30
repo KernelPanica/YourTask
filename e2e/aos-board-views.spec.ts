@@ -28,10 +28,17 @@ async function login(page: Page, user: string) {
 }
 const shared = (page: Page) => page.getByRole("region", { name: "Shared board filters", exact: true });
 const hierarchy = (page: Page) => page.getByRole("region", { name: "Board hierarchy", exact: true });
+const filterEditor = (page: Page) => page.getByRole("dialog", { name: /^(New|Edit) shared filter$/ });
+const presetMenu = (page: Page) => hierarchy(page).getByRole("dialog", { name: "Type set and depth" });
 async function openHierarchy(page: Page) {
-  const advanced = page.locator(".board-hierarchy-views__advanced");
-  if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open)))
-    await advanced.locator(":scope > summary").click();
+  const button = hierarchy(page).getByRole("button", { name: /.+/ }).first();
+  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
+  await expect(presetMenu(page)).toBeVisible();
+}
+async function pickView(page: Page, name: string) {
+  await openHierarchy(page);
+  await presetMenu(page).getByRole("button", { name, exact: true }).click();
+  await expect(presetMenu(page)).toBeHidden();
 }
 async function keys(page: Page) {
   return page
@@ -39,7 +46,7 @@ async function keys(page: Page) {
     .evaluateAll((nodes) => [...new Set(nodes.map((n) => n.getAttribute("data-board-key")))].sort());
 }
 async function shot(page: Page, name: string, width: number) {
-  const directory = resolve("../engineering/output/aos-acceptance");
+  const directory = resolve(process.env.YOURTASK_VIEW_SHOTS ?? "../engineering/output/aos-acceptance");
   mkdirSync(directory, { recursive: true });
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: resolve(directory, `task-views-${name}-${width}.png`), fullPage: true });
@@ -126,18 +133,19 @@ for (const width of [1366, 390])
       await expect.poll(() => keys(colleague)).toEqual(cards.map((c) => c.key).sort());
       const original = await api<Ticket>(colleague, "GET", `/api/v1/tickets/${leaf.key}`);
       const history = await api<unknown>(colleague, "GET", `/api/v1/tickets/${leaf.key}/history`);
-      await shared(creator).getByText("Manage shared filters", { exact: true }).click();
-      await shared(creator).getByLabel("Shared filter name", { exact: true }).fill(`FT#1 ${width}`);
-      await shared(creator).getByRole("button", { name: "Text", exact: true }).click();
-      const query = shared(creator).getByLabel("TQL query", { exact: true });
+      await shared(creator).getByRole("button", { name: "Shared filters", exact: true }).click();
+      await shared(creator).getByRole("button", { name: "New filter", exact: true }).click();
+      await filterEditor(creator).getByLabel("Shared filter name", { exact: true }).fill(`FT#1 ${width}`);
+      await filterEditor(creator).getByRole("button", { name: "Text", exact: true }).click();
+      const query = filterEditor(creator).getByLabel("TQL query", { exact: true });
       await query.fill("tea");
-      await expect(shared(creator).getByRole("listbox")).toBeVisible();
+      await expect(filterEditor(creator).getByRole("listbox")).toBeVisible();
       await query.press("Tab");
       await expect(query).toHaveValue(/^team/);
       await query.fill(`team = "${team1.id}"`);
-      await shared(creator).getByLabel("Shared filter name", { exact: true }).focus();
+      await filterEditor(creator).getByLabel("Shared filter name", { exact: true }).focus();
       await shot(creator, "filter-editor", width);
-      await shared(creator).getByRole("button", { name: "Create shared filter", exact: true }).click();
+      await filterEditor(creator).getByRole("button", { name: "Create shared filter", exact: true }).click();
       // The second tab stays open: observe actual cross-user update, no reload/API seeding.
       await expect(shared(colleague).getByRole("button", { name: `FT#1 ${width}`, exact: true })).toBeVisible({
         timeout: 20000,
@@ -151,8 +159,11 @@ for (const width of [1366, 390])
       await expect.poll(() => keys(colleague)).toEqual(cards.map((c) => c.key).sort());
       await expect(filterButton).toHaveAttribute("aria-pressed", "false");
       // Edit in the source board; a colleague sees and applies the same saved definition.
-      await shared(creator).getByRole("button", { name: "Edit", exact: true }).click();
-      await shared(creator).getByLabel("TQL query", { exact: true }).fill(`team = "${team2.id}"`);
+      await shared(creator).getByRole("button", { name: "Shared filters", exact: true }).click();
+      await shared(creator)
+        .getByRole("button", { name: `Edit: FT#1 ${width}`, exact: true })
+        .click();
+      await filterEditor(creator).getByLabel("TQL query", { exact: true }).fill(`team = "${team2.id}"`);
       const updatedInColleague = colleague.waitForResponse(async (response) => {
         if (
           !response.url().endsWith(`/api/v1/boards/${first.id}/shared-filters`) ||
@@ -161,7 +172,7 @@ for (const width of [1366, 390])
           return false;
         return (await response.json()).items[0]?.query === `team = "${team2.id}"`;
       });
-      await shared(creator).getByRole("button", { name: "Save changes", exact: true }).click();
+      await filterEditor(creator).getByRole("button", { name: "Save changes", exact: true }).click();
       await updatedInColleague;
       await expect
         .poll(
@@ -175,13 +186,15 @@ for (const width of [1366, 390])
       await filterButton.click();
       await creator.goto(`/boards/${second.id}`);
       await expect(shared(creator).getByRole("button", { name: `FT#1 ${width}`, exact: true })).toHaveCount(0);
-      await shared(creator).getByText("Manage shared filters", { exact: true }).click();
-      await shared(creator)
-        .getByLabel("From the shared catalog", { exact: true })
-        .selectOption({ label: `FT#1 ${width}` });
-      await shared(creator).getByRole("button", { name: "Attach to board", exact: true }).click();
+      await shared(creator).getByRole("button", { name: "Shared filters", exact: true }).click();
+      const attach = shared(creator).getByRole("button", { name: `Attach to board: FT#1 ${width}`, exact: true });
+      await attach.click();
       await expect(shared(creator).getByRole("button", { name: `FT#1 ${width}`, exact: true })).toBeVisible();
-      await expect(shared(creator).getByRole("button", { name: "Attach to board", exact: true })).toBeDisabled();
+      await shared(creator).getByRole("button", { name: "Shared filters", exact: true }).click();
+      await expect(attach).toHaveCount(0);
+      await expect(shared(creator).getByRole("button", { name: `Detach: FT#1 ${width}`, exact: true })).toBeVisible();
+      await expect(shared(creator).getByRole("button", { name: `Edit: FT#1 ${width}`, exact: true })).toHaveCount(0);
+      await creator.keyboard.press("Escape");
       await shared(creator)
         .getByRole("button", { name: `FT#1 ${width}`, exact: true })
         .click();
@@ -189,31 +202,35 @@ for (const width of [1366, 390])
       await shot(creator, "manual-attachment", width);
       await creator.goto(firstUrl);
       const h = hierarchy(creator);
-      await openHierarchy(creator);
-      await h.getByText("Save a type set", { exact: true }).click();
       for (const preset of [
         { name: "Goals and epics", types: ["type-goal", "type-epic"], depth: "0" },
         { name: "Goal with one level", types: ["type-goal"], depth: "1" },
         { name: "Tasks and requests", types: ["type-task", "type-request"], depth: "0" },
       ]) {
-        await h.getByLabel("View name", { exact: true }).fill(preset.name);
-        await h.getByLabel("Root ticket types", { exact: true }).selectOption(preset.types);
-        await h.getByLabel("Child depth (-1 means all)", { exact: true }).fill(preset.depth);
-        await h.getByRole("button", { name: "Save", exact: true }).click();
-        await expect(h.getByLabel("View name", { exact: true })).toHaveValue("");
+        await openHierarchy(creator);
+        await presetMenu(creator).getByRole("button", { name: "New type set" }).click();
+        const dialog = creator.getByRole("dialog", { name: "New type set" });
+        await dialog.getByLabel("View name", { exact: true }).fill(preset.name);
+        for (const id of preset.types) await dialog.locator(`input[type=checkbox][value="${id}"]`).check();
+        if (preset.depth !== "0") {
+          await dialog.getByText("Limit depth", { exact: true }).click();
+          await dialog.getByLabel("Depth from 1 to 50").fill(preset.depth);
+        }
+        await dialog.getByRole("button", { name: "Save and apply", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(h.getByRole("button", { name: preset.name, exact: true })).toBeVisible();
       }
-      await openHierarchy(creator);
-      await h.getByText("Save a type set", { exact: true }).click();
-      await h.getByLabel("Type set and depth", { exact: true }).selectOption({ label: "Goals and epics" });
+      await pickView(creator, "Goals and epics");
       await expect.poll(() => keys(creator)).toEqual([goal.key, epic.key].sort());
       await openHierarchy(creator);
       await h.getByRole("button", { name: "Expand all children", exact: true }).click();
       await expect.poll(() => keys(creator)).toEqual(cards.map((c) => c.key).sort());
+      await openHierarchy(creator);
       await h.getByRole("button", { name: "Collapse all children", exact: true }).click();
       await expect.poll(() => keys(creator)).toEqual([goal.key, epic.key].sort());
-      await h.getByLabel("Type set and depth", { exact: true }).selectOption({ label: "Goal with one level" });
+      await pickView(creator, "Goal with one level");
       await expect.poll(() => keys(creator)).toEqual([goal.key, epic.key, directTask.key, request.key].sort());
-      await h.getByLabel("Type set and depth", { exact: true }).selectOption({ label: "Tasks and requests" });
+      await pickView(creator, "Tasks and requests");
       const selectedKeys = [task.key, sub.key, leaf.key, directTask.key, request.key].sort();
       await expect.poll(() => keys(creator)).toEqual(selectedKeys);
       await shot(creator, "hierarchy", width);
@@ -231,7 +248,7 @@ for (const width of [1366, 390])
       await shot(creator, "tree", width);
       await creator.goBack();
       await expect(creator).toHaveURL(returnUrl);
-      await expect(h.getByLabel("Type set and depth", { exact: true })).toHaveValue(/.+/);
+      await expect(h.getByRole("button", { name: "Tasks and requests", exact: true })).toBeVisible();
       await expect.poll(() => keys(creator)).toEqual(filteredKeys);
       await creator.reload();
       await expect.poll(() => keys(creator)).toEqual(filteredKeys);
@@ -240,7 +257,7 @@ for (const width of [1366, 390])
         .click();
       await expect.poll(() => keys(creator)).toEqual(selectedKeys);
       // A depth override also survives reload, browser Back and a colleague opening the URL.
-      await h.getByLabel("Type set and depth", { exact: true }).selectOption({ label: "Goal with one level" });
+      await pickView(creator, "Goal with one level");
       await openHierarchy(creator);
       await h.getByRole("button", { name: "Expand all children", exact: true }).click();
       await expect.poll(() => keys(creator)).toEqual(cards.map((c) => c.key).sort());

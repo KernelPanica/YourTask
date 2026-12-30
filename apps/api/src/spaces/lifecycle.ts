@@ -82,6 +82,8 @@ export function spaceLifecycleService(db: Database) {
     for (const [kind, sql] of Object.entries({
       sharedFilters:
         "SELECT c.* FROM board_filter_catalog c JOIN boards b ON b.id=c.origin_board_id WHERE b.space_id=? ORDER BY c.id",
+      savedFilterPins:
+        "SELECT a.* FROM board_saved_filters a JOIN boards b ON b.id=a.board_id WHERE b.space_id=? ORDER BY a.board_id,a.filter_id",
       hierarchyViews:
         "SELECT h.* FROM board_hierarchy_views h JOIN boards b ON b.id=h.board_id WHERE b.space_id=? ORDER BY h.id",
       personalViews:
@@ -157,6 +159,7 @@ export function spaceLifecycleService(db: Database) {
     for (const kind of [
       "boardPins",
       "sharedFilters",
+      "savedFilterPins",
       "hierarchyViews",
       "personalViews",
       "sprints",
@@ -173,9 +176,15 @@ export function spaceLifecycleService(db: Database) {
       "hierarchyLinks",
     ])
       deps.push({ kind, count: data[kind]!.length, resolution: "retain_inactive" });
-    const externalFilters = await count(
-      `SELECT count(*) AS n FROM board_filter_attachments a JOIN board_filter_catalog c ON c.id=a.filter_id JOIN boards origin ON origin.id=c.origin_board_id JOIN boards dest ON dest.id=a.board_id WHERE origin.space_id=? AND (dest.space_id IS NULL OR dest.space_id<>origin.space_id) AND NOT EXISTS(SELECT 1 FROM space_lifecycle l WHERE l.space_id=dest.space_id AND l.deleted_at IS NOT NULL)`,
-    );
+    const externalFilters =
+      (await count(
+        `SELECT count(*) AS n FROM board_saved_filters a JOIN saved_filters f ON f.id=a.filter_id JOIN boards dest ON dest.id=a.board_id
+        WHERE f.space_id=? AND (dest.space_id IS NULL OR dest.space_id<>f.space_id)
+        AND NOT EXISTS(SELECT 1 FROM space_lifecycle l WHERE l.space_id=dest.space_id AND l.deleted_at IS NOT NULL)`,
+      )) +
+      (await count(
+        `SELECT count(*) AS n FROM board_filter_attachments a JOIN board_filter_catalog c ON c.id=a.filter_id JOIN boards origin ON origin.id=c.origin_board_id JOIN boards dest ON dest.id=a.board_id WHERE origin.space_id=? AND (dest.space_id IS NULL OR dest.space_id<>origin.space_id) AND NOT EXISTS(SELECT 1 FROM space_lifecycle l WHERE l.space_id=dest.space_id AND l.deleted_at IS NOT NULL)`,
+      ));
     return {
       space: { id, name: String(space.name), slug: String(space.slug) },
       state: data.lifecycle![0]?.deleted_at != null ? "deleted" : "active",

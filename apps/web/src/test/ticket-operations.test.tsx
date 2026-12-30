@@ -19,8 +19,10 @@ const ticket = (key: string, version: number, editable = true) =>
     permissions: { ...allPermissions, edit: editable },
   }) as unknown as Ticket;
 const space = { id: "s1", rights: ["bulk", "create", "edit", "move"] } as Space;
-function mount(child: React.ReactNode) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function mount(
+  child: React.ReactNode,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <I18nProvider locale="en">
@@ -81,6 +83,11 @@ function routes(extra: Parameters<typeof mockApi>[0] = {}) {
     "GET /api/v1/tickets/AOS-2": () => ({ status: 200, body: ticket("AOS-2", 7) }),
     ...extra,
   });
+}
+
+function selectAction(name: string) {
+  fireEvent.click(screen.getByRole("button", { name: /^Action · / }));
+  fireEvent.click(screen.getByRole("button", { name }));
 }
 
 describe("ticket operations", () => {
@@ -156,7 +163,7 @@ describe("ticket operations", () => {
       },
     });
     mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={clear} />);
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "priority" } });
+    selectAction("Priority");
     fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "high" } });
     const apply = screen.getByRole("button", { name: "Change selected (2)" });
     await waitFor(() => expect(apply).toBeEnabled());
@@ -178,7 +185,7 @@ describe("ticket operations", () => {
   test("one read-only ticket disables edits for the entire selection", async () => {
     routes({ "GET /api/v1/tickets/AOS-2": () => ({ status: 200, body: ticket("AOS-2", 7, false) }) });
     mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "priority" } });
+    selectAction("Priority");
     fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "high" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Move to trash" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Change selected (2)" })).toBeDisabled();
@@ -193,7 +200,7 @@ describe("ticket operations", () => {
       },
     });
     mount(<BulkActions keys={["AOS-1", "AOS-2"]} parent onClear={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "parent" } });
+    selectAction("Replace all parents");
     fireEvent.change(screen.getByLabelText("Replace all parents"), { target: { value: "aos-9" } });
     const apply = screen.getByRole("button", { name: "Change selected (2)" });
     await waitFor(() => expect(apply).toBeEnabled());
@@ -223,7 +230,7 @@ describe("ticket operations", () => {
           : { status: 200, body: { id: "reviewed-plan", keys: ["AOS-21", "AOS-22"], undoAvailable: true } },
     });
     mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "clone" } });
+    selectAction("Clone ticket");
     fireEvent.click(screen.getByLabelText("Include descendants"));
     fireEvent.click(screen.getByLabelText("Include links"));
     const apply = screen.getByRole("button", { name: "Clone selected (2)" });
@@ -247,7 +254,7 @@ describe("ticket operations", () => {
       "GET /api/v1/tickets/AOS-2": () => ({ status: 200, body: { ...ticket("AOS-2", 7), masked: ["budget"] } }),
     });
     mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "clone" } });
+    selectAction("Clone ticket");
     await waitFor(() => expect(screen.getByRole("button", { name: "Move to trash" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Clone selected (2)" })).toBeDisabled();
   });
@@ -467,7 +474,7 @@ test("command preview requires explicit exclusion and a new preview before apply
   });
   const clear = vi.fn();
   mount(<BulkActions keys={["AOS-1", "AOS-2"]} onClear={clear} />);
-  fireEvent.change(screen.getByLabelText("Action"), { target: { value: "command" } });
+  selectAction("Command");
   fireEvent.change(await screen.findByLabelText("Command"), { target: { value: "priority high assignee me" } });
   const preview = screen.getByRole("button", { name: "Preview" });
   await waitFor(() => expect(preview).toBeEnabled());
@@ -523,7 +530,7 @@ test("command network retry retains the same reviewed keys, versions and request
     },
   });
   mount(<BulkActions keys={["AOS-1"]} onClear={clear} />);
-  fireEvent.change(screen.getByLabelText("Action"), { target: { value: "command" } });
+  selectAction("Command");
   fireEvent.change(await screen.findByLabelText("Command"), { target: { value: "priority high" } });
   const preview = screen.getByRole("button", { name: "Preview" });
   await waitFor(() => expect(preview).toBeEnabled());
@@ -538,4 +545,134 @@ test("command network retry retains the same reviewed keys, versions and request
   expect(bodies).toHaveLength(2);
   expect(JSON.parse(bodies[1]!)).toEqual(JSON.parse(bodies[0]!));
   expect(screen.getByRole("region", { name: "Atomic package result" })).toHaveTextContent("AOS-1: Applied");
+});
+
+test("preview distinguishes already matching values, resets on edit and never applies on Enter", async () => {
+  const existing = { priority: "high", status: "To Do", assignees: ["Anna"] };
+  const calls = routes({
+    "GET /api/v1/tickets/AOS-1": () => ({
+      status: 200,
+      body: { ...ticket("AOS-1", 3), title: "Already done", people: { assignees: [{ id: "u1", name: "Anna" }] } },
+    }),
+    "POST /api/v1/tickets/bulk/preview": () => ({
+      status: 200,
+      body: { ready: true, items: [{ key: "AOS-1", version: 3, before: existing, after: existing }] },
+    }),
+  });
+  mount(<BulkActions keys={["AOS-1"]} onClear={vi.fn()} />);
+  selectAction("Command");
+  const input = await screen.findByLabelText("Command");
+  fireEvent.change(input, { target: { value: 'status "To Do" priority high assignee me' } });
+  const preview = screen.getByRole("button", { name: "Preview" });
+  await waitFor(() => expect(preview).toBeEnabled());
+  expect(calls.some((call) => call.path.endsWith("/bulk/preview"))).toBe(false);
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText("No changes");
+  expect(screen.getByRole("button", { name: "Apply batch (1)" })).toBeDisabled();
+  expect(screen.getByRole("row")).toHaveTextContent("Unchanged");
+  expect(screen.getByRole("row")).not.toHaveTextContent("→");
+  fireEvent.change(input, { target: { value: "priority low" } });
+  expect(screen.queryByRole("region", { name: "Command preview" })).toBeNull();
+  expect(preview).toHaveAttribute("aria-expanded", "false");
+  expect(calls.filter((call) => call.path.endsWith("/bulk/preview"))).toHaveLength(1);
+  expect(calls.some((call) => call.path.endsWith("/tickets/bulk"))).toBe(false);
+});
+
+test("preview uses the actual assignee id when two accounts have the same display name", async () => {
+  const namesakes = { priority: "normal", status: "Backlog", assignees: ["Anna"] };
+  routes({
+    "GET /api/v1/tickets/AOS-1": () => ({
+      status: 200,
+      body: { ...ticket("AOS-1", 3), people: { assignees: [{ id: "different", name: "Anna" }] } },
+    }),
+    "POST /api/v1/tickets/bulk/preview": () => ({
+      status: 200,
+      body: { ready: true, items: [{ key: "AOS-1", version: 3, before: namesakes, after: namesakes }] },
+    }),
+  });
+  mount(<BulkActions keys={["AOS-1"]} onClear={vi.fn()} />);
+  selectAction("Command");
+  fireEvent.change(await screen.findByLabelText("Command"), { target: { value: "assignee me" } });
+  const preview = screen.getByRole("button", { name: "Preview" });
+  await waitFor(() => expect(preview).toBeEnabled());
+  fireEvent.click(preview);
+  await screen.findByText("1 of 1 will change");
+  expect(screen.getByRole("row")).toHaveTextContent("Anna");
+  expect(screen.getByRole("button", { name: "Apply batch (1)" })).toBeEnabled();
+});
+
+test("ticket refresh keeps the preview, pauses writes, and hides it on loss of bulk rights", async () => {
+  const before = { priority: "normal", status: "Backlog", assignees: [] };
+  const calls = routes({
+    "POST /api/v1/tickets/bulk/preview": () => ({
+      status: 200,
+      body: { ready: true, items: [{ key: "AOS-1", version: 3, before, after: { ...before, priority: "high" } }] },
+    }),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mount(<BulkActions keys={["AOS-1"]} onClear={vi.fn()} />, client);
+  selectAction("Command");
+  const input = await screen.findByLabelText("Command");
+  fireEvent.change(input, { target: { value: "priority high" } });
+  const preview = screen.getByRole("button", { name: "Preview" });
+  await waitFor(() => expect(preview).toBeEnabled());
+  fireEvent.click(preview);
+  const apply = await screen.findByRole("button", { name: "Apply batch (1)" });
+  expect(apply).toBeEnabled();
+  expect(screen.getByRole("row")).toHaveTextContent("normal → high");
+  expect(screen.getByRole("row")).not.toHaveTextContent("Backlog");
+  let finish!: (r: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const refresh = client.invalidateQueries({ queryKey: ["tickets", "one", "AOS-1"] });
+  await waitFor(() => expect(apply).toBeDisabled());
+  expect(input).toHaveValue("priority high");
+  expect(preview).toHaveAttribute("aria-pressed", "true");
+  await act(async () => {
+    finish(Response.json(ticket("AOS-1", 3)));
+    await refresh;
+  });
+  await waitFor(() => expect(apply).toBeEnabled());
+  const revoked = ticket("AOS-1", 3);
+  revoked.permissions.bulk = false;
+  await act(async () => {
+    client.setQueryData(["tickets", "one", "AOS-1"], revoked);
+  });
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Command preview" })).toBeNull());
+  expect(calls.some((call) => call.path.endsWith("/tickets/bulk"))).toBe(false);
+});
+
+test("a failed command preview can be retried without editing or writing any tickets", async () => {
+  let attempts = 0;
+  const before = { priority: "normal", status: "Backlog", assignees: [] };
+  const calls = routes({
+    "POST /api/v1/tickets/bulk/preview": () =>
+      ++attempts === 1
+        ? { status: 500, body: { code: "internal_error" } }
+        : {
+            status: 200,
+            body: {
+              ready: true,
+              items: [{ key: "AOS-1", version: 3, before, after: { ...before, priority: "high" } }],
+            },
+          },
+  });
+  mount(<BulkActions keys={["AOS-1"]} onClear={vi.fn()} />);
+  selectAction("Command");
+  fireEvent.change(await screen.findByLabelText("Command"), { target: { value: "priority high" } });
+  const button = screen.getByRole("button", { name: "Preview" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByRole("alert");
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: /Apply batch/ })).toBeNull();
+  fireEvent.click(button);
+  await screen.findByText("1 of 1 will change");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(attempts).toBe(2);
+  expect(calls.some((call) => call.path.endsWith("/tickets/bulk"))).toBe(false);
 });

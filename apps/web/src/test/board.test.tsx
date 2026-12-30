@@ -569,7 +569,7 @@ describe("board", () => {
     view.board.chips.push("coordinator", "involvedTeams");
     api(view);
     renderApp("/boards/b-frogs");
-    const common = await screen.findByRole("button", { name: /Общие/ });
+    const common = await screen.findByRole("button", { name: "Общие" });
     const rows = document.querySelectorAll(".board-lane");
     expect(rows[0]).toContainElement(common);
     expect(screen.getAllByRole("article", { name: "AOS-500 Общий билд" })).toHaveLength(1);

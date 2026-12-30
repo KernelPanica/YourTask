@@ -413,7 +413,13 @@ export function boardCards(
         tags: JSON.parse(item.tags) as string[],
         dims: own,
         rank: ranks.get(item.id) ?? null,
-        permissions: { bulk: !!accs.get(item.id)?.rights.has("bulk") },
+        permissions: {
+          bulk: !!accs.get(item.id)?.rights.has("bulk"),
+          edit: item.archived_at === null && !!accs.get(item.id)?.rights.has("edit"),
+          dates: item.archived_at === null && !hideDates && !!accs.get(item.id)?.rights.has("dates"),
+          assign: item.archived_at === null && !!accs.get(item.id)?.rights.has("assign"),
+          status: item.archived_at === null && !!accs.get(item.id)?.rights.has("status"),
+        },
         canMove: item.archived_at === null && !!accs.get(item.id)?.rights.has("status"),
         ...(unavailableStatusIds ? { unavailableStatusIds } : {}),
       };

@@ -15,6 +15,8 @@ import type {
 import { api } from "../../api/client";
 import { ticketKeys, useFields, usePeople, useTicketTypes, useVocabulary } from "../../api/hooks";
 import { Button, Input, Select } from "../../components/ui";
+import { Check } from "@phosphor-icons/react";
+import { ButtonMenu } from "../../components/ui/ButtonMenu";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { ValueEditor } from "../setup/fieldValues";
@@ -36,17 +38,18 @@ export function useBulkSelection(keys: string[]) {
       retry: false,
     })),
   });
-  const ready = queries.length === keys.length && queries.every((query) => query.isSuccess && !query.isFetching);
+  const loaded = queries.length === keys.length && queries.every((query) => query.isSuccess);
+  const refreshing = queries.some((query) => query.isFetching);
   const items = queries.flatMap((query) => (query.data ? [query.data] : []));
   const tickets = { data: items, error: queries.find((query) => query.error)?.error };
+  // Keep the command draft mounted across background refreshes, but suspend actions
+  // until the refreshed ticket permissions have been checked.
+  const hasBulk = loaded && items.length > 0 && items.every((item) => item.permissions.bulk);
   const can = (right: Right) =>
-    ready &&
-    items.length > 0 &&
-    items.every(
-      (item) =>
-        item.permissions.bulk && (right === "bulk" || Boolean(item.permissions[right as keyof Ticket["permissions"]])),
-    );
-  return { tickets, items, can };
+    hasBulk &&
+    !refreshing &&
+    (right === "bulk" || items.every((item) => Boolean(item.permissions[right as keyof Ticket["permissions"]])));
+  return { tickets, items, can, hasBulk, refreshing };
 }
 
 /** Shared atomic edits for board/tree selections. Full tickets supply exact action permissions. */
@@ -93,7 +96,7 @@ export function BulkActions({
     children: boolean;
     links: boolean;
   }>(`bulk-clone:${JSON.stringify([...keys].sort())}`);
-  const { tickets, items, can } = useBulkSelection(keys);
+  const { tickets, items, can, hasBulk, refreshing } = useBulkSelection(keys);
   useEffect(
     () => setReviewAction(undefined),
     [
@@ -208,6 +211,17 @@ export function BulkActions({
         {report && <Notice message={report} onDismiss={() => setReport("")} />}
       </>
     );
+  const actions = [
+    { value: "command", label: locale === "ru" ? "Команда" : "Command" },
+    { value: "status", label: t("bulk.status") },
+    { value: "priority", label: t("bulk.priority") },
+    { value: "assignee", label: t("bulk.assignee") },
+    { value: "field", label: t("ticket.fields") },
+    { value: "dates", label: locale === "ru" ? "Даты начала и окончания" : "Start and end dates" },
+    { value: "tags", label: locale === "ru" ? "Заменить метки" : "Replace tags" },
+    { value: "clone", label: t("clone.title") },
+    ...(parent ? [{ value: "parent", label: t("bulk.parent") }] : []),
+  ];
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!valid) return;
@@ -252,26 +266,33 @@ export function BulkActions({
       ) : null}
       <form aria-label={t("bulk.title")} className="bulk-bar" onSubmit={submit}>
         <strong>{t("bulk.selected", { count: keys.length })}</strong>
-        <Select
-          label={t("bulk.action")}
+        <ButtonMenu
+          title={t("bulk.action")}
+          label={t("bulk.action") + " · " + actions.find((option) => option.value === action)?.label}
           disabled={mutation.isPending}
-          value={action}
-          onChange={(event) => {
-            setAction(event.target.value);
-            setValue("");
-            mutation.reset();
-          }}
         >
-          <option value="command">{locale === "ru" ? "Команда" : "Command"}</option>
-          <option value="status">{t("bulk.status")}</option>
-          <option value="priority">{t("bulk.priority")}</option>
-          <option value="assignee">{t("bulk.assignee")}</option>
-          <option value="field">{t("ticket.fields")}</option>
-          <option value="dates">{locale === "ru" ? "Даты начала и окончания" : "Start and end dates"}</option>
-          <option value="tags">{locale === "ru" ? "Заменить метки" : "Replace tags"}</option>
-          <option value="clone">{t("clone.title")}</option>
-          {parent ? <option value="parent">{t("bulk.parent")}</option> : null}
-        </Select>
+          {(close) =>
+            actions.map((option) => (
+              <button
+                type="button"
+                className="button-menu__item"
+                key={option.value}
+                aria-pressed={option.value === action}
+                onClick={() => {
+                  if (option.value !== action) {
+                    setAction(option.value);
+                    setValue("");
+                    mutation.reset();
+                  }
+                  close();
+                }}
+              >
+                {option.label}
+                {option.value === action && <Check size={17} aria-hidden />}
+              </button>
+            ))
+          }
+        </ButtonMenu>
         {action !== "command" && (
           <>
             {action === "clone" ? (
@@ -348,6 +369,7 @@ export function BulkActions({
               </>
             ) : (
               <Select
+                className="bulk-bar__target"
                 label={t(
                   action === "status" ? "bulk.status" : action === "priority" ? "bulk.priority" : "bulk.assignee",
                 )}
@@ -355,7 +377,7 @@ export function BulkActions({
                 onChange={(event) => setValue(event.target.value)}
                 required
               >
-                <option value="">—</option>
+                <option value="">{t("access.choose")}</option>
                 {action === "status" ? (
                   (vocabulary.data?.values.status ?? []).map((item) => (
                     <option key={item.name} value={item.name}>
@@ -398,18 +420,12 @@ export function BulkActions({
           {t("tree.clear")}
         </Button>
       </form>
-      <ConsolidationActions
-        key={JSON.stringify(reviewAction ?? null)}
-        keys={keys}
-        query={query}
-        actionOverride={reviewAction}
-        selectionOverride={selectionOverride}
-        onComplete={onClear}
-      />
-      {action === "command" && can("bulk") && (
+      {action === "command" && hasBulk && (
         <BulkCommand
           key={JSON.stringify([...keys].sort())}
           keys={keys}
+          tickets={items}
+          refreshing={refreshing}
           done={(updated, operationId, result) => {
             setPackageReport(result);
             setUndoOperationId(operationId);
@@ -424,6 +440,14 @@ export function BulkActions({
           }}
         />
       )}
+      <ConsolidationActions
+        key={JSON.stringify(reviewAction ?? null)}
+        keys={keys}
+        query={query}
+        actionOverride={reviewAction}
+        selectionOverride={selectionOverride}
+        onComplete={onClear}
+      />
       <Notice
         error={
           tickets.error

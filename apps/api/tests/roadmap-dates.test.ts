@@ -830,3 +830,101 @@ test("configured PM and design lead are resolved from the ticket's visible stabl
     await f.app.close();
   }
 });
+
+test("preserving gaps moves a chain in either direction, unlike conflict-only shifts", async () => {
+  const f = await fixture();
+  try {
+    for (const [t, startDate, endDate] of [
+      [f.b, "2026-12-09", "2026-12-11"],
+      [f.c, "2026-12-14", "2026-12-15"],
+    ] as const) {
+      const current = await f.get(t.key);
+      const r = await f.send("PATCH", "/api/v1/tickets/" + t.key, { version: current.version, startDate, endDate });
+      expect(r.statusCode, r.body).toBe(200);
+    }
+    const before = await f.dates();
+    const only = await f.command({ action: "dates-preview", input: f.input });
+    expect(only.json().changes).toHaveLength(1);
+    const input = { ...f.input, preserveGaps: true };
+    const plan = await f.command({ action: "dates-preview", input });
+    expect(plan.statusCode, plan.body).toBe(200);
+    expect(plan.json().changes.map((c: { after: { startDate: string } }) => c.after.startDate)).toEqual([
+      "2026-12-01",
+      "2026-12-11",
+      "2026-12-16",
+    ]);
+    expect(plan.json().changes[2].causedByKeys).toEqual([f.b.key]);
+    const earlier = await f.command({
+      action: "dates-preview",
+      input: { ...input, startDate: "2026-11-29", endDate: "2026-12-01" },
+    });
+    expect(earlier.json().changes.map((c: { after: { startDate: string } }) => c.after.startDate)).toEqual([
+      "2026-11-29",
+      "2026-12-07",
+      "2026-12-12",
+    ]);
+    expect(await f.dates()).toEqual(before);
+    const apply = await f.command({
+      action: "dates-apply",
+      input,
+      previewId: plan.json().previewId,
+      requestId: "shift-with-gaps-1",
+    });
+    expect(apply.statusCode, apply.body).toBe(200);
+    expect((await f.get(f.c.key)).endDate).toBe("2026-12-17");
+    const undo = await f.command({ action: "dates-undo", operationId: apply.json().operationId });
+    expect(undo.statusCode, undo.body).toBe(200);
+    expect((await f.get(f.c.key)).endDate).toBe("2026-12-15");
+  } finally {
+    await f.app.close();
+  }
+});
+
+test("editing a dependency reuses Task relation rules and rejects a stale direction", async () => {
+  const f = await fixture();
+  try {
+    const current = await f.get(f.a.key);
+    const link = current.relations.links.find((l) => l.ticket.available && l.ticket.key === f.b.key)!;
+    const update = {
+      action: "dependency-update",
+      key: f.a.key,
+      linkId: link.id,
+      version: current.version,
+      previousTypeId: link.typeId,
+      previousDirection: link.direction,
+      typeId: link.typeId,
+      direction: "in",
+    };
+    const changed = await f.command(update);
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect((await f.get(f.a.key)).relations.links.find((l) => l.id === link.id)).toMatchObject({ direction: "in" });
+    expect((await f.command(update)).statusCode).toBe(409);
+    expect((await f.get(f.b.key)).relations.links.find((l) => l.id === link.id)).toMatchObject({ direction: "out" });
+  } finally {
+    await f.app.close();
+  }
+});
+
+test("a chosen event does not auto-shift, even if a predecessor runs past it", async () => {
+  const f = await fixture();
+  try {
+    const input = { ...f.input, milestones: [f.b.key], preserveGaps: true };
+    const plan = await f.command({ action: "dates-preview", input });
+    expect(plan.statusCode, plan.body).toBe(200);
+    expect(plan.json().changes.map((c: { key: string }) => c.key)).toEqual([f.a.key]);
+    expect(plan.json().warnings).toContainEqual({ key: f.b.key, relatedKey: f.a.key, code: "DEPENDENCY_CONFLICT" });
+    expect(
+      (
+        await f.command({
+          action: "dates-apply",
+          input,
+          previewId: plan.json().previewId,
+          requestId: "fixed-event-check",
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await f.get(f.b.key)).endDate).toBe(f.b.endDate);
+  } finally {
+    await f.app.close();
+  }
+});

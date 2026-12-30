@@ -209,7 +209,7 @@ export interface BoardStatusOption {
 /** Карточка доски (R-2.18): минимум — ключ, номер в потоке, название, тип, стрим, исполнитель, точный статус, срок. */
 export interface BoardCard {
   /** Viewer rights evaluated on this ticket, including branch grants. */
-  permissions?: { bulk: boolean };
+  permissions?: { bulk: boolean; edit?: boolean; dates?: boolean; assign?: boolean; status?: boolean };
   /** Direct ticket links, including only fully visible live targets. */
   links?: { key: string; title: string; typeKey: string; direction: "in" | "out"; label: string }[];
   id: string;

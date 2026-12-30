@@ -246,3 +246,37 @@ test("timeline fact end is latest completion only for currently done noncancelle
   await app.db.prepare("UPDATE tickets SET status_id='status-task-done',outcome='cancelled' WHERE id=?").run(ticket.id);
   expect((await timeline()).observedEnd).toBeNull();
 });
+
+test("planning exposes only template labels for enabled types and creates the selected Epic through Task", async () => {
+  const f = await fixture();
+  const api = "/api/v1/ticket-types/";
+  const template = await f.send("POST", api + "type-epic/templates", {
+    name: "Release candidate",
+    description: "Internal checklist",
+    tags: ["rollout"],
+    checklist: ["Verify handover"],
+    values: {},
+    creatorAsCoordinator: true,
+  });
+  const plan = await f.read("planning-options");
+  const epic = plan.json().types.find((t: { id: string }) => t.id === "type-epic");
+  expect(epic.templates).toContainEqual({ id: template.id, name: template.name });
+  const payload = {
+    action: "create",
+    spaceId: "space-production",
+    typeId: "type-epic",
+    templateId: template.id,
+    title: "Reviewed release",
+  };
+  const created = await f.command(payload);
+  expect(created.statusCode, created.body).toBe(200);
+  const ticket = await f.get(created.json().key);
+  expect(ticket).toMatchObject({
+    description: template.description,
+    checklist: [{ text: "Verify handover" }],
+    tags: ["rollout"],
+    values: { coordinator: expect.any(String) },
+  });
+  const mixed = await f.command({ ...payload, typeId: "type-task" });
+  expect([400, 422]).toContain(mixed.statusCode);
+});

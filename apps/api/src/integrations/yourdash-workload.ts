@@ -11,6 +11,8 @@ import type { TicketService } from "../tickets/service.js";
 import { tqlService } from "../tickets/tql-service.js";
 import { absenceRisks } from "./absence-risks.js";
 import { roadmapDimensions } from "./roadmap-dimensions.js";
+import { assignments } from "../access/assignments.js";
+import { wholeSpace } from "../access/policy.js";
 import { listYourDashPeople } from "./yourdash-people.js";
 
 type Group = { id: string; name: string };
@@ -22,6 +24,8 @@ export interface WorkloadSnapshot {
   from: string;
   to: string;
   asOf: string;
+  spaces: Group[];
+  spaceId?: string;
   people: {
     id: string;
     subject: string;
@@ -103,6 +107,7 @@ export async function readYourDashWorkload(
     from: string;
     to: string;
     coreSpaceId?: string;
+    spaceId?: string;
     signal?: AbortSignal;
     workloadCapacity?: WorkloadCapacityConfig | undefined;
   },
@@ -120,20 +125,44 @@ export async function readYourDashWorkload(
     db.transaction(async () => {
       input.signal?.throwIfAborted();
       if (db.dialect === "postgres") await db.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+      const ctx = await tickets.access.context(viewer);
+      const visible = await tickets.access.visibleSpaceIds(viewer, ctx);
+      const spaces = (
+        (await db.prepare("SELECT id,name FROM spaces WHERE is_test=0 ORDER BY lower(name),id").all()) as Group[]
+      ).filter(({ id }) => {
+        if (ctx.deletedSpaces?.has(id) || (visible !== "all" && !visible.has(id))) return false;
+        // management() applies the space policy and ignores partial grants. Protected
+        // managers may read the roster even when only system admins may grant roles.
+        const { rights, system } = tickets.access.management(ctx, id);
+        return system || !!(rights.view?.length && (rights.delegate?.includes("all") || rights.grant?.includes("all")));
+      });
+      const projectId = input.spaceId;
+      if (projectId !== undefined && !spaces.some((s) => s.id === projectId))
+        throw new AppError(403, "forbidden", "Choose a managed space");
+      const projectMembers = projectId
+        ? [
+            ...new Set(
+              (await assignments(db, false, { personalInSpace: projectId }))
+                .filter((g) => wholeSpace(g, projectId, ctx.policies.get(projectId)))
+                .map((g) => g.subjectId)
+                .filter((id): id is string => !!id),
+            ),
+          ]
+        : undefined;
       const roster = await listYourDashPeople(
         db,
         viewer.yourspaceSubject ?? "",
-        "history",
+        projectId ? "current" : "history",
         undefined,
         input.coreSpaceId,
+        projectMembers,
       );
       if (!roster) throw new AppError(403, "forbidden", "A linked managed roster is required");
       const defaultNorm = (await db.prepare("SELECT default_norm FROM wip_settings WHERE id=1").get()) as
         | { default_norm: number }
         | undefined;
       const limits = new Set<string>(),
-        each = jsonEach(db),
-        ctx = await tickets.access.context(viewer);
+        each = jsonEach(db);
       const { schedules } = await planning(db);
       const teamsForCalendar = await scheduleTeams(
         db,
@@ -143,6 +172,8 @@ export async function readYourDashWorkload(
       const result: WorkloadSnapshot = {
         version: 1,
         query: input.q,
+        spaces,
+        ...(projectId ? { spaceId: projectId } : {}),
         from: input.from,
         to: input.to,
         asOf: new Date().toISOString(),
@@ -175,7 +206,7 @@ export async function readYourDashWorkload(
         limits: [],
       };
       const tql = tqlService(db, tickets),
-        selected = await tql.match(viewer, await tql.parse(input.q), { archived: "exclude" });
+        selected = await tql.match(viewer, await tql.parse(input.q), { archived: "exclude", spaceId: projectId });
       const rosterIds = new Set(roster.items.map((p) => p.id));
       const selectedKeys = new Map<string, string>();
       const fieldRows = (await db
