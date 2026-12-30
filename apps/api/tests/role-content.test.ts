@@ -3,8 +3,10 @@ import type { FastifyInstance } from "fastify";
 import type {
   AccessGrant,
   Attachment,
+  HistoryEntry,
   Me,
   Space,
+  StatusScheme,
   Ticket,
   TicketComment,
   TicketType,
@@ -52,6 +54,99 @@ beforeEach(async () => {
   await role("profile-member");
 });
 afterEach(async () => app?.close());
+
+test("AOS-5230: only explicit permission can close incomplete work, and only approved omissions apply", async () => {
+  const path = "/api/v1/tickets/" + ticket.key;
+  const read = async () => (await author.request("GET", path)).json<Ticket>();
+  const schemePath = "/api/v1/ticket-types/" + ticket.typeId + "/scheme";
+  const scheme = (await admin.request("GET", schemePath)).json<StatusScheme>();
+  const target = scheme.statuses.find((item) => item.category === "done")!;
+  const configure = async (allowEmptyOnCancel: boolean) => {
+    const saved = await write(admin, "PUT", schemePath, {
+      strictOrder: false,
+      statuses: scheme.statuses.map((item) =>
+        item.id === target.id
+          ? {
+              ...item,
+              name: "Решено",
+              requirements: [
+                { kind: "people", role: "customer", allowEmptyOnCancel },
+                { kind: "description", allowEmptyOnCancel: true },
+                { kind: "comment", role: "tester", outcome: "fixed" },
+              ],
+            }
+          : item,
+      ),
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json<StatusScheme>().statuses.find((item) => item.id === target.id)?.requirements).toContainEqual({
+      kind: "description",
+      allowEmptyOnCancel: true,
+    });
+  };
+  await configure(false);
+  const { version } = await read();
+  const cancel = (reason = "Неактуально") => write(author, "POST", path + "/cancel", { version, reason });
+  const finish = (outcome: string) =>
+    write(author, "POST", path + "/transition", {
+      version,
+      statusId: target.id,
+      outcome,
+    });
+  expect((await read()).permissions).toMatchObject({ status: true, closeWithoutCompletion: false });
+  expect((await cancel()).statusCode).toBe(403);
+  expect((await finish("cancelled")).statusCode).toBe(400);
+  const create = await write(admin, "POST", "/api/v1/access/profiles", {
+    name: "Триаж",
+    rights: { view: ["all"], status: ["all"], close_without_completion: ["all"] },
+  });
+  expect(create.statusCode, create.body).toBe(201);
+  await role(create.json<{ id: string }>().id);
+  expect((await read()).permissions.closeWithoutCompletion).toBe(true);
+  const blocked = await cancel();
+  expect(blocked.statusCode, blocked.body).toBe(422);
+  expect(blocked.json().errors.map((error: { field: string }) => error.field)).toEqual(["people.customer"]);
+  await configure(true);
+  const ordinary = await finish("fixed");
+  expect(ordinary.statusCode, ordinary.body).toBe(422);
+  expect(ordinary.json().errors.map((error: { field: string }) => error.field)).toEqual(
+    expect.arrayContaining(["description", "people.customer", "comment.tester"]),
+  );
+  expect((await cancel("  ")).statusCode).toBe(400);
+  expect((await read()).version).toBe(version);
+  const history = async () => (await admin.request("GET", path + "/history")).json<{ items: HistoryEntry[] }>().items;
+  const lastId = Math.max(0, ...(await history()).map((entry) => entry.id));
+  const closed = await cancel("  Неактуально  ");
+  expect(closed.statusCode, closed.body).toBe(200);
+  expect(closed.json<Ticket>()).toMatchObject({
+    statusId: target.id,
+    outcome: "cancelled",
+    cancelReason: "Неактуально",
+    permissions: { closeWithoutCompletion: false },
+  });
+  const entries = (await history()).filter(
+    (entry) => entry.id > lastId && ["status", "outcome", "cancelReason"].includes(entry.field),
+  );
+  expect(entries.map((entry) => entry.field).sort()).toEqual(["cancelReason", "outcome", "status"]);
+  expect(entries.every((entry) => entry.actor?.id === personId && Number.isFinite(Date.parse(entry.at)))).toBe(true);
+  expect(entries.find((entry) => entry.field === "cancelReason")?.to?.text).toBe("Неактуально");
+  expect(entries.find((entry) => entry.field === "status")?.to?.text).toBe("Решено");
+  expect(
+    (await write(author, "POST", path + "/cancel", { version: closed.json<Ticket>().version, reason: "Дубликат" }))
+      .statusCode,
+  ).toBe(409);
+  const reopened = await write(author, "POST", path + "/transition", {
+    version: closed.json<Ticket>().version,
+    statusId: ticket.statusId,
+  });
+  expect(reopened.statusCode, reopened.body).toBe(200);
+  expect(reopened.json<Ticket>()).toMatchObject({ outcome: null, cancelReason: null });
+  await role("profile-member");
+  expect(
+    (await write(author, "POST", path + "/cancel", { version: reopened.json<Ticket>().version, reason: "Дубликат" }))
+      .statusCode,
+  ).toBe(403);
+});
 
 async function comment(client = author) {
   const response = await write(client, "POST", `/api/v1/tickets/${ticket.key}/comments`, { body: "Original comment" });

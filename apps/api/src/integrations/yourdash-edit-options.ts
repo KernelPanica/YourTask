@@ -36,7 +36,11 @@ export function dashEditOptions(db: Database, tickets: TicketService) {
     const permitted = new Set(type.fieldIds.filter((id) => !type.documentFieldIds?.includes(id)));
     const masked = new Set(ticket.masked);
     const catalog = (await fieldService(db).list(viewer)).filter(
-      (field) => permitted.has(field.id) && !masked.has(field.key),
+      (field) =>
+        permitted.has(field.id) &&
+        !masked.has(field.key) &&
+        !masked.has("values") &&
+        !masked.has("values." + field.key),
     );
     const result = [];
     for (const field of catalog) {
@@ -74,6 +78,7 @@ export function dashEditOptions(db: Database, tickets: TicketService) {
       }
       result.push({
         key: field.key,
+        ...(field.kind === "estimate" ? { estimate: true } : {}),
         name: field.name,
         kind,
         multiple,
@@ -106,7 +111,11 @@ export function dashEditOptions(db: Database, tickets: TicketService) {
           },
         ];
       });
-      return { fields: editableFields, statuses };
+      return {
+        fields: editableFields,
+        statuses,
+        currentStatusName: scheme.statuses.find((status) => status.id === ticket.statusId)?.name,
+      };
     },
     async setField(viewer: UserRow, key: string, version: number, fieldKey: string, value: FieldValue) {
       const ticket = await tickets.get(viewer, key);

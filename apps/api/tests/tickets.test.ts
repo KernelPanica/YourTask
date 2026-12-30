@@ -555,6 +555,30 @@ describe("tickets (YT-06)", () => {
     expect((await get<Ticket>(pm, `/api/v1/tickets/${ticket.key}`)).description).toContain("## Задача");
   });
 
+  test("changing type cannot select a cancellation-only status without an explicit reason", async () => {
+    const { type, scheme } = await setup();
+    const ticket = await story();
+    const task = await scheme("task");
+    const done = byName(task, "Done");
+    const saved = await send(admin, "PUT", `/api/v1/ticket-types/${type("task").id}/scheme`, {
+      strictOrder: false,
+      statuses: task.statuses.map((item) => (item.id === done.id ? { ...item, outcomes: ["cancelled"] } : item)),
+    });
+    expect(saved.status).toBe(200);
+    const result = await send(admin, "POST", `/api/v1/tickets/${ticket.key}/change-type`, {
+      version: ticket.version,
+      typeId: type("task").id,
+      statusId: done.id,
+    });
+    expect(result.status).toBe(422);
+    expect(await get<Ticket>(admin, `/api/v1/tickets/${ticket.key}`)).toMatchObject({
+      version: ticket.version,
+      typeId: ticket.typeId,
+      outcome: null,
+      cancelReason: null,
+    });
+  });
+
   test("type change moves the status by name, by category, or asks", async () => {
     const { type, scheme } = await setup();
     const ticket = await story();

@@ -440,10 +440,13 @@
 }
 .ticket-page .ticket-layout {
   display: grid;
-  grid-template-areas: "properties" "body" "discussion";
+  grid-template-areas: "properties" "body";
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 20px;
+}
+.ticket-page[data-drawer="true"] .ticket-layout {
+  grid-template-areas: "properties" "body" "discussion";
 }
 .ticket-page .ticket-side {
   grid-area: properties;
@@ -480,30 +483,17 @@
 }
 @container ticket-page (min-width: 760px) {
   .ticket-page .ticket-layout {
-    grid-template-areas: "body properties" "discussion properties";
+    grid-template-areas: "body properties";
     grid-template-columns: minmax(0, 1fr) clamp(315px, 36%, 390px);
-    grid-template-rows: auto 1fr;
     column-gap: 28px;
+  }
+  .ticket-page[data-drawer="true"] .ticket-layout {
+    grid-template-areas: "body properties" "discussion properties";
+    grid-template-rows: auto 1fr;
   }
   .ticket-page .ticket-side {
     border-inline-start: 1px solid var(--yw-line, var(--color-border));
     padding-inline-start: 20px;
-  }
-}
-@container ticket-page (min-width: 1180px) {
-  .ticket-page .ticket-layout {
-    grid-template-columns: minmax(0, 1.5fr) minmax(315px, 1fr) minmax(340px, 1.1fr);
-    grid-template-areas: "body properties discussion";
-    grid-template-rows: auto;
-    gap: 24px;
-  }
-  .ticket-page .ticket-discussion {
-    border-inline-start: 1px solid var(--yw-line, var(--color-border));
-    padding-inline-start: 20px;
-  }
-  .ticket-page .ticket-discussion .ticket-activity {
-    border-block-start: none;
-    padding-block-start: 0;
   }
 }
 .ticket-page .ticket-section {
@@ -682,6 +672,31 @@
   padding-top: 8px;
   border-top: 1px solid var(--yw-line, var(--color-border));
 }
+.status-secondary-actions:empty {
+  display: none;
+}
+.close-unfinished {
+  min-width: 0;
+  gap: 10px;
+}
+.close-unfinished__reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.close-unfinished .close-unfinished__reasons .ui-button {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-weight: 500;
+  font-size: 0.8125rem;
+}
+.close-unfinished .close-unfinished__reasons .ui-button[aria-pressed="true"] {
+  border-color: var(--yw-brand, var(--color-primary));
+}
+.close-unfinished > button {
+  justify-self: start;
+  align-self: flex-start;
+}
 @container (max-width: 22rem) {
   .ticket-workflow :is(.status-transition__row, .status-secondary-form) > button {
     width: 100%;
@@ -790,6 +805,16 @@
 .comment:target {
   outline: 2px solid var(--color-focus);
   outline-offset: var(--space-1);
+}
+.comment__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.comment__header .comment__meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .comment__meta,
 .comment__task {

@@ -74,6 +74,7 @@ import { boardSelectionQuery } from "./selection-query";
 import { lanesFor, type CreationTarget } from "./lanes";
 import { useBoardMoves } from "./useBoardMoves";
 import { useBoardPan } from "./useBoardPan.js";
+import { useBoardViewport } from "./useBoardViewport";
 import { useBoardPreferences } from "./useBoardPreferences";
 
 /**
@@ -306,6 +307,7 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
 
   const hideEmpty = Boolean(prefs.hideEmptyColumns && !drag);
   const boardPan = useBoardPan(hideEmpty);
+  useBoardViewport(scrollArea, Boolean(drag));
   const layout = useMemo(
     () => (hideEmpty ? populatedBoardLayout(fullLayout, shown, columnIds) : fullLayout),
     [hideEmpty, fullLayout, shown, columnIds],
@@ -345,6 +347,113 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
   );
   const outcomeLabel = (card: BoardCard, key: string) =>
     typeOf(card.typeId)?.outcomes.find((item) => item.key === key)?.label ?? key;
+
+  // Group labels scroll away. A single row owns the actual column controls and counts.
+  const headers = useMemo(() => {
+    const groups: typeof layout.cells = [];
+    const leaves: typeof layout.cells = [];
+    for (const cell of layout.cells) {
+      if (layout.columns[cell.col - 1]?.id === cell.id) leaves.push(cell);
+      else groups.push(cell);
+    }
+    // The source is ordered by hierarchy depth. Match keyboard and reading order to the visible columns.
+    leaves.sort((a, b) => a.col - b.col);
+    return { groups, leaves };
+  }, [layout]);
+  const headerRow = (leaf: boolean) => (
+    <div className={leaf ? "board-head" : "board-groups"} role="row" style={grid}>
+      {(leaf ? headers.leaves : headers.groups).map((cell) => {
+        const column = layout.columns[cell.col - 1];
+        const count = cellCount(cell.statuses);
+        const wip = cell.wipLimit ? wipCount(cards, cell.statuses) : 0;
+        const overLimit = cell.wipLimit !== null && wip > cell.wipLimit;
+        const blocked = Boolean(
+          drag &&
+            column &&
+            layout.columns.slice(cell.col - 1, cell.col - 1 + cell.colSpan).every((item) => !canDrop(item)),
+        );
+        const blockedTitle =
+          blocked && drag
+            ? cell.statuses.includes(drag.columnKey ?? drag.statusName)
+              ? t("board.autoOrder")
+              : t("board.unavailable", { key: drag.key, status: drag.statusName })
+            : undefined;
+        const unmapped = cell.id === UNMAPPED_ZONE;
+        return (
+          <div
+            className={`board-zone ${overLimit ? "board-zone--over" : ""} ${unmapped ? "board-zone--unmapped" : ""} ${cell.status ? "board-zone--status" : ""} ${blocked ? "board-zone--blocked" : ""}`}
+            key={cell.id}
+            role="columnheader"
+            title={blockedTitle}
+            style={{
+              gridColumn: `${cell.col} / span ${cell.colSpan}`,
+              gridRow: leaf ? 1 : cell.row,
+            }}
+          >
+            <div className="board-zone__content">
+              <div className="board-zone__title">
+                {cell.expandable ? (
+                  <button
+                    aria-expanded={!cell.collapsed}
+                    aria-label={t(cell.collapsed ? "board.expandZone" : "board.collapseZone", { zone: cell.name })}
+                    className="board-zone__toggle"
+                    onClick={() => toggleZone(cell.zoneId, cell.collapsed)}
+                    type="button"
+                  >
+                    {cell.collapsed ? (
+                      <CaretRight aria-hidden="true" size={14} />
+                    ) : (
+                      <CaretDown aria-hidden="true" size={14} />
+                    )}
+                  </button>
+                ) : null}
+                <span
+                  className="board-zone__accent"
+                  aria-hidden="true"
+                  style={{
+                    backgroundColor: zoneColors.get(cell.zoneId) ?? automaticZoneColor(cell.statuses, schemeOptions),
+                  }}
+                />
+                <strong
+                  title={
+                    unmapped || cell.statuses.includes(cell.name)
+                      ? cell.statuses.join(", ")
+                      : [cell.name, ...cell.statuses].join(" · ")
+                  }
+                >
+                  {unmapped ? t("board.unmapped") : cell.name}
+                </strong>
+                {unmapped && !blocked && <span className="visually-hidden">{t("board.unmappedIcon")}</span>}
+                <span className="board-zone__count">
+                  {cell.wipLimit !== null ? `${wip} / ${cell.wipLimit}` : count}
+                </span>
+                {inlinePager && leaf && (
+                  <ColumnControls area={scrollArea} selected={cell.col - 1} count={layout.columns.length} />
+                )}
+                {canCreateOnBoard && !hasLanes && !unmapped && column && leaf ? createButton(column) : null}
+              </div>
+              <ProcessHints
+                targets={Object.values(schemes).flatMap((statuses) =>
+                  statuses
+                    .filter((status) => cell.statuses.includes(status.columnKey ?? status.name))
+                    .map((status) => ({ kind: "status" as const, targetId: status.id })),
+                )}
+              />
+              {cell.status && waiting.has(cell.status) ? (
+                <span className="board-zone__sub">{t("board.waiting")}</span>
+              ) : null}
+              {overLimit ? <span className="board-zone__sub">{t("board.wipOver")}</span> : null}
+              {unmapped ? (
+                <span className="board-zone__sub" title={cell.statuses.join(", ")}>
+                  {cell.statuses.join(", ")}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   const displayControls = (
     <BoardDisplayControls cards={cards} prefs={prefs} levels={layout.levels} setPrefs={setPrefs} />
@@ -720,94 +829,8 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
         style={hideEmpty && !compact && tracks ? { maxWidth: `min(100%, ${tracks * 24}rem)` } : undefined}
         {...boardPan}
       >
-        <div className="board-head" role="row" style={{ ...grid, gridTemplateRows: `repeat(${layout.rows}, auto)` }}>
-          {layout.cells.map((cell) => {
-            const count = cellCount(cell.statuses);
-            const wip = cell.wipLimit ? wipCount(cards, cell.statuses) : 0;
-            const overLimit = cell.wipLimit !== null && wip > cell.wipLimit;
-            const column = layout.columns[cell.col - 1];
-            const blocked = Boolean(
-              drag &&
-                column &&
-                layout.columns.slice(cell.col - 1, cell.col - 1 + cell.colSpan).every((item) => !canDrop(item)),
-            );
-            const blockedTitle =
-              blocked && drag
-                ? cell.statuses.includes(drag.columnKey ?? drag.statusName)
-                  ? t("board.autoOrder")
-                  : t("board.unavailable", { key: drag.key, status: drag.statusName })
-                : undefined;
-            const unmapped = cell.id === UNMAPPED_ZONE;
-            return (
-              <div
-                className={`board-zone ${overLimit ? "board-zone--over" : ""} ${unmapped ? "board-zone--unmapped" : ""} ${cell.status ? "board-zone--status" : ""} ${blocked ? "board-zone--blocked" : ""}`}
-                key={cell.id}
-                role="columnheader"
-                title={blockedTitle}
-                style={{
-                  gridColumn: `${cell.col} / span ${cell.colSpan}`,
-                  gridRow: `${cell.row} / span ${cell.rowSpan}`,
-                }}
-              >
-                <div className="board-zone__content">
-                  <div className="board-zone__title">
-                    {cell.expandable ? (
-                      <button
-                        aria-expanded={!cell.collapsed}
-                        aria-label={t(cell.collapsed ? "board.expandZone" : "board.collapseZone", { zone: cell.name })}
-                        className="board-zone__toggle"
-                        onClick={() => toggleZone(cell.zoneId, cell.collapsed)}
-                        type="button"
-                      >
-                        {cell.collapsed ? (
-                          <CaretRight aria-hidden="true" size={14} />
-                        ) : (
-                          <CaretDown aria-hidden="true" size={14} />
-                        )}
-                      </button>
-                    ) : null}
-                    <span
-                      className="board-zone__accent"
-                      aria-hidden="true"
-                      style={{
-                        backgroundColor:
-                          zoneColors.get(cell.zoneId) ?? automaticZoneColor(cell.statuses, schemeOptions),
-                      }}
-                    />
-                    <strong title={cell.statuses.join(", ")}>{unmapped ? t("board.unmapped") : cell.name}</strong>
-                    {unmapped && !blocked && <span className="visually-hidden">{t("board.unmappedIcon")}</span>}
-                    <span className="board-zone__count">
-                      {cell.wipLimit !== null ? `${wip} / ${cell.wipLimit}` : count}
-                    </span>
-                    {inlinePager && (
-                      <ColumnControls area={scrollArea} selected={cell.col - 1} count={layout.columns.length} />
-                    )}
-                    {canCreateOnBoard &&
-                    !hasLanes &&
-                    !unmapped &&
-                    column &&
-                    cell.colSpan === 1 &&
-                    cell.row + cell.rowSpan - 1 === layout.rows
-                      ? createButton(column)
-                      : null}
-                  </div>
-                  <ProcessHints
-                    targets={Object.values(schemes).flatMap((statuses) =>
-                      statuses
-                        .filter((status) => cell.statuses.includes(status.columnKey ?? status.name))
-                        .map((status) => ({ kind: "status" as const, targetId: status.id })),
-                    )}
-                  />
-                  {cell.status && waiting.has(cell.status) ? (
-                    <span className="board-zone__sub">{t("board.waiting")}</span>
-                  ) : null}
-                  {overLimit ? <span className="board-zone__sub">{t("board.wipOver")}</span> : null}
-                  {unmapped ? <span className="board-zone__sub">{cell.statuses.join(", ")}</span> : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        {headers.groups.length > 0 && headerRow(false)}
+        {headerRow(true)}
 
         {shown.length === 0 ? (
           <div className="board-empty" data-testid="onboarding-board-empty">

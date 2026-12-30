@@ -523,7 +523,7 @@ describe("ticket card", () => {
     expect(screen.getByRole("textbox", { name: "Описание" })).toHaveTextContent("Моя правка");
   });
 
-  test("a done move asks for an outcome; cancelling needs a reason", async () => {
+  test("a done move asks for an outcome and status alone cannot cancel", async () => {
     const calls = api({
       "POST /api/v1/tickets/AOS-7/transition": (init) => ({
         status: 200,
@@ -541,7 +541,24 @@ describe("ticket card", () => {
       statusId: "s-done",
       outcome: "done",
     });
-    expect(screen.getByLabelText("Причина отмены")).toBeRequired();
+    expect(screen.queryByRole("button", { name: "Закрыть без выполнения" })).not.toBeInTheDocument();
+  });
+  test("closing without completion requires a reason and offers editable presets", async () => {
+    api({
+      "GET /api/v1/tickets/AOS-7": () => ({
+        status: 200,
+        body: { ...ticket, permissions: { ...ticket.permissions, closeWithoutCompletion: true } },
+      }),
+    });
+    renderApp("/tickets/AOS-7");
+    await userEvent.click(await screen.findByRole("button", { name: "Закрыть без выполнения" }));
+    const reason = screen.getByLabelText("Причина закрытия");
+    expect(reason).toBeRequired();
+    expect(screen.getByRole("button", { name: "Закрыть карточку" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Дубликат" }));
+    await userEvent.type(reason, " AOS-8");
+    expect(reason).toHaveValue("Дубликат AOS-8");
+    expect(screen.getByRole("button", { name: "Закрыть карточку" })).toBeEnabled();
   });
 });
 
@@ -599,6 +616,40 @@ describe("comments and actions (YT-07)", () => {
     canEdit: true,
     canDelete: true,
   };
+  test("a reader can copy a link to a specific visible reply and can fall back to manual copy", async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const readOnly = { ...comment, canEdit: false, canDelete: false };
+      api({
+        "GET /api/v1/tickets/AOS-7": () => ({
+          status: 200,
+          body: {
+            ...ticket,
+            permissions: Object.fromEntries(Object.keys(ticket.permissions).map((key) => [key, false])),
+          },
+        }),
+        "GET /api/v1/tickets/AOS-7/comments": () => ({
+          status: 200,
+          body: {
+            items: [readOnly, { ...readOnly, id: "reply-2" }, { ...readOnly, id: "deleted", deleted: true, body: "" }],
+          },
+        }),
+      });
+      renderApp("/tickets/AOS-7");
+      const links = await screen.findAllByRole("button", { name: "Скопировать ссылку на комментарий" });
+      expect(links).toHaveLength(2);
+      const address = location.origin + "/tickets/AOS-7?tab=comments#comment-";
+      await userEvent.click(links[1]!);
+      expect(writeText).toHaveBeenCalledWith(address + "reply-2");
+      await userEvent.click(links[0]!);
+      expect(await screen.findByDisplayValue(address + "c1")).toHaveAttribute("readonly");
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
   const history = {
     items: [
       {

@@ -12,14 +12,15 @@ type Translate = (key: MessageKey, params?: Record<string, string | number>) => 
 /** A workflow hint, not a promise that all entry requirements have been met. */
 export function workflowStep(
   scheme: Pick<StatusScheme, "statuses" | "strictOrder">,
-  ticket: Pick<Ticket, "statusId" | "archived"> & { permissions: Pick<Ticket["permissions"], "status"> },
+  ticket: Pick<Ticket, "statusId" | "archived" | "outcome"> & { permissions: Pick<Ticket["permissions"], "status"> },
   t: Translate,
 ) {
   if (ticket.archived) return t("ticket.statusArchived");
   if (!ticket.permissions.status) return t("ticket.statusReadOnly");
   const index = scheme.statuses.findIndex((status) => status.id === ticket.statusId);
   if (index < 0) return t("ticket.noNext");
-  if (scheme.statuses[index]?.category === "done") return t("ticket.finished");
+  if (scheme.statuses[index]?.category === "done")
+    return ticket.outcome === CANCELLED_OUTCOME ? t("ticket.closedWithoutCompletion") : t("ticket.finished");
   const next = scheme.statuses
     .slice(index + 1)
     .find(

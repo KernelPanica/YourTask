@@ -4,12 +4,18 @@ import { Dialog, Input } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import "./ticket-facade.css";
 
-export const ticketAddress = (key: string) =>
-  new URL("/tickets/" + encodeURIComponent(key), window.location.origin).href;
+export function ticketAddress(key: string, commentId?: string) {
+  const url = new URL("/tickets/" + encodeURIComponent(key), window.location.origin);
+  if (commentId) {
+    url.searchParams.set("tab", "comments");
+    url.hash = "comment-" + encodeURIComponent(commentId);
+  }
+  return url.href;
+}
 
-export function ShareTicket({ ticketKey }: { ticketKey: string }) {
+export function ShareTicket({ ticketKey, commentId }: { ticketKey: string; commentId?: string }) {
   const { t, locale } = useI18n();
-  const label = (locale === "ru" ? "Поделиться" : "Share") + " · " + ticketKey;
+  const label = commentId ? t("comment.copyLink") : (locale === "ru" ? "Поделиться" : "Share") + " · " + ticketKey;
   const [feedback, setFeedback] = useState<"copied" | "manual" | null>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -20,7 +26,7 @@ export function ShareTicket({ ticketKey }: { ticketKey: string }) {
   }, [feedback]);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(ticketAddress(ticketKey));
+      await navigator.clipboard.writeText(ticketAddress(ticketKey, commentId));
       setFeedback("copied");
     } catch {
       setFeedback("manual");
@@ -54,7 +60,7 @@ export function ShareTicket({ ticketKey }: { ticketKey: string }) {
             label={t("ticket.copyLinkManually")}
             ref={input}
             readOnly
-            value={ticketAddress(ticketKey)}
+            value={ticketAddress(ticketKey, commentId)}
             onFocus={(e) => e.currentTarget.select()}
           />
         </Dialog>

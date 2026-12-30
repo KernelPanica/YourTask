@@ -56,7 +56,86 @@ function message(error: unknown, ru: boolean, saving: boolean) {
 export default function LinkDocumentPage() {
   const [params] = useSearchParams();
   const url = params.get("url") ?? "";
-  return <TargetPicker key={url} url={url} />;
+  return params.get("view") === "linked" ? <LinkedTickets key={url} url={url} /> : <TargetPicker key={url} url={url} />;
+}
+
+interface LinkedResult {
+  document: Targets["document"];
+  items: { key: string; title: string; space: string }[];
+  canLink: boolean;
+}
+
+/** The document opens a read view. Editing a link remains an explicit, separate action. */
+function LinkedTickets({ url }: { url: string }) {
+  const ru = useI18n().locale === "ru";
+  const linked = useQuery({
+    queryKey: ["wiki-link-targets", url, "linked", "read"],
+    queryFn: ({ signal }) =>
+      api<LinkedResult>(endpoint + "?" + new URLSearchParams({ url, view: "linked" }), { signal }),
+    enabled: !!url,
+    gcTime: 0,
+    refetchOnWindowFocus: "always",
+    retry: false,
+  });
+  const result = linked.isError || linked.isFetching ? undefined : linked.data;
+  return (
+    <section className="wiki-picker" aria-labelledby="wiki-linked-title">
+      <header>
+        <h1 id="wiki-linked-title">{ru ? "Связанные тикеты" : "Linked tickets"}</h1>
+        {result && (
+          <a className="wiki-picker-source" href={result.document.url} rel="noreferrer">
+            <StudioIcon name="FileText" size={18} />
+            <span>{result.document.title}</span>
+          </a>
+        )}
+      </header>
+      {!url || linked.isError ? (
+        <div className="wiki-picker-problem">
+          <Banner tone="error" title={message(linked.error ?? new ApiError(400, "validation_failed"), ru, false)} />
+          {url && (
+            <Button variant="secondary" onClick={() => void linked.refetch()}>
+              {ru ? "Повторить" : "Retry"}
+            </Button>
+          )}
+        </div>
+      ) : !result ? (
+        <p className="wiki-picker-problem" role="status">
+          {ru ? "Проверяем доступ…" : "Checking access…"}
+        </p>
+      ) : (
+        <div className="wiki-picker-list">
+          {result.items.length === 0 && (
+            <p>{ru ? "Нет доступных связанных тикетов." : "No linked tickets available."}</p>
+          )}
+          {result.items.map((item) => (
+            <div key={item.key} className="wiki-linked-ticket">
+              <Link to={"/tickets/" + encodeURIComponent(item.key)}>
+                <strong>{item.key}</strong> {item.title}
+              </Link>
+              <Link
+                to={"/spaces/" + encodeURIComponent(item.space) + "/tree?root=" + encodeURIComponent(item.key)}
+                aria-label={(ru ? "Ветка в дереве " : "View branch ") + item.key}
+              >
+                {ru ? "Ветка в дереве" : "View branch"}
+              </Link>
+            </div>
+          ))}
+        </div>
+      )}
+      {result && (
+        <footer>
+          <a className="wiki-picker-back" href={result.document.url} rel="noreferrer">
+            {ru ? "К документу" : "Back to document"}
+          </a>
+          {result.canLink && (
+            <Link className="ui-button ui-button--secondary" to={"?" + new URLSearchParams({ url })}>
+              {ru ? "Связать с задачей" : "Link to task"}
+            </Link>
+          )}
+        </footer>
+      )}
+    </section>
+  );
 }
 
 function TargetPicker({ url }: { url: string }) {

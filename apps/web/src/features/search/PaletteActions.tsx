@@ -1,10 +1,18 @@
+import { CloseWithoutCompletion } from "../tickets/CloseWithoutCompletion";
 import { requirementField, transitionRequirementText } from "../tickets/transitionRequirements";
 import { creationSpaces } from "../tickets/creation-spaces";
 import { CreateRecordForm, OptionPicker } from "@yourworkspace/ui";
 import { TicketTypeSelect } from "../tickets/TicketTypeSelect";
 import { ParentSuggestions, useParentSuggestions } from "../tickets/ParentSuggestions";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { CANCELLED_OUTCOME, canTransition, missingRequirements, reviewTarget, type Ticket } from "@yourtask/contracts";
+import {
+  CANCELLED_OUTCOME,
+  cancelTarget,
+  canTransition,
+  missingRequirements,
+  reviewTarget,
+  type Ticket,
+} from "@yourtask/contracts";
 import { ApiError } from "../../api/client";
 import { useAbsencePeople } from "../../api/absence";
 import {
@@ -17,7 +25,7 @@ import {
   useTicketTypes,
 } from "../../api/hooks";
 import { ErrorState, Loading } from "../../app/states";
-import { Button, Input, Select } from "../../components/ui";
+import { Button, Select } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { Notice, useErrorText } from "../directory/shared";
 import { AbsenceFields, type AbsenceDraft } from "../tickets/AbsenceFields";
@@ -231,7 +239,6 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
   const errorText = useErrorText();
   const [selected, setSelected] = useState("");
   const [outcome, setOutcome] = useState("");
-  const [reason, setReason] = useState("");
   const targets =
     scheme.data?.statuses.filter(
       (status) => status.id !== ticket.statusId && canTransition(scheme.data!, ticket.statusId, status.id),
@@ -245,9 +252,11 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
     ? missingRequirements(target, { ...ticket, outcome: target.category === "done" ? (chosenOutcome ?? null) : null })
     : [];
   const pending = transition.isPending || cancel.isPending;
-  const canCancel =
+  const cancellation =
+    ticket.permissions.closeWithoutCompletion &&
     typeKey?.toLowerCase() !== "absence" &&
-    scheme.data?.statuses.some((status) => status.category === "done" && status.outcomes.includes(CANCELLED_OUTCOME));
+    scheme.data &&
+    cancelTarget(scheme.data);
   const fieldName = (key: string) => fields.data?.items.find((field) => field.key === key)?.name ?? key;
   const requirementText = (field: string, fallback: string) =>
     transitionRequirementText(field, fallback, t, fieldName, ticket);
@@ -346,33 +355,18 @@ function StatusAction({ ticket, onDone }: { ticket: Ticket; onDone: Props["onDon
       ) : (
         <p role="status">{t("palette.noTransitions")}</p>
       )}
-      {canCancel ? (
-        <form
-          className="form-stack"
-          aria-label={t("ticket.cancel")}
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!pending && reason.trim())
-              cancel.mutate(
-                { version: ticket.version, reason: reason.trim() },
-                { onSuccess: (updated) => onDone(updated, false) },
-              );
-          }}
-        >
-          <Input
-            label={t("ticket.cancelReason")}
-            autoFocus={!target}
-            required
-            maxLength={1000}
-            disabled={pending}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-          />
-          <Notice error={cancel.isError ? errorText(cancel.error) : null} onDismiss={() => cancel.reset()} />
-          <Button type="submit" variant="danger" disabled={pending || !reason.trim()} loading={cancel.isPending}>
-            {t("ticket.cancel")}
-          </Button>
-        </form>
+      {cancellation ? (
+        <CloseWithoutCompletion
+          ticket={ticket}
+          destination={cancellation.name}
+          pending={pending}
+          error={cancel.error}
+          reset={cancel.reset}
+          fieldName={fieldName}
+          submit={(reason) =>
+            cancel.mutate({ version: ticket.version, reason }, { onSuccess: (updated) => onDone(updated, false) })
+          }
+        />
       ) : null}
     </div>
   );

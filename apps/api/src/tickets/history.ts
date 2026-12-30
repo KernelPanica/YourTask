@@ -111,6 +111,7 @@ export function historyService(db: Database) {
   }
 
   const service = {
+    fieldText,
     /** Статус в журнале: id, имя и категория снимком. */
     statusValue: status,
     /** Что изменилось между двумя состояниями тикета; before = null — тикет только что создан. */

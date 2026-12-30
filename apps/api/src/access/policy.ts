@@ -1,6 +1,7 @@
 import { requireActiveSpace } from "../spaces/lifecycle-state.js";
 import {
   mergeRights,
+  starterRights,
   roleRank,
   RIGHTS,
   WORKING_RIGHTS,
@@ -72,9 +73,11 @@ function managesSpaceRoles(rights: ProfileRights) {
 }
 
 /** Describe the legacy capability of built-in profiles. Do not write it into grants. */
-export function profileCapabilities(rights: ProfileRights, system: boolean): ProfileRights {
+export function profileCapabilities(rights: ProfileRights, systemKey: string | null): ProfileRights {
+  // The SSO-only superadmin already has all actions at runtime, even on an older database.
+  if (systemKey === "superadmin") return starterRights("superadmin");
   if (
-    system &&
+    systemKey !== null &&
     rights.archive === undefined &&
     rights.edit?.includes("all") &&
     rights.status?.includes("all") &&

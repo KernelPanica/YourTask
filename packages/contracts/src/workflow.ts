@@ -7,7 +7,7 @@ import type { FieldValue } from "./ticket-types.js";
 export const STATUS_CATEGORIES = ["queue", "in_progress", "done"] as const;
 export type StatusCategory = (typeof STATUS_CATEGORIES)[number];
 
-/** Исход «отменено» есть у каждого типа: отмена доступна из любого статуса. */
+/** Общий для всех типов исход закрытия без выполнения. */
 export const CANCELLED_OUTCOME = "cancelled";
 
 export interface Outcome {
@@ -25,9 +25,9 @@ export type ResponsibleRole = (typeof RESPONSIBLE_ROLES)[number];
 
 /** Что должно быть заполнено на входе в статус. */
 export type EntryRequirement =
-  | { kind: "field"; fieldKey: string }
-  | { kind: "people"; role: "assignees" | "customer" | "tester" }
-  | { kind: "description" }
+  | { kind: "field"; fieldKey: string; allowEmptyOnCancel?: boolean }
+  | { kind: "people"; role: "assignees" | "customer" | "tester"; allowEmptyOnCancel?: boolean }
+  | { kind: "description"; allowEmptyOnCancel?: boolean }
   | { kind: "checklist_done" }
   | { kind: "checklist_present" }
   | { kind: "goal_or_milestone" }
@@ -46,6 +46,12 @@ export type EntryRequirement =
       fieldsEqual?: Record<string, FieldValue>;
     }
   | { kind: "comment"; role: "assignees" | "tester"; outcome?: string };
+
+export function isCancellableField(
+  item: EntryRequirement,
+): item is Extract<EntryRequirement, { kind: "field" | "people" | "description" }> {
+  return item.kind === "field" || item.kind === "people" || item.kind === "description";
+}
 
 export interface WorkflowStatus {
   id: string;
@@ -144,6 +150,20 @@ export function canTransition(scheme: Pick<StatusScheme, "strictOrder" | "status
 /** Куда ведёт отмена: первый завершённый статус, где разрешён исход «отменено». */
 export function cancelTarget(scheme: Pick<StatusScheme, "statuses">) {
   return scheme.statuses.find((status) => status.category === "done" && status.outcomes.includes(CANCELLED_OUTCOME));
+}
+
+/** Apply only to the base scheme. Conditional rules are added afterwards and remain binding. */
+export function cancellationRequirements(target: WorkflowStatus): WorkflowStatus {
+  return {
+    ...target,
+    requirements: target.requirements.filter((item) => {
+      if (isCancellableField(item)) return !item.allowEmptyOnCancel;
+      // Proof of completed work is not a prerequisite for cancelling it.
+      if (item.kind === "checklist_done" || item.kind === "tester_if_required") return false;
+      if (item.kind === "comment") return item.outcome === CANCELLED_OUTCOME;
+      return true;
+    }),
+  };
 }
 
 /** Тикет глазами проверки входа в статус. */

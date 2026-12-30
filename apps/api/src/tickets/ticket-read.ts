@@ -379,6 +379,9 @@ export function ticketReadService(
     if (Object.keys(bindings).length) ticket.documentBindings = bindings;
     const spaceRights = await access.spaceRights(viewer, item.space_id, ctx);
     const can = (right: Right) => rights.rights.has(right);
+    const managedBug = Boolean(
+      await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id=? AND feature_id IS NOT NULL").get(ticket.id),
+    );
     ticket.permissions = {
       bulk: can("bulk"),
       comment: can("comment"),
@@ -388,6 +391,12 @@ export function ticketReadService(
       editTeam: Boolean(rights.editTeam && !masked.has("team")),
       ...(!rights.editTeam && !masked.has("team") && rights.firstTeam ? { firstTeam: rights.firstTeam } : {}),
       status: item.archived_at === null && can("status"),
+      closeWithoutCompletion:
+        item.archived_at === null &&
+        item.outcome === null &&
+        !managedBug &&
+        can("status") &&
+        can("close_without_completion"),
       assign: can("assign"),
       dates: can("dates"),
       move: can("move"),
@@ -400,11 +409,7 @@ export function ticketReadService(
     // Resolve against the stored team and stream before applying the viewer's field mask.
     await projectFeatureOwner(db, ticket, personRef);
     const workflow = await workflowTypeBindings(db, ticket.typeId);
-    ticket.reworkAvailable =
-      workflow.config.feature ||
-      Boolean(
-        await db.prepare("SELECT 1 FROM ticket_rework WHERE ticket_id=? AND feature_id IS NOT NULL").get(ticket.id),
-      );
+    ticket.reworkAvailable = workflow.config.feature || managedBug;
     const { key: reviewKey, state } = await reviewForWorkflow(db, ticket, workflow.config);
     if (reviewKey && !masked.has(reviewKey) && !masked.has("values") && !masked.has(`values.${reviewKey}`))
       ticket.workflowReview = state;

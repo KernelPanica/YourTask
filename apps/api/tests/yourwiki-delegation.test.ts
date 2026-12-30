@@ -1,7 +1,7 @@
 import { IdentityProviderError } from "../src/auth/provider.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { OidcYourSpace } from "../src/auth/oidc-provider.js";
-import { SignInAgainError, YourWikiApi } from "../src/integrations/yourwiki.js";
+import { SignInAgainError, WikiSecondFactorError, YourWikiApi } from "../src/integrations/yourwiki.js";
 import { loadConfig } from "../src/config.js";
 
 const issuer = "https://space.example";
@@ -125,6 +125,22 @@ test("config separates stable public Wiki URL and internal API URL with OIDC cli
   expect(() => loadConfig({ ...env, YOURTASK_YOURSPACE_CLIENT_ID: "other" })).toThrow(/yourtask/);
   expect(() => loadConfig({ ...env, YOURTASK_YOURWIKI_API_URL: "http://internal.example" })).toThrow(/HTTPS/);
   expect(() => loadConfig({ ...env, YOURTASK_YOURWIKI_API_URL: "https://user:pass@wiki.example" })).toThrow(/password/);
+});
+
+test("a specific Wiki MFA requirement is distinguishable from unavailable search", async () => {
+  const send = vi.fn(
+    async () =>
+      new Response(null, {
+        status: 401,
+        headers: { "www-authenticate": 'Bearer error="insufficient_user_authentication", acr_values="mfa"' },
+      }),
+  );
+  vi.stubGlobal("fetch", send);
+  const wiki = new YourWikiApi("https://wiki.example", 3000, { accessToken: async () => "delegated" });
+  await expect(wiki.search("document", { token: "ordinary", subject: "a" })).rejects.toBeInstanceOf(
+    WikiSecondFactorError,
+  );
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 test("Wiki rejections never retry with the ordinary session token", async () => {

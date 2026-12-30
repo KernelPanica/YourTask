@@ -43,7 +43,7 @@ export function BoardLane({
   const target = creationTarget(lane, mode);
   const unique = new Set(lane.cards.map((entry) => entry.card.id)).size;
   return (
-    <section aria-label={lane.title || name} className="board-lane" key={lane.id}>
+    <section aria-label={lane.title || name} className="board-lane" key={lane.id} style={{ minWidth: grid.minWidth }}>
       {lane.id !== "all" ? (
         <h2 className="board-lane__title">
           <button

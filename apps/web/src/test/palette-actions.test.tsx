@@ -259,9 +259,9 @@ describe("palette inline actions", () => {
 
   test("cancelling requires and sends a reason", async () => {
     const calls = api({ "POST /api/v1/tickets/AOS-1/cancel": () => ({ status: 200, body: ticket }) });
-    const onDone = mount("status");
-    const reason = await screen.findByLabelText("Reason for cancelling");
-    const cancel = screen.getByRole("button", { name: "Cancel ticket" });
+    const onDone = mount("status", { ...ticket, permissions: { ...ticket.permissions, closeWithoutCompletion: true } });
+    const reason = await screen.findByLabelText("Reason for closing");
+    const cancel = screen.getByRole("button", { name: "Close ticket" });
     expect(cancel).toBeDisabled();
     await userEvent.type(reason, "  No longer needed  ");
     await userEvent.click(cancel);
@@ -270,5 +270,12 @@ describe("palette inline actions", () => {
       version: 7,
       reason: "No longer needed",
     });
+  });
+
+  test("a status grant alone does not offer cancellation in the palette", async () => {
+    api();
+    mount("status");
+    await screen.findByRole("button", { name: "Move" });
+    expect(screen.queryByLabelText("Reason for closing")).not.toBeInTheDocument();
   });
 });

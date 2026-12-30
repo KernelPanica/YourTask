@@ -69,6 +69,27 @@ export function readDescriptionSection(description: string, heading: string): st
     .join("\n")
     .trim();
 }
+/** Render the remaining prose when template fields are displayed separately.
+ * Keep manually edited sections when their stored value differs. */
+export function descriptionWithoutFields(
+  description: string,
+  rendered: readonly { heading: string; text: string }[],
+): string {
+  const lines = description.split(/\r?\n/);
+  for (const { heading, text } of rendered) {
+    const range = sectionRange(lines, heading);
+    if (!range) continue;
+    if (
+      lines
+        .slice(range.start + 1, range.end)
+        .join("\n")
+        .trim() === text.trim()
+    )
+      lines.splice(range.start, range.end - range.start);
+  }
+  return lines.join("\n").trim();
+}
+
 export function writeDescriptionSection(description: string, heading: string, value: string): string {
   const lines = description.split(/\r?\n/);
   const range = sectionRange(lines, heading);

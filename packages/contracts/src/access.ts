@@ -12,6 +12,7 @@ export const RIGHTS = [
   "create",
   "edit",
   "status",
+  "close_without_completion",
   "archive",
   "assign",
   "dates",
@@ -234,6 +235,7 @@ export type TicketPermissions = Record<
   bulk?: boolean;
   attach?: boolean;
   archive?: boolean;
+  closeWithoutCompletion?: boolean;
   frozen?: boolean;
   editTeam?: boolean;
   firstTeam?: "all" | string[];
@@ -261,9 +263,10 @@ export const WORKING_RIGHTS = [
   "assign",
   "dates",
   "archive",
+  "close_without_completion",
 ] as const;
 const projectRights: Right[] = [
-  ...WORKING_RIGHTS.filter((right) => right !== "archive"),
+  ...WORKING_RIGHTS.filter((right) => right !== "archive" && right !== "close_without_completion"),
   "move",
   "trash",
   "bulk",
@@ -303,6 +306,7 @@ const managedTicketActions = new Set<Right>([
   "comment",
   "attach",
   "status",
+  "close_without_completion",
   "create",
   "edit",
   "assign",

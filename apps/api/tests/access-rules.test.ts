@@ -91,8 +91,10 @@ describe("space roles and legacy scopes", () => {
     for (const row of rows) {
       const saved = JSON.parse(row.rights);
       expect(saved, row.key).not.toHaveProperty("archive");
-      expect(profileCapabilities(saved, true), row.key).toEqual(starterRights(row.key));
-      expect(profileCapabilities(saved, false), row.key).toEqual(saved);
+      expect(saved, row.key).not.toHaveProperty("close_without_completion");
+      expect(profileCapabilities(saved, row.key), row.key).toEqual(starterRights(row.key));
+      expect(profileCapabilities(saved, null), row.key).toEqual(saved);
+      if (row.key !== "superadmin") expect(starterRights(row.key)).not.toHaveProperty("close_without_completion");
     }
     await db.close();
   });

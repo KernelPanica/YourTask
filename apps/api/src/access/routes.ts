@@ -140,7 +140,7 @@ export const accessRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { 
       id: row.id,
       key: row.key,
       name: row.name,
-      rights: profileCapabilities(json<ProfileRights>(row.rights, {}), row.is_system === 1),
+      rights: profileCapabilities(json<ProfileRights>(row.rights, {}), row.is_system === 1 ? row.key : null),
       system: row.is_system === 1,
       baseRank: row.base_rank,
       grants: row.grants,

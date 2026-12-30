@@ -89,6 +89,12 @@ async function exerciseCompletion(singleTagged?: string) {
   };
   expect(await readiness()).toContain("linked_complete");
   expect((await send(admin, "POST", `/api/v1/tickets/${release.key}/transition`, transition)).statusCode).toBe(422);
+  const cancelled = await send(admin, "POST", `/api/v1/tickets/${release.key}/cancel`, {
+    version: current.version,
+    reason: "Неактуально",
+  });
+  expect(cancelled.statusCode, cancelled.body).toBe(422);
+  expect(cancelled.json().errors).toContainEqual(expect.objectContaining({ field: "linked_complete" }));
   const work = await create(task.id);
   await app.db
     .prepare("INSERT INTO ticket_links(id,from_id,to_id,type_id,created_by,created_at) VALUES(?,?,?,?,?,?)")

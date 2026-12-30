@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Board, Space, Ticket, TicketType } from "@yourtask/contracts";
-import { readDescriptionSection, writeDescriptionSection } from "@yourtask/contracts";
+import { descriptionWithoutFields, readDescriptionSection, writeDescriptionSection } from "@yourtask/contracts";
 import { createTestApp, csrf, signIn, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -201,4 +201,14 @@ test("space and board creation persist descriptions and keep template defaults w
       expect((await post(url, { ...base, description: invalid })).statusCode).toBe(400);
     }
   }
+});
+
+test("the full roadmap card renders each template field once and preserves user-authored Markdown", () => {
+  const block = "A memo\n\n```md\n## Scope\nvisible\n```";
+  const source = block + "\n\n## Scope\n\nvisible\n\n## Notes\n\nkeep this";
+  expect(descriptionWithoutFields(source, [{ heading: "Scope", text: "visible" }])).toBe(
+    block + "\n\n## Notes\n\nkeep this",
+  );
+  expect(descriptionWithoutFields(source, [{ heading: "Scope", text: "new" }])).toBe(source);
+  expect(descriptionWithoutFields(source, [])).toBe(source);
 });

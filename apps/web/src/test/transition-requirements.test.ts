@@ -33,10 +33,13 @@ describe("transition requirement wording", () => {
         step("Ready", "done", ["done"]),
       ],
     };
-    const card = { statusId: "Start", archived: null, permissions: { status: true } };
+    const card = { statusId: "Start", archived: null, outcome: null, permissions: { status: true } };
     expect(workflowStep(scheme, card, t)).toContain("Review");
     expect(workflowStep({ ...scheme, strictOrder: true }, card, t)).toBe(t("ticket.noNext"));
     expect(workflowStep(scheme, { ...card, statusId: "Ready" }, t)).toBe(t("ticket.finished"));
+    expect(workflowStep(scheme, { ...card, statusId: "Cancelled", outcome: "cancelled" }, t)).toBe(
+      t("ticket.closedWithoutCompletion"),
+    );
     expect(workflowStep(scheme, { ...card, statusId: "retired" }, t)).toBe(t("ticket.noNext"));
     expect(
       workflowStep(scheme, { ...card, archived: { reason: "postponed", at: "2026-01-01T00:00:00.000Z" } }, t),

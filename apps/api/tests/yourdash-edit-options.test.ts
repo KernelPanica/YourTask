@@ -118,6 +118,25 @@ test("roadmap field commands preserve ordinary validators, masks, scope and opti
   expect(masked.statusCode, masked.body).toBe(200);
   expect(masked.json()).not.toHaveProperty("planning");
   expect(masked.json().values).not.toHaveProperty("estimate_days");
+  expect((await f.read("tickets/" + ticket.key + "/assignees", "ys-test-ben")).statusCode).toBe(403);
+  const cells = await f.read("planning-columns?keys=" + ticket.key, "ys-test-ben");
+  expect(cells.statusCode, cells.body).toBe(200);
+  expect(cells.body).not.toContain("estimate_days");
+  const card = await f.read("tickets/" + ticket.key + "/card", "ys-test-ben");
+  expect(card.statusCode, card.body).toBe(200);
+  expect(card.json().fields.map((field: { key: string }) => field.key)).not.toContain("estimate_days");
+  for (const change of [
+    { action: "title", title: "Blocked" },
+    { action: "priority", priority: "high" },
+    { action: "comment", body: "Blocked" },
+  ]) {
+    const response = await f.command(
+      { ...change, key: ticket.key, version: current.version },
+      "work:write",
+      "ys-test-ben",
+    );
+    expect(response.statusCode, response.body).toBe(403);
+  }
   expect(
     (
       await f.command(
@@ -128,6 +147,58 @@ test("roadmap field commands preserve ordinary validators, masks, scope and opti
     ).statusCode,
   ).toBe(403);
   expect((await f.get(ticket.key)).values.estimate_days).toBe(2.5);
+});
+test("inline changes and discussion use the normal ticket, history, validation and version checks", async () => {
+  const f = await fixture();
+  const item = await f.create("Gantt inline");
+  const { key } = item;
+  const initial = { key, version: item.version };
+  const title = await f.command({ ...initial, action: "title", title: "Updated in Dash" });
+  expect(title.statusCode, title.body).toBe(200);
+  expect((await f.get(key)).title).toBe("Updated in Dash");
+  const stale = await f.command({ ...initial, action: "priority", priority: "high" });
+  expect(stale.statusCode, stale.body).toBe(409);
+  const next = { key, version: title.json().version };
+  expect((await f.command({ ...next, action: "priority", priority: "urgent" })).statusCode).toBe(400);
+  expect((await f.command({ ...next, action: "title", title: "    " })).statusCode).toBe(400);
+  const priority = await f.command({ ...next, action: "priority", priority: "high" });
+  expect(priority.statusCode, priority.body).toBe(200);
+  expect((await f.get(key)).priority).toBe("high");
+  const comment = { key, version: priority.json().version, action: "comment", body: "Комментарий из Ганта" };
+  expect((await f.command(comment, "work:read")).statusCode).toBe(401);
+  expect((await f.command({ ...comment, version: 1 })).statusCode).toBe(409);
+  expect((await f.command({ ...comment, body: "   " })).statusCode).toBe(400);
+  const written = await f.command(comment);
+  expect(written.statusCode, written.body).toBe(200);
+  const card = await f.read("tickets/" + key + "/card");
+  expect(card.statusCode, card.body).toBe(200);
+  expect(card.json()).toMatchObject({
+    key,
+    title: "Updated in Dash",
+    priority: "high",
+    comments: [{ body: comment.body, id: written.json().id }],
+    attachments: [],
+    checklist: [],
+  });
+  const ordinary = await f.admin.request("GET", "/api/v1/tickets/" + key + "/comments");
+  expect(ordinary.json().items).toMatchObject([{ body: comment.body, id: written.json().id }]);
+  const candidates = await f.read("tickets/" + key + "/assignees");
+  expect(candidates.statusCode, candidates.body).toBe(200);
+  expect(candidates.json().items.length).toBeGreaterThan(0);
+  for (const candidate of candidates.json().items) expect(Object.keys(candidate).sort()).toEqual(["id", "name"]);
+  const columns = await f.read("planning-columns?keys=" + key + ",AOS-99999");
+  expect(columns.statusCode, columns.body).toBe(200);
+  expect(columns.json().items).toHaveLength(1);
+  expect(columns.json().items[0].fields).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ key: "due_date" }),
+      expect.objectContaining({ kind: "estimate" }),
+    ]),
+  );
+  expect((await f.read("planning-columns?keys=" + Array(51).fill(key).join(","))).statusCode).toBe(400);
+  const history = await f.read("tickets/" + key + "/history");
+  expect(history.body).toContain("Updated in Dash");
+  expect(history.body).toContain("priority");
 });
 test("the first-team chooser contains only an eligible PM team and no unrelated edit options", async () => {
   const f = await fixture();
@@ -218,6 +289,24 @@ test("roadmap status uses ordinary DoD and move replaces only the selected branc
   expect(movedStatus.statusCode, movedStatus.body).toBe(200);
   expect((await f.get(simple.key)).statusId).toBe(target.id);
 });
+test("AOS-5230: closing without completion contributes neither a delivery nor a completion date to Dash", async () => {
+  const f = await fixture();
+  const ticket = await f.create("Cancelled planning work");
+  await f.send("POST", "/api/v1/tickets/" + ticket.key + "/cancel", {
+    version: ticket.version,
+    reason: "Неактуально",
+  });
+  const q = encodeURIComponent("key = " + ticket.key);
+  const response = await f.read("activity-tickets?view=status&q=" + q);
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json().items).toMatchObject([
+    { key: ticket.key, status: { reportIncluded: false, wipIncluded: false } },
+  ]);
+  const roadmap = await f.read("tickets?q=" + q);
+  expect(roadmap.statusCode, roadmap.body).toBe(200);
+  expect(roadmap.json().items[0].timeline.observedEnd).toBeNull();
+});
+
 test("timeline fact end is latest completion only for currently done noncancelled work", async () => {
   const f = await fixture();
   const ticket = await f.create("Synthetic reopened history");
