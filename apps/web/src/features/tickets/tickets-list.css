@@ -9,7 +9,7 @@
 .studio-ticket-list-head,
 .studio-ticket-list .ticket-card {
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr) 132px minmax(130px, 190px) 90px;
+  grid-template-columns: 180px minmax(0, 1fr) 132px minmax(130px, 190px) 90px;
   gap: 16px;
   align-items: center;
 }

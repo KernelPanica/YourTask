@@ -28,12 +28,17 @@ async function login(page: Page, name: string) {
   await api(page, "PATCH", "/api/v1/me", { locale: "en" });
 }
 const shared = (page: Page) => page.getByRole("region", { name: "Shared board filters", exact: true });
+const editorFor = (page: Page) => page.getByRole("dialog", { name: "New shared filter" });
+async function newFilter(page: Page) {
+  await shared(page).getByRole("button", { name: "Shared filters", exact: true }).click();
+  await shared(page).getByRole("button", { name: "New filter", exact: true }).click();
+}
 const keys = (page: Page) =>
   page
     .locator("[data-board-key]")
     .evaluateAll((nodes) => [...new Set(nodes.map((n) => n.getAttribute("data-board-key")))].sort());
 async function condition(page: Page, field: string, operator?: string, value?: string) {
-  const editor = shared(page);
+  const editor = editorFor(page);
   await editor.getByRole("button", { name: "condition", exact: true }).click();
   const form = editor.getByRole("group", { name: "Condition", exact: true });
   await form.getByLabel("Field", { exact: true }).selectOption(field);
@@ -134,20 +139,20 @@ test("ST18 combined PM/member board selection, two teams, streams, due, shared/r
           .map((c) => c.key)
           .sort(),
       );
-    await shared(pm!).getByText("Manage shared filters", { exact: true }).click();
-    await shared(pm!).getByLabel("Shared filter name", { exact: true }).fill("Two FTs release selection");
+    await newFilter(pm!);
+    await editorFor(pm!).getByLabel("Shared filter name", { exact: true }).fill("Two FTs release selection");
     await condition(pm!, "team", "in", "FILTERFTONE, FILTERFTTWO");
     await condition(pm!, "type", "=", "Story");
     await condition(pm!, "due", "<=", "2030-01-31");
     await condition(pm!, "stream", "in", "FILTERGUILDONE, FILTERGUILDTWO");
-    await shared(pm!).getByRole("button", { name: "Text", exact: true }).click();
-    const query = await shared(pm!).getByLabel("TQL query", { exact: true }).inputValue();
+    await editorFor(pm!).getByRole("button", { name: "Text", exact: true }).click();
+    const query = await editorFor(pm!).getByLabel("TQL query", { exact: true }).inputValue();
     expect(query).toContain("team in (FILTERFTONE, FILTERFTTWO)");
     expect(query).toContain("stream in (FILTERGUILDONE, FILTERGUILDTWO)");
-    await shared(pm!).getByText("TQL reference", { exact: true }).click();
-    await expect(shared(pm!).getByText("aged() or overloaded()", { exact: true })).toBeVisible();
-    await shared(pm!).getByText("TQL reference", { exact: true }).click();
-    await shared(pm!).getByRole("button", { name: "Create shared filter", exact: true }).click();
+    await editorFor(pm!).getByText("TQL reference", { exact: true }).click();
+    await expect(editorFor(pm!).getByText("aged() or overloaded()", { exact: true })).toBeVisible();
+    await editorFor(pm!).getByText("TQL reference", { exact: true }).click();
+    await editorFor(pm!).getByRole("button", { name: "Create shared filter", exact: true }).click();
     const filter = shared(member!).getByRole("button", { name: "Two FTs release selection", exact: true });
     await expect(filter).toBeVisible({ timeout: 20000 });
     await filter.click();
@@ -227,13 +232,11 @@ test("ST18 combined PM/member board selection, two teams, streams, due, shared/r
           .map((card) => card.key)
           .sort(),
       );
-    const manage = shared(pm!).locator("details").first();
-    if (!(await manage.evaluate((el) => (el as HTMLDetailsElement).open)))
-      await shared(pm!).getByText("Manage shared filters", { exact: true }).click();
-    await shared(pm!).getByRole("button", { name: "Text", exact: true }).click();
-    await shared(pm!).getByLabel("TQL query", { exact: true }).fill("staus = Done");
-    await expect(shared(pm!).getByRole("alert")).toContainText("status");
-    await expect(shared(pm!).getByRole("alert").locator("mark")).toHaveText("staus");
+    await newFilter(pm!);
+    await editorFor(pm!).getByRole("button", { name: "Text", exact: true }).click();
+    await editorFor(pm!).getByLabel("TQL query", { exact: true }).fill("staus = Done");
+    await expect(editorFor(pm!).getByRole("alert")).toContainText("status");
+    await expect(editorFor(pm!).getByRole("alert").locator("mark")).toHaveText("staus");
     await member!.keyboard.press("Control+k");
     const palette = member!.getByRole("dialog", { name: "Command line", exact: true });
     await palette.getByLabel("Search or command", { exact: true }).fill(cards[0]!.key);

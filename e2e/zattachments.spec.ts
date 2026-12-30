@@ -42,11 +42,8 @@ test("a video and a screenshot are attached and inserted into the description; a
   await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
   await page.getByRole("link", { name: "Открыть тикет" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Камера дёргается при переключении" })).toBeVisible();
-  await page
-    .locator("summary")
-    .filter({ hasText: /^Вложения$/ })
-    .click();
-  await expect(page.getByText("Прикрепить файл", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Вложения", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Прикрепить файл", exact: true })).toBeVisible();
 
   // Большое видео: связь рвётся на второй части — загрузка продолжается с места обрыва.
   let broken = false;
@@ -121,11 +118,8 @@ test("a long document attachment fits its row at mobile and desktop widths", asy
   await page.getByRole("dialog").getByRole("button", { name: "Создать тикет" }).click();
   await page.getByRole("link", { name: "Открыть тикет" }).click();
 
-  await page
-    .locator("summary")
-    .filter({ hasText: /^Вложения$/ })
-    .click();
-  await expect(page.getByText("Прикрепить файл", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Вложения", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Прикрепить файл", exact: true })).toBeVisible();
   const name = "YourSpace_Комплексная_стабилизация_и_развитие_длинного_проекта.txt";
   await page.getByLabel("Прикрепить файл").setInputFiles({
     name,

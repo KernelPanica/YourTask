@@ -52,10 +52,7 @@ test("ST13 real playable video resumes the same upload after a connection loss; 
   await page.getByRole("link", { name: "Открыть тикет", exact: true }).click();
   await expect(page.getByRole("heading", { name: "ST13 synthetic interrupted video", level: 1 })).toBeVisible();
   const key = new URL(page.url()).pathname.split("/").at(-1)!;
-  await page
-    .locator("summary")
-    .filter({ hasText: /^Вложения$/ })
-    .click();
+  await expect(page.getByRole("region", { name: "Вложения", exact: true })).toBeVisible();
   const input = page.getByLabel("Прикрепить файл", { exact: true });
   await expect(input).toBeAttached();
   let broken = false,

@@ -50,14 +50,13 @@ test("AOS-5230: a manual owner is retained without an assignee, then follows the
   );
   const owner = people.items.find((p) => p.catalog?.username === "ben")!;
   await page.goto(path);
-  const form = page.locator(".ticket-properties-grid > form");
+  const form = page.locator(".ticket-properties-grid");
   const row = form.locator("summary").filter({ hasText: "Владелец фичи" });
   await row.click();
-  await form.getByLabel("Владелец фичи", { exact: true }).selectOption(owner.id);
   const saved = page.waitForResponse(
     (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api/v1" + path,
   );
-  await form.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await form.getByLabel("Владелец фичи", { exact: true }).selectOption(owner.id);
   expect((await saved).status()).toBe(200);
   await page.reload();
   await expect(row).toContainText(owner.name);
@@ -67,16 +66,16 @@ test("AOS-5230: a manual owner is retained without an assignee, then follows the
   const assignee = people.items.find((p) => p.catalog?.username === "anna")!;
   const picker = form.locator('[data-transition-editor="assignees"]');
   await picker.locator("summary").click();
-  await picker.getByRole("checkbox", { name: assignee.name, exact: false }).check();
-  await picker.locator("summary").click();
+  await picker.getByRole("searchbox").fill(assignee.name);
+  await picker.getByRole("option", { name: assignee.name, exact: false }).click();
   const ownerDisplay = form.locator(".ticket-property").filter({ hasText: "Владелец фичи" });
-  await expect(ownerDisplay).toContainText(assignee.name);
-  await expect(row).toHaveCount(0);
   const reassigned = page.waitForResponse(
     (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api/v1" + path,
   );
   await form.getByRole("button", { name: "Сохранить", exact: true }).click();
   const response = await reassigned;
+  await expect(ownerDisplay).toContainText(assignee.name);
+  await expect(row).toHaveCount(0);
   expect(response.status()).toBe(200);
   expect(response.request().postDataJSON().people).toEqual({ assigneeIds: [assignee.id] });
   await page.reload();

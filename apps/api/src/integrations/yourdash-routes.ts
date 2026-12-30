@@ -176,7 +176,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
         (request.query as { boardId?: string }).boardId,
       ),
   );
-  app.get<{ Querystring: { q?: string; from: string; to: string } }>(
+  app.get<{ Querystring: { q?: string; from: string; to: string; spaceId?: string } }>(
     "/api/v1/integrations/yourdash/workload",
     {
       schema: {
@@ -186,6 +186,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
           required: ["from", "to"],
           properties: {
             q: { type: "string", maxLength: 4000 },
+            spaceId: { type: "string", minLength: 1, maxLength: 128 },
             from: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
             to: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
           },
@@ -207,6 +208,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
           to,
           signal: controller.signal,
           workloadCapacity,
+          ...(request.query.spaceId ? { spaceId: request.query.spaceId } : {}),
           ...(coreSpaceId ? { coreSpaceId } : {}),
         });
       } catch (error) {
@@ -345,12 +347,14 @@ export const yourDashRoutes: FastifyPluginAsync<{
       const marks = ids.map(() => "?").join(",");
       const rows = (await db
         .prepare(
-          `SELECT t.id, t.start_date, t.end_date, t.history_incomplete, t.outcome, s.category AS status_category, s.name AS status_name
+          `SELECT t.id, t.version, t.archived_at, t.start_date, t.end_date, t.history_incomplete, t.outcome, s.category AS status_category, s.name AS status_name
          FROM tickets t JOIN scheme_statuses s ON s.id = t.status_id
          WHERE t.id IN (${marks})`,
         )
         .all(...ids)) as {
         id: string;
+        version: number;
+        archived_at: number | null;
         start_date: string | null;
         end_date: string | null;
         history_incomplete: number;
@@ -403,6 +407,13 @@ export const yourDashRoutes: FastifyPluginAsync<{
           return {
             ...item,
             timeline: {
+              version: row?.version,
+              canSchedule:
+                row?.archived_at === null &&
+                !!access.get(item.id)?.rights.has("dates") &&
+                !masks.get(item.id)?.has("startDate") &&
+                !masks.get(item.id)?.has("endDate") &&
+                !isAbsenceType(item.typeId),
               dimensions: dimensions.get(item.id),
               ...(risks.has(item.id) ? { absenceRisk: true } : {}),
               statusName: row?.status_name ?? null,
@@ -427,7 +438,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
       spaces: await editing.spaces(viewer),
       types: (await typeService(db).list(viewer))
         .filter((type) => type.creationEnabled !== false)
-        .map(({ id, name }) => ({ id, name })),
+        .map(({ id, name, templates }) => ({ id, name, templates })),
       links: (await linkService(db, tickets).types(viewer)).map(({ id, name }) => ({ id, name })),
     };
   });
@@ -446,9 +457,27 @@ export const yourDashRoutes: FastifyPluginAsync<{
     | { action: "assign"; key: string; version: number; assigneeIds: string[] }
     | { action: "parent" | "parent-remove"; key: string; parentKey: string }
     | { action: "order"; key: string; parentKey: string | null; beforeKey: string | null }
-    | { action: "dependency"; key: string; targetKey: string; typeId?: string }
+    | { action: "dependency"; key: string; targetKey: string; typeId?: string; direction?: "in" | "out" }
+    | {
+        action: "dependency-update";
+        key: string;
+        version: number;
+        linkId: string;
+        typeId: string;
+        direction: "in" | "out";
+        previousTypeId: string;
+        previousDirection: "in" | "out";
+      }
     | { action: "dependency-remove"; key: string; linkId: string }
-    | { action: "create"; spaceId: string; typeId: string; title: string; parentKey?: string; childKey?: string };
+    | {
+        action: "create";
+        spaceId: string;
+        typeId: string;
+        templateId?: string;
+        title: string;
+        parentKey?: string;
+        childKey?: string;
+      };
   const keyValue = { type: "string", minLength: 1, maxLength: 64 } as const;
   app.post<{ Body: Command }>(
     "/api/v1/integrations/yourdash/commands",
@@ -471,6 +500,8 @@ export const yourDashRoutes: FastifyPluginAsync<{
                 startDate: { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
                 endDate: { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
                 autoShift: { type: "boolean" },
+                preserveGaps: { type: "boolean" },
+                milestones: { type: "array", items: keyValue, maxItems: 100, uniqueItems: true },
               },
             },
             subjectIds: {
@@ -508,6 +539,7 @@ export const yourDashRoutes: FastifyPluginAsync<{
                 "order",
                 "dependency",
                 "dependency-remove",
+                "dependency-update",
                 "create",
               ],
             },
@@ -531,8 +563,12 @@ export const yourDashRoutes: FastifyPluginAsync<{
             beforeKey: { anyOf: [keyValue, { type: "null" }] },
             targetKey: keyValue,
             linkId: keyValue,
+            previousTypeId: keyValue,
+            previousDirection: { type: "string", enum: ["in", "out"] },
+            direction: { type: "string", enum: ["in", "out"] },
             spaceId: keyValue,
             typeId: keyValue,
+            templateId: keyValue,
             title: { type: "string", minLength: 1, maxLength: 500 },
             childKey: keyValue,
           },
@@ -551,6 +587,15 @@ export const yourDashRoutes: FastifyPluginAsync<{
             order: ["key", "parentKey", "beforeKey"],
             dependency: ["key", "targetKey"],
             "dependency-remove": ["key", "linkId"],
+            "dependency-update": [
+              "key",
+              "version",
+              "linkId",
+              "typeId",
+              "direction",
+              "previousTypeId",
+              "previousDirection",
+            ],
             create: ["spaceId", "typeId", "title"],
           }).map(([action, required]) => ({ if: { properties: { action: { const: action } } }, then: { required } })),
         },
@@ -620,6 +665,25 @@ export const yourDashRoutes: FastifyPluginAsync<{
           beforeKey: command.beforeKey,
         });
       }
+      if (command.action === "dependency-update") {
+        return db.transaction(async () => {
+          const item = await tickets.load(viewer, command.key);
+          await tickets.checkVersion(viewer, item.row, command.version);
+          await tickets.lockVersions(viewer, [item.row]);
+          // Changing a link need not bump the ticket version. Compare the selected
+          // relation too, after locking its endpoint, so a newer change is not lost.
+          const ticket = await tickets.get(viewer, command.key);
+          const link = ticket.relations.links.find((l) => l.id === command.linkId && l.ticket.available);
+          if (!link) throw new AppError(404, "not_found", "Dependency not found");
+          if (link.typeId !== command.previousTypeId || link.direction !== command.previousDirection)
+            throw new AppError(409, "version_conflict", "Dependency changed");
+          return links.change(viewer, command.linkId, {
+            fromKey: command.key,
+            typeId: command.typeId,
+            direction: command.direction,
+          });
+        })();
+      }
       if (command.action === "dependency-remove") {
         const ticket = await tickets.get(viewer, command.key);
         if (!ticket.relations.links.some((link) => link.id === command.linkId && link.ticket.available))
@@ -631,7 +695,11 @@ export const yourDashRoutes: FastifyPluginAsync<{
           command.typeId ? type.id === command.typeId : type.key === "blocks",
         );
         if (!block) throw new AppError(400, "validation_failed", "Relation is not configured");
-        return links.add(viewer, command.key, { typeId: block.id, targetKey: command.targetKey });
+        return links.add(viewer, command.key, {
+          typeId: block.id,
+          targetKey: command.targetKey,
+          ...(command.direction ? { direction: command.direction } : {}),
+        });
       }
       const { action, ...input } = command;
       return tickets.create(viewer, input as TicketCreateInput);

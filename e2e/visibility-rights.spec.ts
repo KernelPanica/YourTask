@@ -133,14 +133,11 @@ test("a member sees only the epic title, while an editor changes the description
   // Сохранено: редактор закрылся, в описании — новый текст.
   await expect(lead.getByRole("textbox", { name: "Description" })).toHaveCount(0);
   await expect(lead.getByText("Босс меняет фазу на 50% здоровья")).toBeVisible();
-  const assignees = lead.locator("fieldset").filter({ hasText: "Assignees" });
-  await expect(assignees).toBeVisible();
-  await expect(assignees).toHaveJSProperty("disabled", true);
-  await expect(assignees.getByRole("button")).toHaveCount(0);
-  await lead
-    .locator("summary")
-    .filter({ hasText: /^Status/ })
-    .click();
+  const assignees = lead.locator('[data-transition-editor="assignees"]');
+  await expect(assignees.getByText("Assignees", { exact: true })).toBeVisible();
+  await expect(assignees.locator(".ticket-property--readonly .ticket-property__value")).toBeVisible();
+  await expect(assignees.locator("summary, form, input, select, button")).toHaveCount(0);
+  await lead.locator(".ticket-status-control > summary").click();
   // Участник меняет статус, право назначать исполнителей выдаётся отдельно.
   await expect(lead.getByRole("combobox", { name: "Move to" })).toBeEnabled();
   await lead.context().close();

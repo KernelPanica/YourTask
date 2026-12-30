@@ -1,4 +1,4 @@
-import { ticketBackground, TicketDrawer } from "./TicketDrawer";
+import { ticketBackground, ticketMode, TicketDrawer } from "./TicketDrawer";
 import { useSessionHeartbeat } from "./useSessionHeartbeat";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { firstVisitSignIn, firstVisitSsoEnabled } from "./firstVisitSso";
@@ -144,7 +144,9 @@ function ProductRoutes() {
     else setEntryChecked(true);
   }, [entryChecked, me.isSuccess, me.data, location]);
   const background =
-    me.data && me.data.hasWorkspaceAccess !== false && !me.isError ? ticketBackground(location) : undefined;
+    me.data && me.data.hasWorkspaceAccess !== false && !me.isError
+      ? ticketBackground(location, me.data.user.id)
+      : undefined;
   const path = background?.pathname ?? location.pathname;
   const previous = useRef(path);
   const navigation = useNavigationType();
@@ -213,7 +215,7 @@ function ProductRoutes() {
           <Route
             path="/tickets/:key"
             element={
-              <TicketDrawer>
+              <TicketDrawer centered={ticketMode(location, me.data?.user.id) === "center"}>
                 {(props) => (
                   <Suspense fallback={<Loading />}>
                     <TicketPage {...props} />

@@ -173,13 +173,27 @@
   grid-template-columns: minmax(0, 1fr);
   overflow-wrap: anywhere;
 }
-.ticket-documents > .ticket-empty-section {
-  margin: 0;
+.document-inline-url > .ui-field {
+  flex: 1 1 14rem;
+  min-width: 0;
 }
-.ticket-documents > .ticket-empty-section + .ticket-empty-section,
-.ticket-documents > .ticket-document-links {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-border);
+form.document-inline-url {
+  align-items: flex-end;
+}
+.document-purpose-field {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 12px;
+}
+.document-purpose-field select {
+  min-width: 0;
+}
+.ticket-documents .ticket-section__head {
+  margin-bottom: 0;
+}
+.ticket-documents .legacy-document {
+  gap: 2px;
 }
 .document-slot {
   padding: var(--space-3);

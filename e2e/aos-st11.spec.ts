@@ -257,8 +257,8 @@ test("500 rows retain table state, ACL and errors; sprint snapshots remain immut
       await table.getByText("Columns and order", { exact: true }).click();
       const row = table.locator(`[data-table-key="${template.key}"]`);
       await row.getByRole("button", { name: `Edit Priority: ${template.key}`, exact: true }).click();
-      await row.getByLabel("Priority", { exact: true }).selectOption(width === 1366 ? "high" : "low");
-      await row.getByRole("button", { name: "Save", exact: true }).click();
+      await row.getByRole("button", { name: width === 1366 ? "high" : "low", exact: true }).click();
+      await expect(row.getByRole("group", { name: "Priority" })).toHaveCount(0);
       await expect(row.locator('[data-column="priority"]')).toContainText(width === 1366 ? "high" : "low");
       await row.getByRole("button", { name: `Edit ST11 effort: ${template.key}`, exact: true }).click();
       await row.getByLabel("ST11 effort", { exact: true }).fill(String(width));

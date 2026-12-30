@@ -5,7 +5,7 @@ import { usePeople } from "../../api/hooks";
 import { Button, Input } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { ValueEditor } from "../setup/fieldValues";
-import { TicketPeoplePicker } from "./TicketDetailControls";
+import { TicketPeopleInput } from "./TicketDetailControls";
 import { requirementField, requirementMasked } from "./transitionRequirements";
 
 type Changes = NonNullable<TicketTransition["changes"]>;
@@ -139,22 +139,27 @@ export function TransitionDraft({
                 : (ticket.people.customers ?? (ticket.people.customer ? [ticket.people.customer] : []));
           const options = [
             ...new Map([...(people.data?.items ?? []), ...retained].map((person) => [person.id, person])).values(),
-          ].map((person) => ({ id: person.id, label: person.name }));
+          ].map((person) => ({ id: person.id, label: person.name, inactive: person.deactivated }));
+          const label =
+            role === "customer"
+              ? t("ticket.customer")
+              : role === "tester"
+                ? t("ticket.tester")
+                : t("scheme.role.assignees");
           return (
-            <TicketPeoplePicker
+            <fieldset
               key={index}
-              label={
-                role === "customer"
-                  ? t("ticket.customer")
-                  : role === "tester"
-                    ? t("ticket.tester")
-                    : t("scheme.role.assignees")
-              }
-              options={options}
-              value={draft.people?.[key] ?? retained.map((person) => person.id)}
+              className="plain-fieldset ticket-transition-people"
               disabled={role === "assignees" ? !ticket.permissions.assign : !ticket.permissions.edit}
-              onChange={(value) => set({ people: { ...draft.people, [key]: value } })}
-            />
+            >
+              <legend className="ui-field__label">{label}</legend>
+              <TicketPeopleInput
+                label={label}
+                options={options}
+                value={draft.people?.[key] ?? retained.map((person) => person.id)}
+                onChange={(value) => set({ people: { ...draft.people, [key]: value } })}
+              />
+            </fieldset>
           );
         }
         return null;

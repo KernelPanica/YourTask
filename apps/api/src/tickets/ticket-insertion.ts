@@ -107,7 +107,7 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
     // Preserve an explicit description, including an intentionally empty string.
     const { description, sectionValues, descriptionSections } = renderTemplateDescription(
       absence ? "" : (input.description ?? template?.description ?? ""),
-      template?.values ?? {},
+      resolved?.forCreation ?? {},
       !absence && input.description === undefined ? (resolved?.sectionFields ?? []) : [],
     );
     if (description.length > 100_000 || Object.values(sectionValues).some((value) => String(value).length > 5000))
@@ -139,9 +139,9 @@ export function ticketInsertion(db: Database, keyPrefix: string, context: Insert
           absence
             ? await types.checkValues(viewer, type.id, input.values ?? {})
             : {
-                ...(template?.values ?? {}),
+                ...(resolved?.forCreation ?? {}),
                 ...sectionValues,
-                ...(type.key === "build" ? { coordinator: viewer.id } : {}),
+                ...(template?.creatorAsCoordinator ? { coordinator: viewer.id } : {}),
                 ...(initialTeamId ? await types.checkValues(viewer, type.id, { team: initialTeamId }) : {}),
               },
         ),

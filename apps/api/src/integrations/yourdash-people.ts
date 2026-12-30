@@ -1,3 +1,4 @@
+import { jsonEach } from "../db/product-sql.js";
 import { planning } from "./planning-settings.js";
 import { coreSpaceMembership } from "./core-space-membership.js";
 import { AppError } from "../errors.js";
@@ -25,6 +26,8 @@ export async function listYourDashPeople(
   scope: "current" | "history" | "activity" = "history",
   period?: { from: string; to: string },
   coreSpaceId?: string,
+  // Only workload passes the exact roster it has already authorized in this snapshot.
+  projectMembers?: readonly string[],
 ): Promise<YourDashPeopleResponse | null> {
   const day = (value: string) =>
     /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -68,20 +71,23 @@ export async function listYourDashPeople(
       FROM users u
       WHERE u.is_test = 0 AND (u.deactivated_at IS NULL OR ?=1)
       AND u.yourspace_subject IS NOT NULL AND trim(u.yourspace_subject) <> ''
-      AND (u.id = ? OR EXISTS (
+      AND ${
+        projectMembers
+          ? `u.id IN (SELECT value FROM ${jsonEach(db)}(?))`
+          : `(u.id = ? OR EXISTS (
         SELECT 1 FROM feature_team_members m JOIN feature_teams g ON g.id = m.team_id
         WHERE m.user_id = u.id AND g.pm_id = ? AND g.is_test = 0
       ) OR EXISTS (
         SELECT 1 FROM guild_members m JOIN guilds g ON g.id = m.guild_id
         WHERE m.user_id = u.id AND g.lead_id = ? AND g.is_test = 0
-      )${historyFilter}) ORDER BY lower(u.name), u.id`,
+      )${historyFilter})`
+      } ORDER BY lower(u.name), u.id`,
       )
       .all(
         includeInactive ? 1 : 0,
-        viewerId,
-        viewerId,
-        viewerId,
-        ...(scope !== "current" ? [viewerId, viewerId] : []),
+        ...(projectMembers
+          ? [JSON.stringify(projectMembers)]
+          : [viewerId, viewerId, viewerId, ...(scope !== "current" ? [viewerId, viewerId] : [])]),
       )) as PersonRow[];
 
     async function groupsOf(
@@ -127,11 +133,11 @@ export async function listYourDashPeople(
       db,
       viewerId,
       rows.map((r) => r.id),
-      coreSpaceId,
+      projectMembers ? undefined : coreSpaceId,
     );
     const slices = await planning(db);
     const memberships = new Map<string, NonNullable<YourDashPerson["spaceMemberships"]>>();
-    for (const slice of slices.slices) {
+    for (const slice of projectMembers ? [] : slices.slices) {
       const members =
         slice.spaceId === coreSpaceId
           ? core

@@ -27,19 +27,28 @@ export const scopeJoins = `LEFT JOIN tickets b ON b.id = g.branch_id
            LEFT JOIN dimension_options vo ON vo.id = g.field_value`;
 export const scopeFieldName = "coalesce(vft.name, vgu.name, vo.label)";
 
-export async function assignments(db: Database, includeTest: boolean, personId?: string) {
+export async function assignments(db: Database, includeTest: boolean, filter?: string | { personalInSpace: string }) {
+  // Directory rows need display names for branches and dimensions. Access checks and
+  // a project's current roster only need the matching grants and the common policy.
+  const scope =
+    typeof filter === "string"
+      ? "AND (g.subject_kind <> 'person' OR g.subject_id = ?)"
+      : filter
+        ? "AND g.subject_kind='person' AND g.space_id=?"
+        : "";
+  const args = filter === undefined ? [] : [typeof filter === "string" ? filter : filter.personalInSpace];
   const rows = (await db
     .prepare(
       `SELECT g.id, g.subject_kind, g.subject_id, g.space_id, g.branch_id, g.field_key, g.field_value,
     g.profile_id,p.name AS profile_name, g.issued_as, g.is_test, p.rights, p.base_rank
-    ${personId === undefined ? `, b.key AS branch_key,b.space_id AS branch_space_id,${scopeFieldName} AS field_value_name` : ""}
+    ${filter === undefined ? `, b.key AS branch_key,b.space_id AS branch_space_id,${scopeFieldName} AS field_value_name` : ""}
     FROM access_grants g JOIN access_profiles p ON p.id=g.profile_id
-    ${personId === undefined ? scopeJoins : ""}
+    ${filter === undefined ? scopeJoins : ""}
     WHERE (p.home_space_id IS NULL OR p.home_space_id=g.space_id)
-    ${personId === undefined ? "" : "AND (g.subject_kind <> 'person' OR g.subject_id = ?)"}
+    ${scope}
     ${includeTest ? "" : "AND g.is_test=0 AND p.is_test=0"}`,
     )
-    .all(...(personId === undefined ? [] : [personId]))) as {
+    .all(...args)) as {
     id: string;
     subject_kind: SubjectKind;
     subject_id: string | null;

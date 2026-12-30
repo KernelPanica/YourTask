@@ -5,12 +5,11 @@
   container: task-board / inline-size;
 }
 .board-page .board-heading {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(16rem) auto auto;
   align-items: center;
-  flex-wrap: nowrap;
-  justify-content: space-between;
   min-width: 0;
-  gap: 12px;
+  gap: 8px;
   margin: 0;
 }
 .board-page .board-heading h1 {
@@ -20,7 +19,8 @@
   overflow-wrap: anywhere;
 }
 .board-page .board-heading__actions {
-  flex: none;
+  grid-area: 1 / 4;
+  justify-self: end;
   display: flex;
   align-items: center;
   width: auto;
@@ -572,15 +572,19 @@
 }
 .board-card__footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   min-width: 0;
-  gap: 7px;
+  gap: 4px;
   font-size: 12px;
   color: var(--yw-muted);
   font-variant-numeric: tabular-nums;
 }
+.board-card__footer .board-card__key + .ticket-facade-action {
+  margin-inline-end: auto;
+}
 .board-card__footer .board-card__key {
-  margin: 0 auto 0 0;
+  margin: 0;
   font-weight: 400;
   font-size: 12px;
   color: var(--yw-sub);
@@ -678,6 +682,27 @@
   }
   .board-card__footer :is(.board-card__move, input) {
     transition: opacity 120ms ease-out;
+  }
+}
+@container task-board (max-width: 45rem) {
+  .board-page .board-heading {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  }
+  .board-page .board-heading h1 {
+    grid-area: 1 / 1 / 2 / -1;
+    padding-inline-end: 44px;
+  }
+  .board-page .board-heading__actions {
+    grid-area: 1 / 2;
+  }
+  .board-heading .board-hierarchy-views {
+    grid-area: 2 / 1;
+  }
+  .board-heading .board-shared-filters > .button-menu {
+    grid-area: 2 / 2;
+  }
+  .board-heading .board-shared-filters__chips {
+    grid-row: 3;
   }
 }
 @container task-board (max-width:780px) {

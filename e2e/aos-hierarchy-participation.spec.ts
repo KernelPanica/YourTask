@@ -45,7 +45,7 @@ for (const width of [1366, 390])
     const fresh = (key: string) => api<Ticket>("GET", `/api/v1/tickets/${key}`);
     const teams = [];
     for (const name of [`Synthetic FT1 ${width}`, `Synthetic FT2 ${width}`])
-      teams.push(await api<{ id: string }>("POST", "/api/v1/feature-teams", { name }));
+      teams.push(await api<{ id: string; name: string }>("POST", "/api/v1/feature-teams", { name }));
     const parent = await create(`Hierarchy parent ${width}`);
     const children = [];
     for (let i = 1; i <= 21; i++)
@@ -100,12 +100,11 @@ for (const width of [1366, 390])
     const teamField = fields.items.find((field) => field.key === "team")!;
     await page.goto(`/tickets/${owned.key}`);
     const properties = page.locator(".ticket-properties");
-    await expect(properties.getByLabel(teamField.name, { exact: true })).toBeVisible();
-    await expect(
-      properties.locator(".ticket-property__editor > .ticket-property__label").filter({ hasText: teamField.name }),
-    ).toBeVisible();
+    const team = properties.locator(".ticket-property > summary").filter({ hasText: teamField.name });
+    await team.click();
+    await expect(properties.getByLabel(teamField.name, { exact: true })).toBeFocused();
     await properties.getByLabel(teamField.name, { exact: true }).selectOption(teams[1]!.id);
-    await properties.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(team).toContainText(teams[1]!.name);
     await expect.poll(async () => (await fresh(owned.key)).values.team).toBe(teams[1]!.id);
     const moved = await fresh(owned.key);
     await properties.screenshot({

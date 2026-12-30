@@ -1,3 +1,5 @@
+import { TicketModes } from "./TicketModes";
+import { ticketAddress } from "./ShareTicket";
 import { Prohibit } from "@phosphor-icons/react";
 import { CANCELLED_OUTCOME, type Space, type Ticket, type TicketType, type TitleOnlyTicket } from "@yourtask/contracts";
 import { useEffect, useRef, useState } from "react";
@@ -169,7 +171,7 @@ function TicketView({
   const [changingType, setChangingType] = useState(false);
   const [linkFeedback, setLinkFeedback] = useState<"copied" | "manual" | null>(null);
   const manualLink = useRef<HTMLInputElement>(null);
-  const ticketUrl = new URL(`/tickets/${encodeURIComponent(ticket.key)}`, window.location.origin).href;
+  const ticketUrl = ticketAddress(ticket.key);
   useEffect(() => {
     if (linkFeedback === "copied") {
       const timer = window.setTimeout(() => setLinkFeedback(null), 3000);
@@ -273,6 +275,24 @@ function TicketView({
             </>
           )}
           <span className="ticket-key">{ticket.key}</span>
+          <Button
+            size="sm"
+            type="button"
+            className="ticket-share"
+            variant="ghost"
+            aria-label={locale === "ru" ? "Поделиться" : "Share"}
+            onClick={(event) => void copyLink(event.currentTarget)}
+          >
+            <StudioIcon name={linkFeedback === "copied" ? "Check" : "Link"} size={16} />
+            <span className="ticket-share-caption" aria-hidden="true">
+              <span style={{ visibility: linkFeedback === "copied" ? "hidden" : "visible" }}>
+                {locale === "ru" ? "Поделиться" : "Share"}
+              </span>
+              <span style={{ visibility: linkFeedback === "copied" ? "visible" : "hidden" }}>
+                {locale === "ru" ? "Скопировано" : "Copied"}
+              </span>
+            </span>
+          </Button>
           {ticket.legacyNumber ? <span title={t("ticket.legacyNumber")}>{ticket.legacyNumber}</span> : null}
           {ticket.historyIncomplete ? <Badge variant="warning">{t("ticket.historyIncomplete")}</Badge> : null}
           {ticket.importedEstimateReview && ticket.importedSize ? (
@@ -305,25 +325,20 @@ function TicketView({
               <Prohibit aria-hidden="true" size={12} /> {t("tickets.blockedBadge")}
             </Badge>
           ) : null}
+          <span className="ticket-panel-controls">
+            <TicketModes spaceSlug={space?.slug} expand={onExpand} />
+            {onDismiss && (
+              <Button
+                title={locale === "ru" ? "Закрыть задачу" : "Close ticket"}
+                variant="ghost"
+                onClick={onDismiss}
+                aria-label={locale === "ru" ? "Закрыть задачу" : "Close ticket"}
+              >
+                <StudioIcon name="X" size={20} />
+              </Button>
+            )}
+          </span>
         </p>
-        {onExpand && onDismiss ? (
-          <div className="ticket-panel-controls">
-            <Button
-              variant="ghost"
-              onClick={onExpand}
-              aria-label={locale === "ru" ? "Открыть на всю страницу" : "Open full page"}
-            >
-              <StudioIcon name="ArrowsOut" size={20} />
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={onDismiss}
-              aria-label={locale === "ru" ? "Закрыть задачу" : "Close ticket"}
-            >
-              <StudioIcon name="X" size={20} />
-            </Button>
-          </div>
-        ) : null}
         <div className="ticket-header__title">
           {type.key.toLowerCase() === "absence" ? (
             <h1>{ticket.title}</h1>
@@ -348,7 +363,7 @@ function TicketView({
         </div>
       </header>
       {linkFeedback === "copied" ? (
-        <p className="ui-field__hint" role="status">
+        <p className="ticket-sr-only" role="status">
           {t("ticket.linkCopied")}
         </p>
       ) : null}
@@ -389,6 +404,32 @@ function TicketView({
           })}
         </p>
       ) : null}
+      {type.key.toLowerCase() !== "absence" && (
+        <nav className="ticket-jump" aria-label={locale === "ru" ? "Разделы карточки" : "Ticket sections"}>
+          {(
+            [
+              [".ticket-side", locale === "ru" ? "Поля" : "Fields"],
+              [".ticket-main", locale === "ru" ? "Описание" : "Description"],
+              [".attachments", locale === "ru" ? "Файлы" : "Files"],
+              [".ticket-discussion", locale === "ru" ? "Обсуждение" : "Discussion"],
+            ] as const
+          ).map(([selector, label]) => (
+            <button
+              key={selector}
+              type="button"
+              onClick={() => {
+                const target = layout.current?.querySelector<HTMLElement>(selector);
+                if (!target) return;
+                target.tabIndex = -1;
+                target.focus({ preventScroll: true });
+                target.scrollIntoView({ block: "start" });
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
       <div className="ticket-layout" ref={layout}>
         <div className="ticket-side">
           {scheme.data && type.key.toLowerCase() === "absence" ? (
@@ -431,11 +472,13 @@ function TicketView({
             <AbsenceDetails ticket={ticket} onError={onError} />
           ) : (
             <>
-              {ticket.reworkAvailable ? <ReworkPanel ticket={ticket} /> : null}
               <div data-transition-editor="description" tabIndex={-1}>
                 <DescriptionEditor onError={onError} status={status} ticket={ticket} />
               </div>
-              {!ticket.values.team || ticket.relations.children.length ? (
+              {!ticket.values.team ||
+              ticket.relations.children.length ||
+              ticket.values.coordinator ||
+              ticket.values.involvedTeams ? (
                 <SharedWorkPanel ticket={ticket} type={type} />
               ) : null}
               <EmptyTicketSection empty={!ticket.checklist.length} label={t("ticket.checklist")}>
@@ -455,6 +498,7 @@ function TicketView({
                 </div>
               </EmptyTicketSection>
               <AttachmentsCard ticket={ticket} />
+              {ticket.reworkAvailable ? <ReworkPanel ticket={ticket} /> : null}
             </>
           )}
           <div className="ticket-secondary">
@@ -486,6 +530,8 @@ function TicketView({
               </p>
             </details>
           </div>
+        </div>
+        <div className="ticket-discussion">
           <TicketActivity ticket={ticket} openComment={openComment} />
         </div>
       </div>

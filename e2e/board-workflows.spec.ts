@@ -61,7 +61,17 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
     .getByLabel("Выбрать " + issue.key, { exact: true })
     .first()
     .check();
-  await page.locator(".bulk-bar").getByLabel("Действие").selectOption("command");
+  const bulk = page.locator(".bulk-bar");
+  const action = bulk.getByRole("button", { name: /^Действие · / });
+  await page.setViewportSize({ width: 908, height: 426 });
+  await expect(action).toBeVisible();
+  const field = bulk.getByRole("combobox", { name: "Статус", exact: true });
+  const buttonBox = (await action.boundingBox())!;
+  const fieldBox = (await field.boundingBox())!;
+  expect(Math.abs(buttonBox.y - fieldBox.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(buttonBox.height - fieldBox.height)).toBeLessThanOrEqual(1);
+  await action.click();
+  await bulk.getByRole("button", { name: "Команда", exact: true }).click();
   await page.getByLabel("Команда", { exact: true }).fill("приоритет высокий исполнитель я");
   const preview = page.getByRole("button", { name: "Предпросмотр", exact: true });
   const brightness = () =>
@@ -72,6 +82,8 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
       return r! * 0.213 + g! * 0.715 + b! * 0.072;
     });
+  const review = page.getByRole("region", { name: "Результат команды" });
+  const before = await (await page.request.get("/api/v1/tickets/" + issue.key)).json();
   for (const theme of ["light", "dark"]) {
     await page.evaluate((value) => (document.documentElement.dataset.theme = value), theme);
     await preview.hover();
@@ -80,16 +92,25 @@ test("board workflow tools and access diagnostics", async ({ page }) => {
     await preview.click();
     await expect(preview).toHaveAttribute("aria-pressed", "true");
     await expect.poll(brightness).toBeLessThan(initial);
+    await expect(review.getByText("Изменятся 1 из 1")).toBeInViewport();
+    await expect(review.getByText(title, { exact: true })).toBeInViewport();
+    await expect(review.getByRole("row")).toContainText("высокий");
+    await expect(review.getByRole("row")).toContainText("Суперадмин Тестовый");
     await preview.click();
     await expect(preview).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".bulk-command table")).toHaveCount(0);
     await expect.poll(brightness).toBe(initial);
   }
+  const after = await (await page.request.get("/api/v1/tickets/" + issue.key)).json();
+  expect(after.version).toBe(before.version);
+  expect(after.priority).toBe(before.priority);
+  expect(after.people.assignees).toEqual(before.people.assignees);
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
   await preview.click();
   const apply = page.getByRole("button", { name: "Применить пакет (1)", exact: true });
   await expect(apply).toBeVisible();
-  await page.locator(".bulk-command").screenshot({ path: "output/workflows/command.png" });
+  await page.locator(".bulk-command").screenshot({ path: test.info().outputPath("command.png") });
   await apply.click();
   await expect(page.getByText(/Изменены карточки/)).toBeVisible();
   await expect(backlog.getByText(new RegExp(issue.key))).toHaveCount(0);

@@ -60,7 +60,7 @@ test("admin shows the story scheme and adds a required field on entry to To Do",
   await selectStatus("To Do");
   await card.getByRole("button", { name: "Изменить" }).click();
   const toDo = card.getByRole("group", { name: "To Do: Обязательно на входе" });
-  await expect(toDo.getByLabel("Размер")).toBeChecked();
+  await expect(toDo.getByLabel("Размер", { exact: true })).toBeChecked();
   await toDo.getByLabel("Стрим").check();
   await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(page.getByText("Сохранено")).toBeVisible();
@@ -116,47 +116,51 @@ test("PM creates a story from the template, fills it, assigns two people, moves 
       .filter({ has: page.locator(".ticket-property__label", { hasText: new RegExp(`^${name}$`) }) });
   const openProperty = async (name: string) => property(name).locator("summary").click();
   await openProperty("Исполнители");
-  const assignees = page.getByRole("list", { name: "Исполнители" });
-  await assignees.getByLabel("Анна Тестова").check();
-  await assignees.getByLabel("Ben Tester").check();
-  await expect(
-    page.locator(".ticket-properties").getByRole("button", { name: "Сохранить", exact: true }),
-  ).toBeInViewport();
+  const assignees = property("Исполнители");
+  for (const name of ["Анна Тестова", "Ben Tester"]) {
+    await assignees.getByRole("searchbox").fill(name);
+    await assignees.getByRole("option", { name }).click();
+  }
+  const save = async (label: string) => {
+    await property(label).getByRole("button", { name: "Сохранить", exact: true }).click();
+    await expect(property(label).locator("form")).toHaveCount(0);
+  };
+  await expect(assignees.getByRole("button", { name: "Сохранить", exact: true })).toBeVisible();
   if (process.env.REVIEW) await page.screenshot({ path: "output/video-review/save.png" });
-  if (!(await page.locator(".ticket-more-properties").evaluate((el) => el.hasAttribute("open"))))
-    await page.locator(".ticket-more-properties > summary").click();
+  await save("Исполнители");
   await openProperty("Приоритет");
-  await page.getByLabel("Приоритет").selectOption("high");
+  await property("Приоритет").getByRole("button", { name: "высокий", exact: true }).click();
+  await expect(property("Приоритет").locator("summary")).toContainText("высокий");
   await openProperty("Теги");
   await page.getByRole("textbox", { name: "Теги" }).fill("арт, анимация");
+  await save("Теги");
   await openProperty("Размер");
-  await page.getByLabel("Размер").selectOption({ label: "M" });
+  await page.getByLabel("Размер", { exact: true }).selectOption({ label: "M" });
+  await expect(property("Размер").locator("summary")).toContainText("M");
   await openProperty("Оценка в днях");
   await page.getByLabel("Оценка в днях, дн.").fill("6");
+  await save("Оценка в днях");
   await openProperty("Срок");
-  await page.getByLabel("Срок").fill("2026-12-20");
+  await page.getByLabel("Срок", { exact: true }).fill("2026-12-20");
+  await save("Срок");
   await openProperty("Начало");
-  await page.getByLabel("Начало").fill("2026-12-10");
+  await page.getByLabel("Начало", { exact: true }).fill("2026-12-10");
+  await save("Начало");
   await openProperty("Окончание");
-  await page.getByLabel("Окончание").fill("2026-12-01");
+  await page.getByLabel("Окончание", { exact: true }).fill("2026-12-01");
   await expect(page.getByText("Окончание раньше начала — проверьте даты.")).toBeVisible();
-  await page.getByLabel("Окончание").fill("2026-12-25");
-  await page.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Сохранено")).toBeVisible();
+  await page.getByLabel("Окончание", { exact: true }).fill("2026-12-25");
+  await save("Окончание");
 
   // После перезагрузки всё на месте.
   await page.reload();
-  await openProperty("Исполнители");
-  await expect(assignees.getByLabel("Анна Тестова")).toBeChecked();
-  await expect(assignees.getByLabel("Ben Tester")).toBeChecked();
-  if (!(await page.locator(".ticket-more-properties").evaluate((el) => el.hasAttribute("open"))))
-    await page.locator(".ticket-more-properties > summary").click();
-  await openProperty("Приоритет");
-  await openProperty("Теги");
+  await expect(assignees.locator("summary")).toContainText("Анна Тестова");
+  await expect(assignees.locator("summary")).toContainText("Ben Tester");
+  await expect(property("Приоритет").locator("summary")).toContainText("высокий");
+  await expect(property("Теги").locator("summary")).toContainText("арт, анимация");
   await openProperty("Оценка в днях");
-  await expect(page.getByLabel("Приоритет")).toHaveValue("high");
-  await expect(page.getByRole("textbox", { name: "Теги" })).toHaveValue("арт, анимация");
   await expect(page.getByLabel("Оценка в днях, дн.")).toHaveValue("6");
+  await page.keyboard.press("Escape");
   await expect(page.getByRole("checkbox", { name: "Звук согласован" })).not.toBeChecked();
   await expect(page.getByRole("checkbox", { name: "Документы по ссылкам прочитаны" })).toBeChecked();
 

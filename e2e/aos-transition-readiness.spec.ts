@@ -53,7 +53,7 @@ test("workflow list, pre-drop reasons, chooser cancellation and repair submit us
     title: "Readiness preserves this card",
   });
   await page.goto(`/tickets/${ticket.key}`);
-  await page.getByText("Посмотреть workflow", { exact: true }).click();
+  await page.getByText("Схема переходов", { exact: true }).click();
   const graph = page.locator(".ticket-workflow-view");
   await expect(graph.locator('[aria-current="step"]')).toContainText("Backlog");
   await expect(graph).toContainText("Состав работ");
@@ -98,7 +98,7 @@ test("workflow list, pre-drop reasons, chooser cancellation and repair submit us
       title: `Distinct workflow ${index}`,
     });
     await page.goto(`/tickets/${other.key}`);
-    await page.getByText("Посмотреть workflow", { exact: true }).click();
+    await page.getByText("Схема переходов", { exact: true }).click();
     await expect(page.locator(".ticket-workflow-view__body > ol > li")).toHaveCount(names.length);
     await expect(page.locator('.ticket-workflow-view [aria-current="step"]')).toContainText(names[0]!);
     await expect(page.locator(".ticket-workflow-view")).not.toContainText("Review");

@@ -55,6 +55,7 @@ export function TemplatePage() {
 }
 
 interface Form {
+  creatorAsCoordinator: boolean;
   tags: string;
   name: string;
   description: string;
@@ -65,6 +66,7 @@ interface Form {
 
 const toForm = (template: TicketTemplate): Form => ({
   tags: (template.tags ?? []).join(", "),
+  creatorAsCoordinator: template.creatorAsCoordinator ?? false,
   name: template.name,
   description: template.description,
   descriptionFieldIds: template.descriptionFieldIds ?? [],
@@ -73,7 +75,7 @@ const toForm = (template: TicketTemplate): Form => ({
 });
 
 function TemplateEditor({ template, type }: { template: TicketTemplate; type: TicketType }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const isSuperadmin = useCanAdministerTask();
   const allFields = useFields();
   const update = useUpdateTemplate();
@@ -86,8 +88,10 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
 
   const fields = useMemo(() => {
     const byId = new Map((allFields.data?.items ?? []).map((field) => [field.id, field]));
-    return type.fieldIds.map((fieldId) => byId.get(fieldId)).filter((field): field is TicketField => Boolean(field));
-  }, [allFields.data, type.fieldIds]);
+    return type.fieldIds
+      .map((fieldId) => byId.get(fieldId))
+      .filter((field): field is TicketField => !!field && !type.documentFieldIds?.includes(field.id));
+  }, [allFields.data, type.fieldIds, type.documentFieldIds]);
   const sectionFields = eligibleDescriptionFields(fields, type.documentFieldIds);
 
   function submit(event: FormEvent) {
@@ -106,6 +110,9 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
         body: {
           name: form.name,
           description: form.description,
+          ...(form.creatorAsCoordinator !== Boolean(template.creatorAsCoordinator)
+            ? { creatorAsCoordinator: form.creatorAsCoordinator }
+            : {}),
           ...(sectionsChanged ? { descriptionFieldIds: form.descriptionFieldIds } : {}),
           checklist: lines(form.checklist),
           values,
@@ -191,14 +198,26 @@ function TemplateEditor({ template, type }: { template: TicketTemplate; type: Ti
             />
             <fieldset className="form-stack">
               <legend className="ui-field__label">{t("template.values")}</legend>
-              {fields.map((field) => (
-                <ValueEditor
-                  field={field}
-                  key={field.id}
-                  onChange={(value) => setForm({ ...form, values: { ...form.values, [field.key]: value } })}
-                  value={form.values[field.key] ?? null}
-                />
-              ))}
+              {fields.some((field) => field.key === "coordinator") && (
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={form.creatorAsCoordinator}
+                    onChange={(e) => setForm({ ...form, creatorAsCoordinator: e.target.checked })}
+                  />
+                  {locale === "ru" ? "Назначать автора карточки координатором" : "Set the card creator as coordinator"}
+                </label>
+              )}
+              {fields
+                .filter((field) => field.key !== "coordinator" || !form.creatorAsCoordinator)
+                .map((field) => (
+                  <ValueEditor
+                    field={field}
+                    key={field.id}
+                    onChange={(value) => setForm({ ...form, values: { ...form.values, [field.key]: value } })}
+                    value={form.values[field.key] ?? null}
+                  />
+                ))}
             </fieldset>
           </fieldset>
           {isSuperadmin ? (

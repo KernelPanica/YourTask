@@ -232,3 +232,52 @@ test("Task and Request can be created directly under Goal without changing their
     expect(cycle.statusCode, cycle.body).toBe(422);
   }
 });
+
+test("shared searches remain scoped, live, explicitly pinned and private again after unsharing", async () => {
+  const first = await board("General"),
+    other = await board("Second");
+  const source = {
+    name: "FT#1",
+    query: "priority = high or type = Story order by key desc",
+    shared: true,
+    spaceId: "space-production",
+  };
+  const saved = await mutate("POST", "/api/v1/filters", source);
+  expect(saved.statusCode, saved.body).toBe(201);
+  const own = await mutate("POST", "/api/v1/filters", { ...source, shared: false, name: "Mine" });
+  expect(own.statusCode, own.body).toBe(201);
+  const anna = (await signIn(app, { login: "anna" })).user;
+  const catalog = async (who = admin) => (await who.request("GET", "/api/v1/board-filter-catalog")).json().items;
+  const attached = async (id: string, who = admin) =>
+    (await who.request("GET", "/api/v1/boards/" + id + "/shared-filters")).json().items;
+  const filter = (await catalog()).find((f: { name: string }) => f.name === source.name);
+  expect(filter).toBeTruthy();
+  expect(filter).toMatchObject({ spaceId: "space-production", name: "FT#1" });
+  expect(filter.query).toMatch(/^space = "space-production" and \(.* or .*\)$/);
+  expect(filter.owner).toBeUndefined();
+  expect(await catalog(anna)).toContainEqual(filter);
+  expect(await catalog()).not.toContainEqual(expect.objectContaining({ name: "Mine" }));
+  const root = "/api/v1/boards/" + first + "/shared-filters/";
+  const url = root + encodeURIComponent(filter.id);
+  expect((await mutate("POST", root + "search%3A" + own.json().id)).statusCode).toBe(404);
+  expect((await mutate("POST", url, undefined, anna)).statusCode).toBe(403);
+  expect(await attached(first)).toEqual([]);
+  expect((await mutate("POST", url)).statusCode).toBe(200);
+  expect((await mutate("POST", url)).statusCode).toBe(200);
+  expect(await attached(first, anna)).toEqual([filter]);
+  expect(await attached(other)).toEqual([]);
+  const path = "/api/v1/filters/" + saved.json().id;
+  expect((await mutate("PUT", path, { ...source, name: "Edited", query: "priority = urgent" })).statusCode).toBe(200);
+  expect((await attached(first, anna))[0].name).toBe("Edited");
+  expect((await mutate("DELETE", url)).statusCode).toBe(204);
+  expect(await attached(first)).toEqual([]);
+  expect((await mutate("POST", url)).statusCode).toBe(200);
+  expect((await mutate("PUT", path, { ...source, shared: false })).statusCode).toBe(200);
+  expect(await attached(first, anna)).toEqual([]);
+  expect(await attached(first)).toEqual([]);
+  expect((await mutate("PUT", path, source)).statusCode).toBe(200);
+  expect(await attached(first)).toEqual([]);
+  expect((await mutate("POST", url)).statusCode).toBe(200);
+  expect((await mutate("DELETE", path)).statusCode).toBe(204);
+  expect(await attached(first)).toEqual([]);
+});

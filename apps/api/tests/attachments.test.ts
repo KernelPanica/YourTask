@@ -482,6 +482,12 @@ test("configurable document fields use a real file or URL binding and leave form
   expect(
     (await send(admin, "POST", path + "/uploads", { name: "t.png", size: PNG.length, purpose: "unconfigured" })).status,
   ).toBe(400);
+  const loose = await send(admin, "PATCH", path, {
+    version: bug.version,
+    values: { [field.key]: "https://manual.example.invalid/doc" },
+  });
+  expect(loose.status).toBe(400);
+  expect((await current()).documentBindings).toEqual({ [field.key]: false });
   const started = await send<UploadSession>(admin, "POST", path + "/uploads", {
     name: "t.png",
     size: PNG.length,

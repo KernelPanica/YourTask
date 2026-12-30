@@ -354,6 +354,24 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
     <section className={`page board-page${compact ? " board-page--compact" : ""}`} ref={boardArea}>
       <header className="board-heading">
         <h1>{boardName}</h1>
+        <BoardHierarchyViews key={board.id} boardId={board.id} canEdit={board.canEdit} onChange={setHierarchy} />
+        <BoardSharedFilters
+          key={"filters-" + board.id}
+          boardId={board.id}
+          canEdit={board.canEdit}
+          currentQuery={data.refine ?? ""}
+          onApply={(query) => {
+            filter.mutate(query, {
+              onSuccess: () => {
+                const next = new URLSearchParams(params);
+                if (query) next.set("q", query);
+                else next.delete("q");
+                setParams(next, { replace: true });
+                setRefine(query);
+              },
+            });
+          }}
+        />
         <div className="board-heading__actions">
           {board.canEdit && (
             <button
@@ -370,25 +388,6 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
           )}
         </div>
       </header>
-      <div className="board-view-presets">
-        <BoardHierarchyViews key={board.id} boardId={board.id} canEdit={board.canEdit} onChange={setHierarchy} />
-        <BoardSharedFilters
-          boardId={board.id}
-          canEdit={board.canEdit}
-          currentQuery={data.refine ?? ""}
-          onApply={(query) => {
-            filter.mutate(query, {
-              onSuccess: () => {
-                const next = new URLSearchParams(params);
-                if (query) next.set("q", query);
-                else next.delete("q");
-                setParams(next, { replace: true });
-                setRefine(query);
-              },
-            });
-          }}
-        />
-      </div>
       <BoardNavigation
         resolveSelection={async () =>
           (
@@ -699,10 +698,13 @@ function BoardScreen({ data }: { data: LoadedBoard }) {
       ) : null}
 
       {layout.unmapped.length ? (
-        <div className="board-notice board-notice--warning" role="status">
-          <Warning aria-hidden="true" size={18} />
+        <details className="board-unmapped-note">
+          <summary>
+            <Warning aria-hidden="true" size={16} />
+            {t("board.unmappedSummary", { count: layout.unmapped.length })}
+          </summary>
           <p>{t("board.unmappedWarning", { statuses: layout.unmapped.join(", ") })}</p>
-        </div>
+        </details>
       ) : null}
 
       {data.hiddenDone || data.overflow ? (

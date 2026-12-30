@@ -1,22 +1,11 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
-import {
-  checkTql,
-  printTql,
-  PRIORITIES,
-  TQL_FIELDS,
-  type Ticket,
-  type TicketPatch,
-  type TicketSummary,
-  type FieldValue,
-} from "@yourtask/contracts";
-import { useFields, useMe, usePeople, useScheme, useTicket, useTicketTypes, useUpdateTicket } from "../../api/hooks";
-import { Button, Input, Select } from "../../components/ui";
+import { ShareTicket } from "./ShareTicket";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { InlineEditor } from "./TicketCellEditor";
+import { checkTql, printTql, TQL_FIELDS, type TicketSummary } from "@yourtask/contracts";
+import { useFields, useMe, useTicketTypes } from "../../api/hooks";
+import { Button, Select } from "../../components/ui";
 import { useI18n, type MessageKey } from "../../i18n";
-import { useErrorText } from "../directory/shared";
-import { StatusCard } from "./TicketWorkflow";
-import { ValueEditor } from "../setup/fieldValues";
 import "./ticket-result-table.css";
 
 type Found = TicketSummary & { spaceId: string };
@@ -36,6 +25,7 @@ export function TicketResultTable({
   const { locale, t } = useI18n(),
     ru = locale === "ru";
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const pendingParams = useRef<URLSearchParams | null>(null);
   useEffect(() => {
     if (pendingParams.current?.toString() === params.toString()) pendingParams.current = null;
@@ -286,7 +276,14 @@ export function TicketResultTable({
                     const active = editing?.key === item.key && editing.column === column;
                     const value =
                       column === "key" || column === "title" ? (
-                        <Link to={`/tickets/${item.key}`}>{item[column]}</Link>
+                        <>
+                          <Link state={{ ticketList: location }} to={`/tickets/${item.key}`}>
+                            {item[column]}
+                          </Link>
+                          {!item.titleOnly && (column === "key" || !columns.includes("key")) && (
+                            <ShareTicket ticketKey={item.key} />
+                          )}
+                        </>
                       ) : item.titleOnly ? (
                         "—"
                       ) : column === "status" ? (
@@ -318,8 +315,22 @@ export function TicketResultTable({
                           <InlineEditor ticketKey={item.key} column={column} close={() => setEditing(null)} />
                         ) : (
                           <>
-                            <span>{value}</span>
-                            {editable && (
+                            {editable &&
+                            !columnMasked &&
+                            (!item.permissions || item.permissions[permission]) &&
+                            column !== "title" ? (
+                              <button
+                                type="button"
+                                className="ticket-cell-value"
+                                aria-label={`${ru ? "Изменить" : "Edit"} ${label(column)}: ${item.key}`}
+                                onClick={() => setEditing({ key: item.key, column })}
+                              >
+                                {value}
+                              </button>
+                            ) : (
+                              <span>{value}</span>
+                            )}
+                            {editable && column === "title" && (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -344,182 +355,5 @@ export function TicketResultTable({
         </table>
       </div>
     </section>
-  );
-}
-function InlineEditor({ ticketKey, column, close }: { ticketKey: string; column: string; close(): void }) {
-  const ticket = useTicket(ticketKey),
-    errorText = useErrorText();
-  if (ticket.isPending) return <span role="status">…</span>;
-  if (ticket.isError) return <span role="alert">{errorText(ticket.error)}</span>;
-  return <LoadedEditor ticket={ticket.data} column={column} close={close} />;
-}
-function LoadedEditor({ ticket, column, close }: { ticket: Ticket; column: string; close(): void }) {
-  const { locale } = useI18n(),
-    ru = locale === "ru";
-  const fields = useFields(),
-    types = useTicketTypes(),
-    people = usePeople();
-  const scheme = useScheme(ticket.typeId, ticket.spaceId),
-    client = useQueryClient();
-  const update = useUpdateTicket(ticket.key),
-    errorText = useErrorText();
-  const [baseVersion, setBaseVersion] = useState(ticket.version);
-  const fieldKey = column.startsWith("field:") ? column.slice(6) : null;
-  const [value, setValue] = useState<FieldValue>(
-    fieldKey
-      ? (ticket.values[fieldKey] ?? null)
-      : column === "assignees"
-        ? ticket.people.assignees.map((p) => p.id)
-        : column === "title"
-          ? ticket.title
-          : column === "start"
-            ? ticket.startDate
-            : column === "due"
-              ? ticket.endDate
-              : ticket.priority,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const field = fields.data?.items.find((item) => item.key === fieldKey);
-  const type = types.data?.items.find((item) => item.id === ticket.typeId);
-  const right =
-    column === "assignees"
-      ? ticket.permissions.assign
-      : column === "status"
-        ? ticket.permissions.status
-        : ["start", "due"].includes(column)
-          ? ticket.permissions.dates
-          : ticket.permissions.edit;
-  const forbidden =
-    !right ||
-    (fieldKey &&
-      (!type?.fieldIds.includes(field?.id ?? "") ||
-        ticket.masked.includes(fieldKey) ||
-        Object.hasOwn(ticket.documentBindings ?? {}, fieldKey)));
-  if (forbidden)
-    return (
-      <div>
-        <p role="alert">
-          {ru
-            ? "Это поле недоступно для редактирования."
-            : "This field cannot be edited with your current permissions."}
-        </p>
-        <Button type="button" variant="ghost" onClick={close}>
-          {ru ? "Закрыть" : "Close"}
-        </Button>
-      </div>
-    );
-  if (column === "status")
-    return (
-      <div className="ticket-result-table__editor">
-        {scheme.data && type && (
-          <StatusCard
-            ticket={ticket}
-            type={type}
-            scheme={scheme.data}
-            onError={() => (failure) => setError(errorText(failure))}
-          />
-        )}
-        {error && <p role="alert">{error}</p>}
-        <Button type="button" variant="ghost" onClick={close}>
-          {ru ? "Закрыть" : "Close"}
-        </Button>
-      </div>
-    );
-  return (
-    <form
-      className="ticket-result-table__editor"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (update.isPending) return;
-        const patch: TicketPatch = {
-          version: baseVersion,
-          ...(fieldKey
-            ? { values: { [fieldKey]: value } }
-            : column === "assignees"
-              ? { people: { assigneeIds: value as string[] } }
-              : column === "title"
-                ? { title: String(value ?? "") }
-                : column === "start"
-                  ? { startDate: value ? String(value) : null }
-                  : column === "due"
-                    ? { endDate: value ? String(value) : null }
-                    : { priority: value as Ticket["priority"] }),
-        };
-        update.mutate(patch, {
-          onSuccess: async () => {
-            await client.invalidateQueries({ queryKey: ["search"] });
-            close();
-          },
-          onError: (failure) => setError(errorText(failure)),
-        });
-      }}
-    >
-      {field ? (
-        <ValueEditor field={field} value={value} onChange={setValue} />
-      ) : column === "assignees" ? (
-        <Select
-          multiple
-          label={ru ? "Исполнители" : "Assignees"}
-          value={value as string[]}
-          onChange={(event) => setValue(Array.from(event.target.selectedOptions, (option) => option.value))}
-        >
-          {people.data?.items.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </Select>
-      ) : column === "priority" ? (
-        <Select
-          label={ru ? "Приоритет" : "Priority"}
-          value={String(value)}
-          onChange={(event) => setValue(event.target.value)}
-        >
-          {PRIORITIES.map((priority) => (
-            <option key={priority} value={priority}>
-              {priority}
-            </option>
-          ))}
-        </Select>
-      ) : ["start", "due"].includes(column) ? (
-        <Input
-          type="date"
-          label={column === "start" ? (ru ? "Начало" : "Start date") : ru ? "Срок" : "Due date"}
-          value={String(value ?? "")}
-          onChange={(event) => setValue(event.target.value || null)}
-        />
-      ) : (
-        <Input
-          autoFocus
-          label={ru ? "Название" : "Title"}
-          value={String(value ?? "")}
-          onChange={(event) => setValue(event.target.value)}
-          maxLength={500}
-          required
-        />
-      )}
-      {error && <p role="alert">{error}</p>}
-      <div className="page-actions">
-        <Button type="submit" disabled={update.isPending}>
-          {ru ? "Сохранить" : "Save"}
-        </Button>
-        <Button type="button" variant="ghost" disabled={update.isPending} onClick={close}>
-          {ru ? "Отмена" : "Cancel"}
-        </Button>
-      </div>
-      {update.isError && (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => {
-            setBaseVersion(ticket.version);
-            setError(null);
-            update.reset();
-          }}
-        >
-          {ru ? "Использовать текущую версию" : "Use current version"}
-        </Button>
-      )}
-    </form>
   );
 }

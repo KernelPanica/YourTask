@@ -30,7 +30,7 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
       : process.env.YOURTASK_COMPACT_PHASE === "toolbar"
         ? "toolbar"
         : "after";
-  const artifacts = resolve("../engineering/output/aos-acceptance");
+  const artifacts = resolve(process.env.AOS_REVIEW_DIR ?? "../engineering/output/aos-acceptance");
   mkdirSync(artifacts, { recursive: true });
   const shot = async (name: string) => {
     await page.evaluate(() => document.fonts.ready);
@@ -65,6 +65,13 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   console.log(JSON.stringify({ phase, geometry }));
   await expect(card).toBeInViewport({ ratio: 0.75 });
   expect(await card.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(500);
+  const note = page.locator(".board-unmapped-note");
+  if (await note.count()) {
+    await expect(note.locator("summary")).toContainText(/Статусы без зоны · [1-9]/);
+    await note.locator("summary").click();
+    await expect(note.locator("p")).toContainText("Не сопоставлено");
+    await note.locator("summary").click();
+  }
   const selection = page.locator(".board-package-selection");
   await expect(selection).not.toHaveAttribute("open", "");
   await expect(selection.locator(":scope > summary")).toContainText("Выбор карточек");
@@ -114,8 +121,9 @@ test("compact board, settings, ticket and inherited workflow fit handheld and de
   await expect(page.locator(".ticket-properties")).toBeVisible();
   await shot("ticket");
   const assignees = page.locator('[data-transition-editor="assignees"]');
-  await assignees.locator(".ticket-people-dropdown > summary").click();
-  await expect(assignees.getByRole("list", { name: "Исполнители: Поиск", exact: true })).toBeVisible();
+  await assignees.locator(".ticket-property > summary").click();
+  await expect(assignees.getByRole("searchbox")).toBeFocused();
+  await expect(assignees.getByRole("listbox", { name: "Исполнители", exact: true })).toBeVisible();
   await page.goto("/types/type-task/scheme?space=space-production");
   const steps = page.locator(".scheme-step");
   await steps.nth(1).click();

@@ -63,6 +63,7 @@ interface TypeRow {
 }
 
 interface TemplateRow {
+  creator_as_coordinator: number;
   description_field_ids: string | null;
   tags: string;
   id: string;
@@ -150,6 +151,7 @@ const templateSchema = {
   required: ["id", "typeId", "name", "description", "checklist", "values", "system"],
   properties: {
     descriptionFieldIds: idListSchema,
+    creatorAsCoordinator: { type: "boolean" },
     id: { type: "string" },
     typeId: { type: "string" },
     name: { type: "string" },
@@ -175,6 +177,7 @@ const typeInputProperties = {
 } as const;
 
 const templateInputProperties = {
+  creatorAsCoordinator: { type: "boolean" },
   descriptionFieldIds: { ...idListSchema, uniqueItems: true, maxItems: 100 },
   tags: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 60 } },
   name: nameSchema,
@@ -394,7 +397,12 @@ export function typeService(db: Database) {
     }
   }
 
-  async function checkValues(viewer: UserRow, typeId: string, values: Record<string, FieldValue>) {
+  async function checkValues(
+    viewer: UserRow,
+    typeId: string,
+    values: Record<string, FieldValue>,
+    existing?: Record<string, FieldValue>,
+  ) {
     const type = await service.get(viewer, typeId);
     const byKey = new Map(
       (await fields.list(viewer))
@@ -405,6 +413,10 @@ export function typeService(db: Database) {
     for (const [key, value] of Object.entries(values)) {
       const field = byKey.get(key);
       if (!field) invalid(`values/${key}`, `the type ${type.name} has no field "${key}"`);
+      // An existing literal is retained for old clients. New links and files must go through a purpose-checked endpoint.
+      if (field && type.documentFieldIds?.includes(field.id) && value !== existing?.[key]) {
+        invalid(`values/${key}`, "Attach a file or link with this document purpose");
+      }
       const checked = await checkValue(viewer, field as TicketField, value, `values/${key}`);
       if (checked !== null) result[key] = checked;
     }
@@ -431,6 +443,14 @@ export function typeService(db: Database) {
       invalid("descriptionFieldIds", "choose unambiguous text fields of this type, excluding document bindings");
     return JSON.stringify(ids);
   }
+  async function checkCoordinator(typeId: string, enabled: boolean | undefined) {
+    if (
+      enabled &&
+      !(await templateFields(typeId)).some((field) => field.key === "coordinator" && field.kind === "person")
+    )
+      invalid("creatorAsCoordinator", "Add the coordinator field to this type first");
+    return Number(enabled === true);
+  }
   function hydrateTemplate(row: TemplateRow, fields: Awaited<ReturnType<typeof templateFields>>) {
     // Значения полей, убранных из типа, скрываются, но не стираются (как у тикетов, R-2.7).
     const keys = new Set(fields.map((f) => f.key));
@@ -445,12 +465,16 @@ export function typeService(db: Database) {
       name: row.name,
       description: row.description,
       descriptionFieldIds: sectionFields.map((f) => f.id),
+      creatorAsCoordinator: row.creator_as_coordinator === 1 && keys.has("coordinator"),
       checklist: json<string[]>(row.checklist, []),
       tags: json<string[]>(row.tags, []),
       values: Object.fromEntries(Object.entries(values).filter(([key]) => keys.has(key))),
       system: row.is_system === 1,
     };
-    return { template, sectionFields };
+    // Do not copy document URLs stored before a field became a slot into newly created cards.
+    const forCreation = { ...template.values };
+    for (const field of fields) if (field.document_purpose) delete forCreation[field.key];
+    return { template, sectionFields, forCreation };
   }
 
   async function visibleType(viewer: UserRow, id: string) {
@@ -460,7 +484,7 @@ export function typeService(db: Database) {
   }
 
   const templateSelect =
-    "SELECT id, type_id, name, description, description_field_ids, checklist, field_values, is_system, tags FROM ticket_templates";
+    "SELECT id, type_id, name, description, description_field_ids, creator_as_coordinator, checklist, field_values, is_system, tags FROM ticket_templates";
 
   const service = {
     async list(viewer: UserRow) {
@@ -557,8 +581,13 @@ export function typeService(db: Database) {
       return await service.get(viewer, id);
     },
     /** Проверяет значения полей по набору полей типа (шаблоны, тикеты). */
-    async checkValues(viewer: UserRow, typeId: string, values: Record<string, FieldValue>) {
-      return await checkValues(viewer, typeId, values);
+    async checkValues(
+      viewer: UserRow,
+      typeId: string,
+      values: Record<string, FieldValue>,
+      existing?: Record<string, FieldValue>,
+    ) {
+      return await checkValues(viewer, typeId, values, existing);
     },
     async remove(viewer: UserRow, id: string) {
       if ((await service.get(viewer, id)).system) throw new AppError(409, "conflict", "Start types cannot be deleted");
@@ -602,8 +631,8 @@ export function typeService(db: Database) {
       try {
         await db
           .prepare(
-            `INSERT INTO ticket_templates (id, type_id, name, description, checklist, field_values, position, is_system, is_test, created_at, updated_at, tags, description_field_ids)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+            `INSERT INTO ticket_templates (id, type_id, name, description, checklist, field_values, position, is_system, is_test, created_at, updated_at, tags, description_field_ids, creator_as_coordinator)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -618,6 +647,7 @@ export function typeService(db: Database) {
             now,
             JSON.stringify(await canonicalTags(db, input.tags ?? [], viewer)),
             input.descriptionFieldIds === undefined ? null : await checkedSections(typeId, input.descriptionFieldIds),
+            await checkCoordinator(typeId, input.creatorAsCoordinator),
           );
       } catch (error) {
         if (isUniqueViolation(error))
@@ -628,12 +658,17 @@ export function typeService(db: Database) {
     },
     async updateTemplate(viewer: UserRow, id: string, patch: Partial<TicketTemplateInput>) {
       const current = await service.template(viewer, id);
-      const values = patch.values === undefined ? undefined : await checkValues(viewer, current.typeId, patch.values);
+      const values =
+        patch.values === undefined
+          ? undefined
+          : await checkValues(viewer, current.typeId, patch.values, current.values);
       try {
         const sets: [string, unknown][] = [];
         if (patch.name !== undefined) sets.push(["name", patch.name.trim()]);
         if (patch.tags !== undefined) sets.push(["tags", JSON.stringify(await canonicalTags(db, patch.tags, viewer))]);
         if (patch.description !== undefined) sets.push(["description", patch.description]);
+        if (patch.creatorAsCoordinator !== undefined)
+          sets.push(["creator_as_coordinator", await checkCoordinator(current.typeId, patch.creatorAsCoordinator)]);
         if (patch.descriptionFieldIds !== undefined)
           sets.push(["description_field_ids", await checkedSections(current.typeId, patch.descriptionFieldIds)]);
         if (patch.checklist !== undefined)

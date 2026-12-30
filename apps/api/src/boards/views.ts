@@ -1,3 +1,4 @@
+import { printExpr, type SavedFilter } from "@yourtask/contracts";
 import { ticketsChanged } from "../events.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
@@ -54,6 +55,33 @@ export function registerBoardViews(app: FastifyInstance, db: Database, keyPrefix
   const boards = boardService(db, keyPrefix);
   const tickets = ticketService(db, keyPrefix);
   const tql = tqlService(db, tickets);
+  // A shared search is scoped to its space even on a personal, cross-space board.
+  // Never clone its text into a board: readers can lose access or the owner can unshare it.
+  const sourcePrefix = "search:";
+  async function searchView(filter: SavedFilter) {
+    if (!filter.shared || !filter.spaceId) return undefined;
+    const space = "space = " + JSON.stringify(filter.spaceId);
+    let query = space;
+    try {
+      const { where } = await tql.parse(filter.query);
+      if (where) query += " and (" + printExpr(where) + ")";
+    } catch (error) {
+      // An obsolete custom field must not disable the rest of the catalog.
+      if (!(error instanceof AppError) || error.status !== 400) throw error;
+      return undefined;
+    }
+    return { id: sourcePrefix + filter.id, name: filter.name, spaceId: filter.spaceId, query };
+  }
+  async function searchViews(viewer: UserRow, pinned?: Set<string>) {
+    if (pinned?.size === 0) return [];
+    const result = [];
+    for (const filter of await tql.filters(viewer)) {
+      if (pinned && !pinned.has(filter.id)) continue;
+      const view = await searchView(filter);
+      if (view) result.push(view);
+    }
+    return result;
+  }
   const edit = async (viewer: UserRow, id: string) => {
     const board = await boards.get(viewer, id);
     if (!board.canEdit) throw new AppError(403, "forbidden", "Board editing permission required");
@@ -73,9 +101,10 @@ export function registerBoardViews(app: FastifyInstance, db: Database, keyPrefix
     required: ["name", "query"],
     properties: { name: text, query: { type: "string", maxLength: 4000 } },
   };
-  app.get("/api/v1/board-filter-catalog", async (request) => ({
-    items: await readBoardFilterCatalog(db, tickets, requireAuth(request).user),
-  }));
+  app.get("/api/v1/board-filter-catalog", async (request) => {
+    const viewer = requireAuth(request).user;
+    return { items: [...(await readBoardFilterCatalog(db, tickets, viewer)), ...(await searchViews(viewer))] };
+  });
   app.get<{ Params: { id: string } }>("/api/v1/boards/:id/shared-filters", async (request) => {
     const viewer = requireAuth(request).user;
     await boards.get(viewer, request.params.id);
@@ -83,7 +112,15 @@ export function registerBoardViews(app: FastifyInstance, db: Database, keyPrefix
       .prepare("SELECT filter_id FROM board_filter_attachments WHERE board_id=?")
       .all(request.params.id)) as { filter_id: string }[];
     const attached = new Set(ids.map((row) => row.filter_id));
-    return { items: (await readBoardFilterCatalog(db, tickets, viewer)).filter((row) => attached.has(row.id)) };
+    const pinned = (await db
+      .prepare("SELECT filter_id FROM board_saved_filters WHERE board_id=?")
+      .all(request.params.id)) as { filter_id: string }[];
+    return {
+      items: [
+        ...(await readBoardFilterCatalog(db, tickets, viewer)).filter((row) => attached.has(row.id)),
+        ...(await searchViews(viewer, new Set(pinned.map((row) => row.filter_id)))),
+      ],
+    };
   });
   app.post<{ Params: { id: string }; Body: { name: string; query: string } }>(
     "/api/v1/boards/:id/shared-filters",
@@ -114,6 +151,27 @@ export function registerBoardViews(app: FastifyInstance, db: Database, keyPrefix
     async (request) => {
       const viewer = requireAuth(request).user;
       await edit(viewer, request.params.id);
+      if (request.params.filterId.startsWith(sourcePrefix)) {
+        const id = request.params.filterId.slice(sourcePrefix.length);
+        return db.transaction(async () => {
+          const [filter] = id ? await tql.filters(viewer, undefined, id) : [];
+          const view = filter && (await searchView(filter));
+          if (!view) throw new AppError(404, "not_found", "Filter not found");
+          if (view.query.length > 4000) throw new AppError(400, "validation_failed", "The scoped filter is too long");
+          const source = await db
+            .prepare(
+              "SELECT id FROM saved_filters WHERE id=? AND shared=1 AND space_id=? AND dashboard_widgets IS NULL" +
+                (db.dialect === "postgres" ? " FOR SHARE" : ""),
+            )
+            .get(id, view.spaceId);
+          if (!source) throw new AppError(404, "not_found", "Filter not found");
+          await db
+            .prepare("INSERT INTO board_saved_filters(board_id,filter_id) VALUES(?,?) ON CONFLICT DO NOTHING")
+            .run(request.params.id, id);
+          ticketsChanged(db, viewer.id);
+          return view;
+        })();
+      }
       const row = await get(viewer, request.params.filterId);
       await db
         .prepare("INSERT INTO board_filter_attachments(board_id,filter_id) VALUES(?,?) ON CONFLICT DO NOTHING")
@@ -126,9 +184,16 @@ export function registerBoardViews(app: FastifyInstance, db: Database, keyPrefix
     "/api/v1/boards/:id/shared-filters/:filterId",
     async (request, reply) => {
       await edit(requireAuth(request).user, request.params.id);
-      await db
-        .prepare("DELETE FROM board_filter_attachments WHERE board_id=? AND filter_id=?")
-        .run(request.params.id, request.params.filterId);
+      const id = request.params.filterId;
+      if (id.startsWith(sourcePrefix)) {
+        await db
+          .prepare("DELETE FROM board_saved_filters WHERE board_id=? AND filter_id=?")
+          .run(request.params.id, id.slice(sourcePrefix.length));
+      } else {
+        await db
+          .prepare("DELETE FROM board_filter_attachments WHERE board_id=? AND filter_id=?")
+          .run(request.params.id, id);
+      }
       ticketsChanged(db, requireAuth(request).user.id);
       return reply.code(204).send();
     },

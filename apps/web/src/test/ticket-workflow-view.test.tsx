@@ -69,7 +69,7 @@ function mount(canMove = true, admin = false) {
 test("active workflow lists directed forward and backward edges, current status and private blockers on demand", async () => {
   const calls = mount();
   expect(calls.some((call) => call.path.endsWith("/transition-readiness"))).toBe(false);
-  fireEvent.click(screen.getByText("Посмотреть workflow"));
+  fireEvent.click(screen.getByText("Схема переходов"));
   await screen.findByText("Обязательное поле скрыто. Попросите коллегу с доступом заполнить его.");
   const current = document.querySelector('[aria-current="step"]') as HTMLElement;
   expect(current).toHaveTextContent("Build — Текущий статус");
@@ -81,13 +81,13 @@ test("active workflow lists directed forward and backward edges, current status 
   expect(within(incoming).getByText("Done")).toBeVisible();
   expect(screen.getByText("По схеме можно перейти на один шаг вперёд или вернуться назад.")).toBeVisible();
   expect(screen.queryByRole("link")).toBeNull();
-  fireEvent.click(screen.getByText("Посмотреть workflow"));
+  fireEvent.click(screen.getByText("Схема переходов"));
   await waitFor(() => expect(document.querySelector(".ticket-workflow-view__body")).toBeNull());
 });
 
 test("readers can inspect every status with role explanation but never request status-only readiness", async () => {
   const calls = mount(false);
-  fireEvent.click(screen.getByText("Посмотреть workflow"));
+  fireEvent.click(screen.getByText("Схема переходов"));
   await waitFor(() => expect(document.querySelector(".ticket-workflow-view__body > ol")?.children).toHaveLength(4));
   expect(screen.getAllByText(/прав.*менять статус|изменять статус|смену статуса/).length).toBeGreaterThan(0);
   expect(calls.some((call) => call.path.endsWith("/transition-readiness"))).toBe(false);
@@ -96,7 +96,7 @@ test("readers can inspect every status with role explanation but never request s
 
 test("workflow settings link preserves the ticket space and is permission gated", async () => {
   mount(true, true);
-  fireEvent.click(screen.getByText("Посмотреть workflow"));
+  fireEvent.click(screen.getByText("Схема переходов"));
   const link = await screen.findByRole("link", { name: "Настроить схему этого типа в пространстве" });
   expect(link).toHaveAttribute("href", "/types/story/scheme?space=space-production");
 });

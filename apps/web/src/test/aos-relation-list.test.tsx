@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Ticket } from "@yourtask/contracts";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
@@ -5,24 +7,32 @@ import { I18nProvider } from "../i18n";
 import { RelationList } from "../features/tickets/RelationList";
 import { TicketProperty } from "../features/tickets/TicketDetailControls";
 
-test("inline owner selection does not expose an editor to a read-only viewer", () => {
-  const field = (
-    <select aria-label="Owner team">
-      <option>FT1</option>
-    </select>
+test("inline owner selection closes when edit permission is revoked", async () => {
+  const client = new QueryClient();
+  const field = (editable: boolean) => (
+    <QueryClientProvider client={client}>
+      <I18nProvider locale="en">
+        <TicketProperty
+          ticket={{ key: "TEST-1", version: 1 } as Ticket}
+          label="Owner"
+          value="FT1"
+          editable={editable}
+          initial="FT1"
+          patch={(team) => ({ values: { team } })}
+        >
+          {() => (
+            <select aria-label="Owner team">
+              <option>FT1</option>
+            </select>
+          )}
+        </TicketProperty>
+      </I18nProvider>
+    </QueryClientProvider>
   );
-  const { rerender } = render(
-    <TicketProperty label="Owner" value="FT1" editable inline>
-      {field}
-    </TicketProperty>,
-  );
-  expect(screen.getByRole("combobox", { name: "Owner team" })).toBeVisible();
-  expect(screen.getByText("Owner", { exact: true })).toBeVisible();
-  rerender(
-    <TicketProperty label="Owner" value="FT1" editable={false} inline>
-      {field}
-    </TicketProperty>,
-  );
+  const { rerender } = render(field(true));
+  await userEvent.click(screen.getByText("Owner"));
+  expect(screen.getByRole("combobox", { name: "Owner team" })).toHaveFocus();
+  rerender(field(false));
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   expect(screen.getByText("FT1")).toBeVisible();
 });

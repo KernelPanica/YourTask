@@ -486,27 +486,26 @@ export function tqlService(db: Database, tickets: TicketService) {
 
     async filters(viewer: UserRow, spaceId?: string, filterId?: string): Promise<SavedFilter[]> {
       const ctx = await access.context(viewer);
+      const visibleSpaces = await access.visibleSpaceIds(viewer, ctx);
       const rows = (await db
         .prepare(
           `SELECT f.*, u.name AS owner_name, s.id IS NOT NULL AS subscribed
            FROM saved_filters f LEFT JOIN users u ON u.id = f.owner_id
            LEFT JOIN filter_subscriptions s ON s.filter_id = f.id AND s.user_id = ?
            WHERE f.dashboard_widgets IS NULL AND ${visibleSql(viewer, "f.is_test")} AND (f.owner_id = ? OR f.shared = 1)
+             AND (f.shared=0 OR f.space_id IS NULL OR EXISTS(
+               SELECT 1 FROM spaces sp WHERE sp.id=f.space_id AND ${visibleSql(viewer, "sp.is_test")}
+             ))
              ${spaceId ? "AND (f.space_id = ? OR f.shared = 0)" : ""}
              ${filterId ? "AND f.id = ?" : ""}
            ORDER BY f.shared DESC, lower(f.name)`,
         )
         .all(viewer.id, viewer.id, ...(spaceId ? [spaceId] : []), ...(filterId ? [filterId] : []))) as FilterRow[];
       return await mapSeries(
-        await filterSeries(rows, async (row) => {
+        rows.filter((row) => {
           if (row.space_id && ctx.deletedSpaces?.has(row.space_id)) return false;
           if (!row.shared || !row.space_id) return row.owner_id === viewer.id;
-          try {
-            await requireVisibleSpace(db, viewer, row.space_id);
-            return true;
-          } catch {
-            return false;
-          }
+          return visibleSpaces === "all" || visibleSpaces.has(row.space_id);
         }),
         async (row) => await toFilter(viewer, row, ctx),
       );

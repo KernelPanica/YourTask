@@ -1,3 +1,5 @@
+import { QuickEditTicket } from "../tickets/TicketCellEditor";
+import { ShareTicket } from "../tickets/ShareTicket";
 import { RelationList } from "../tickets/RelationList";
 import { captureBoardPosition } from "./board-return";
 import type { MouseEvent } from "react";
@@ -316,6 +318,8 @@ export function CardView({
         >
           {card.key}
         </Link>
+        <ShareTicket ticketKey={card.key} />
+        <QuickEditTicket ticketKey={card.key} permissions={card.permissions} />
         {show("numbers") && (customFields || density === "detailed") && card.numbers.length ? (
           <span className="board-card__number" title={t("flow.hint")}>
             {t("flow.number", { number: card.numbers.join(" · ") })}

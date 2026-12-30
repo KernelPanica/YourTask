@@ -123,12 +123,19 @@ for (const width of [1366, 390])
     await assertRestored();
     // Expanded full page: explicit Back and browser Back both preserve the snapshot.
     await page.keyboard.press("Enter");
-    await drawer.getByRole("button", { name: "Open full page", exact: true }).click();
-    await expect(drawer).toHaveCount(0);
+    const layout = page.getByRole("group", { name: "Ticket layout" });
+    const fullPage = layout.getByRole("button", { name: "Open full page", exact: true });
+    const assertFullPage = async () => {
+      await expect(fullPage).toHaveAttribute("aria-pressed", "true");
+      await expect(drawer).toHaveCount(0);
+    };
+    await fullPage.click();
+    await assertFullPage();
     await page.getByRole("link", { name: "Back", exact: true }).click();
     await assertRestored();
+    // The layout is remembered for both the title and the key link.
     await page.keyboard.press("Enter");
-    await drawer.getByRole("button", { name: "Open full page", exact: true }).click();
+    await assertFullPage();
     await page.goBack();
     await assertRestored();
     // Key-link origin survives a real full-page reload as well.
@@ -137,7 +144,7 @@ for (const width of [1366, 390])
     before = await position(page);
     focusTarget = keyLink;
     await page.keyboard.press("Enter");
-    await drawer.getByRole("button", { name: "Open full page", exact: true }).click();
+    await assertFullPage();
     await page.reload();
     await page.getByRole("link", { name: "Back", exact: true }).click();
     await assertRestored();
@@ -146,6 +153,7 @@ for (const width of [1366, 390])
     await page.screenshot({ path: resolve(proofDirectory, `task-return-en-${width}.png`) });
     // Related transition: fill missing multiline evidence and submit using keyboard only.
     await page.keyboard.press("Enter");
+    await layout.getByRole("button", { name: "Open on the side" }).click();
     await expect(drawer).toBeVisible();
     const summary = drawer.locator(".ticket-status-control > summary");
     await summary.focus();

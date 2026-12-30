@@ -1,0 +1,113 @@
+.button-menu {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+.button-menu__trigger,
+.button-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--color-text);
+  border: 0;
+  border-radius: var(--radius-md);
+  text-align: start;
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.button-menu__trigger {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+}
+.button-menu__trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.button-menu :is(.button-menu__trigger, .button-menu__item) svg {
+  flex: none;
+}
+.button-menu__trigger > svg:last-child,
+.button-menu__item > span + svg,
+.button-menu__item[aria-pressed] > svg {
+  margin-inline-start: auto;
+}
+.button-menu__trigger:hover,
+.button-menu__item:hover {
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface-raised));
+}
+.button-menu__trigger:is([data-active], [aria-expanded="true"]),
+.button-menu__item[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 11%, var(--color-surface-raised));
+}
+.button-menu__trigger[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.button-menu button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.button-menu__panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 36;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: min(22rem, 100vw - 24px);
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-soft);
+  color: var(--color-text);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.button-menu__panel:focus {
+  outline: none;
+}
+.button-menu__panel[data-above="true"] {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+.button-menu__panel > * {
+  flex: none;
+}
+.button-menu__panel h3 {
+  margin: 0;
+  padding: var(--space-2) 10px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.button-menu__item {
+  min-height: 40px;
+  font-weight: 400;
+}
+.button-menu__item small {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.button-menu__group {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-1);
+  margin-top: var(--space-1);
+}
+@media (max-width: 48rem), (pointer: coarse) {
+  .button-menu__trigger,
+  .button-menu__item {
+    min-height: 44px;
+  }
+}

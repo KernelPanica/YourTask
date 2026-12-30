@@ -282,3 +282,46 @@ test("ticket field schema preserves native zero, numeric text and arrays; empty 
   expect(t.values.schema_zero).toBe(0);
   expect(t.values.schema_people).toEqual([annaId, benId]);
 });
+
+test("project workload uses effective managers and explicit personal roles without widening the ordinary roster", async () => {
+  const db = app.db,
+    service = ticketService(db, "AOS");
+  const annaViewer = (await orm(db).select().from(users).where(eq(users.id, annaId)).get())!;
+  const spaceId = "space-production";
+  const request = () =>
+    readYourDashWorkload(db, service, annaViewer, { q: "", spaceId, from: "2027-01-01", to: "2027-01-31" });
+  await db.prepare("DELETE FROM access_grants").run();
+  const issue = async (id: string, person: string, profile: string, space: string | null = spaceId) =>
+    db
+      .prepare(
+        "INSERT INTO access_grants(id,subject_kind,subject_id,space_id,profile_id,created_at) VALUES(?,'person',?,?,?,1)",
+      )
+      .run(id, person, space, profile);
+  await issue("reader", benId, "profile-reader");
+  await issue("observer", benId, "profile-observer");
+  await issue("manager", annaId, "profile-member");
+  await issue("general", viewer.id, "profile-administrator", null);
+  expect((await read("", annaViewer)).spaces).toHaveLength(0);
+  await expect(request()).rejects.toMatchObject({ status: 403 });
+  for (const role of ["profile-team-pm", "profile-guild-lead", "profile-space-admin"]) {
+    await db.prepare("UPDATE access_grants SET profile_id=? WHERE id='manager'").run(role);
+    expect((await read("", annaViewer)).people.map((p) => p.id)).not.toContain(benId);
+    const data = await request();
+    expect(data.spaceId).toBe(spaceId);
+    expect(data.spaces.map((s) => s.id)).toEqual([spaceId]);
+    expect(data.people.map((p) => p.id).sort()).toEqual([annaId, benId].sort());
+    expect(data.people.find((p) => p.id === benId)).toMatchObject({ teams: [], guilds: [] });
+    expect(data.people.find((p) => p.id === benId)).not.toHaveProperty("membership");
+  }
+  await db.prepare("UPDATE users SET deactivated_at=1 WHERE id=?").run(benId);
+  expect((await request()).people.map((p) => p.id)).toEqual([annaId]);
+  await db.prepare("UPDATE users SET deactivated_at=NULL WHERE id=?").run(benId);
+  await db.prepare("UPDATE spaces SET access_policy='direct' WHERE id=?").run(spaceId);
+  await expect(request()).rejects.toMatchObject({ status: 403 });
+  await db.prepare("UPDATE access_grants SET issued_as='protected' WHERE id='manager'").run();
+  expect((await request()).people.map((p) => p.id)).toEqual([annaId]);
+  await db.prepare("UPDATE access_grants SET issued_as='protected' WHERE id='reader'").run();
+  expect((await request()).people.map((p) => p.id).sort()).toEqual([annaId, benId].sort());
+  await db.prepare("DELETE FROM access_grants WHERE id='manager'").run();
+  await expect(request()).rejects.toMatchObject({ status: 403 });
+});

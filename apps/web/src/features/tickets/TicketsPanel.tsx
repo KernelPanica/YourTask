@@ -11,7 +11,9 @@ import { ParentSuggestions, useParentSuggestions } from "./ParentSuggestions";
 import { MechanicHint } from "../onboarding/MechanicHint";
 import { LockSimple, Plus, Prohibit, Target, Tray } from "@phosphor-icons/react";
 import { useState, type FormEvent, type MouseEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { QuickEditTicket } from "./TicketCellEditor";
+import { ShareTicket } from "./ShareTicket";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { Space, TicketSummary, TicketType } from "@yourtask/contracts";
 import { useVocabulary, useCreateTicket, useMe, useScheme, useTicketTypes, useTickets } from "../../api/hooks";
 import { useAbsencePeople } from "../../api/absence";
@@ -198,7 +200,7 @@ export function TicketsPanel({ space }: { space: Space }) {
   );
 }
 
-const INTERACTIVE = "a, button, input, select, textarea, label";
+const INTERACTIVE = "a, button, input, select, textarea, label, [role=dialog], .ui-dialog__backdrop";
 
 /** Карточка в списке открывается кликом по любой свободной части (R-3.3); с клавиатуры — по ссылке в названии. */
 function TicketCard({
@@ -218,11 +220,12 @@ function TicketCard({
 }) {
   const { t, locale } = useI18n();
   const navigate = useNavigate();
+  const location = useLocation();
   const scheme = useScheme(ticket.typeId, space.id);
   const status = scheme.data?.statuses.find((item) => item.id === ticket.statusId);
   const open = (event: MouseEvent<HTMLElement>) => {
     if ((event.target as HTMLElement).closest(INTERACTIVE)) return;
-    navigate(`/tickets/${ticket.key}`);
+    navigate(`/tickets/${ticket.key}`, { state: { ticketList: location } });
   };
   return (
     <li>
@@ -239,6 +242,12 @@ function TicketCard({
 
           {type ? <TypeMark color={type.color} icon={type.icon} iconColor={type.iconColor} size={16} /> : null}
           <span className="ticket-key">{ticket.key}</span>
+          {!ticket.titleOnly && (
+            <>
+              <ShareTicket ticketKey={ticket.key} />
+              <QuickEditTicket ticketKey={ticket.key} permissions={ticket.permissions} />
+            </>
+          )}
           {showNumbers && ticket.numbers.length ? (
             <span className="flow-number" title={t("flow.hint")}>
               {t("flow.number", { number: ticket.numbers.join(" · ") })}
@@ -263,7 +272,7 @@ function TicketCard({
           ) : null}
           {ticket.progress ? <span className="ui-field__hint">{ticket.progress.percent}%</span> : null}
         </div>
-        <Link className="ticket-card__title" to={`/tickets/${ticket.key}`}>
+        <Link className="ticket-card__title" state={{ ticketList: location }} to={`/tickets/${ticket.key}`}>
           {ticket.title}
         </Link>
         <span className="studio-ticket-status" data-category={status?.category}>

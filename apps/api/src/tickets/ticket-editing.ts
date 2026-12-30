@@ -215,8 +215,8 @@ export function ticketEditing(
       const provided = Object.fromEntries(
         Object.entries(incoming).filter(([, value]) => value !== null && value !== ""),
       );
-      const checked = await types.checkValues(viewer, current.type_id, provided);
       const previous = json<Record<string, FieldValue>>(current.field_values, {});
+      const checked = await types.checkValues(viewer, current.type_id, provided, previous);
       const next = { ...previous, ...checked };
       for (const [key, value] of Object.entries(incoming)) if (value === null || value === "") delete next[key];
       if (differs(next.team, previous.team) && !acc.editTeam) {
