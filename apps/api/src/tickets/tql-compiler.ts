@@ -480,9 +480,16 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
             op,
             () =>
               sql(
-                `t.key IN (${placeholders(keys)}) OR EXISTS (SELECT 1 FROM ticket_redirects r JOIN tickets original ON original.id = r.source_id WHERE r.target_id = t.id AND original.key IN (${placeholders(keys)}))
-                   OR EXISTS (SELECT 1 FROM import_ticket_aliases a WHERE (a.ticket_id = t.id OR a.ticket_id IN (SELECT source_id FROM ticket_redirects WHERE target_id = t.id)) AND upper(a.alias) IN (${placeholders(keys)}))`,
-                ...keys,
+                // Resolve aliases once per predicate, including keys of merged cards.
+                // A correlated alias lookup scanned the import table for each visible ticket.
+                `t.id IN (
+                   WITH matched(id) AS (
+                     SELECT id FROM tickets WHERE key IN (${placeholders(keys)})
+                     UNION ALL SELECT ticket_id FROM import_ticket_aliases WHERE upper(alias) IN (${placeholders(keys)})
+                   )
+                   SELECT id FROM matched
+                   UNION ALL SELECT r.target_id FROM ticket_redirects r JOIN matched m ON m.id = r.source_id
+                 )`,
                 ...keys,
                 ...keys,
               ),

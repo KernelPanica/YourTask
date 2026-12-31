@@ -400,6 +400,20 @@ test("text pages preserve normalized literals, comment deletion and redirected a
     expect(response.statusCode, response.body).toBe(200);
     return response.json() as SearchResult<TicketSummary>;
   };
+  for (const expression of [
+    `key = ${master.key} or key = ${source.key}`,
+    'key = "RedirectedAliasNeedle"',
+    `key in ("${master.key}", "redirectedaliasneedle")`,
+  ]) {
+    const result = await find(expression);
+    expect(result.total, expression).toBe(1);
+    expect(
+      result.items.map((row) => row.id),
+      expression,
+    ).toEqual([master.id]);
+  }
+  expect((await find(`key = ${master.key} and key not in ("redirectedaliasneedle")`)).total).toBe(0);
+  expect((await find(`key = ${master.key} and key != ${source.key}`)).total).toBe(0);
   for (const term of ["дергается", "%_!", "commentonlyneedle", "redirectedaliasneedle"]) {
     const result = await find("text ~ " + JSON.stringify(term));
     expect(result.total, term).toBe(1);
