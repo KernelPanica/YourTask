@@ -407,8 +407,8 @@ export function ticketReadService(
       frozen: can("frozen"),
     };
     // Resolve against the stored team and stream before applying the viewer's field mask.
-    await projectFeatureOwner(db, ticket, personRef);
     const workflow = await workflowTypeBindings(db, ticket.typeId);
+    await projectFeatureOwner(db, ticket, personRef, workflow.config);
     ticket.reworkAvailable = workflow.config.feature || managedBug;
     const { key: reviewKey, state } = await reviewForWorkflow(db, ticket, workflow.config);
     if (reviewKey && !masked.has(reviewKey) && !masked.has("values") && !masked.has(`values.${reviewKey}`))

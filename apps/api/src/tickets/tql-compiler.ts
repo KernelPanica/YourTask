@@ -102,7 +102,8 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
   const BUG_DECISION = `COALESCE((SELECT rw.decision FROM ticket_rework rw WHERE rw.ticket_id=t.id),${decisions.length ? `CASE ${decisions.join(" ")} END` : "NULL"})`;
   const REWORK_ROUNDS =
     "(SELECT rw.rework_rounds FROM ticket_rework rw WHERE rw.ticket_id = t.id AND rw.feature_id IS NOT NULL)";
-  const FEATURE_OWNER = await featureOwnerSql(db);
+  // Build this only for an owner filter. Most board queries never use it.
+  let ownerLookup: ReturnType<typeof featureOwnerSql> | undefined;
 
   const { access } = tickets;
   const customFields = async () =>
@@ -626,12 +627,31 @@ export async function compileTql(db: Database, tickets: TicketService, viewer: U
           async () => people(ROLE[info.name] as string, await ids("people", values)),
           () => peopleEmpty(ROLE[info.name] as string),
         );
-      case "owner":
+      case "owner": {
+        const { single, shared } = await (ownerLookup ??= featureOwnerSql(db));
+        const owners = (peopleIds?: string[]) => {
+          const scalar = peopleIds ? inList(single, peopleIds) : sql(`${single} IS NOT NULL`);
+          if (!shared.length) return scalar;
+          const assignee = peopleIds ? inList("u.id", peopleIds) : sql("1=1");
+          const multi = sql(
+            `t.type_id IN (${placeholders(shared)}) AND EXISTS (
+              SELECT 1 FROM ticket_people p JOIN users u ON u.id=p.user_id
+              WHERE p.ticket_id=t.id AND p.role='assignee' AND u.deactivated_at IS NULL AND (${assignee.sql})
+            )`,
+            ...shared,
+            ...assignee.params,
+          );
+          return single === "NULL" ? multi : join([multi, scalar], " OR ");
+        };
         return membership(
           op,
-          async () => inList(FEATURE_OWNER, await ids("people", values)),
-          () => sql(`${FEATURE_OWNER} IS NULL`),
+          async () => owners(await ids("people", values)),
+          () => {
+            const any = owners();
+            return sql(`NOT (${any.sql})`, ...any.params);
+          },
         );
+      }
       case "rework": {
         const raw = normalize(text(value as TqlValue));
         if (!["true", "false", "yes", "no", "да", "нет"].includes(raw))

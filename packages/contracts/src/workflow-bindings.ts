@@ -23,7 +23,7 @@ export interface WorkflowTypeBindings {
   reportSections: WorkflowSectionBinding[];
   evidenceSectionId: string | null;
   owner: {
-    sources: ("customer" | "team_lead" | "none")[];
+    sources: ("assignees" | "customer" | "team_lead" | "none")[];
     teamKind: "design_guild" | "guild" | "feature_team";
     ambiguity: "first" | "empty";
   };

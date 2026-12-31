@@ -661,3 +661,74 @@ test("Dash date writes require a distinct scope, preserve Task ACL, history and 
     await app.close();
   }
 });
+
+test("Dash delegates editable card fields, checklist and file revisions with the normal Task access rules", async () => {
+  const app = await createTestApp({ yourDashDelegationPublicKey: publicKey });
+  try {
+    await app.db.prepare("UPDATE users SET is_test=0 WHERE yourspace_subject IN ('ys-test-admin','ys-test-ben')").run();
+    const admin = (await signIn(app, { login: "admin" })).user;
+    const reply = await admin.request(
+      "POST",
+      "/api/v1/tickets",
+      { title: "Dash checklist", typeId: "type-task", spaceId: "space-core" },
+      await csrf(admin),
+    );
+    expect(reply.statusCode, reply.body).toBe(201);
+    const { key, version } = reply.json<Ticket>();
+    const base = "/api/v1/integrations/yourdash";
+    const write = assertion({ sub: "ys-test-admin", aud: "urn:yourtask:yourdash:work-write", scope: "work:write" });
+    const read = assertion({ sub: "ys-test-admin", aud: "urn:yourtask:yourdash:work", scope: "work:read" });
+    const denied = assertion({ sub: "ys-test-ben", aud: "urn:yourtask:yourdash:work-write", scope: "work:write" });
+    const post = (path: string, payload: Record<string, unknown>, authorization = write) =>
+      app.inject({ method: "POST", url: base + path, headers: { authorization }, payload });
+    const get = (path: string) => app.inject({ method: "GET", url: base + path, headers: { authorization: read } });
+    const patch = { description: "**Notes**", checklist: [{ text: "Confirmed", done: true }], tags: ["planned"] };
+    const edit = { action: "card-edit", key, version, patch };
+    expect((await post("/commands", edit, read)).statusCode).toBe(401);
+    expect([403, 404]).toContain((await post("/commands", edit, denied)).statusCode);
+    const changed = await post("/commands", edit);
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json()).toMatchObject({ ...patch, version: version + 1 });
+    expect((await post("/commands", edit)).statusCode).toBe(409);
+    const participants = await get("/tickets/" + key + "/participants");
+    expect(participants.statusCode, participants.body).toBe(200);
+    expect(participants.json().items.length).toBeGreaterThan(0);
+    expect(Object.keys(participants.json().items[0]).sort()).toEqual(["id", "name"]);
+    const path = "/tickets/" + key + "/uploads";
+    const input = { name: "document.txt", size: 5 };
+    expect((await post(path, input, read)).statusCode).toBe(401);
+    expect([403, 404]).toContain((await post(path, input, denied)).statusCode);
+    async function upload(payload: Record<string, unknown>, text: string) {
+      const result = await post(path, payload);
+      expect(result.statusCode, result.body).toBe(201);
+      const url = base + "/uploads/" + result.json().id + "?offset=0";
+      const chunk = (authorization: string) =>
+        app.inject({
+          method: "PUT",
+          url,
+          headers: { authorization, "content-type": "application/octet-stream" },
+          payload: Buffer.from(text),
+        });
+      expect((await chunk(read)).statusCode).toBe(401);
+      const saved = await chunk(write);
+      expect(saved.statusCode, saved.body).toBe(200);
+      return saved.json().attachment;
+    }
+    const first = await upload(input, "first");
+    const next = { ...input, replacesId: first.id, previousRevision: 1 };
+    expect(await upload(next, "later")).toMatchObject({ id: first.id, revision: 2 });
+    expect((await post(path, next)).statusCode).toBe(409);
+    const versions = await get("/attachments/" + first.id + "/versions");
+    expect(versions.statusCode, versions.body).toBe(200);
+    expect(versions.json().items.map((v: { revision: number }) => v.revision)).toEqual([2, 1]);
+    const card = await get("/tickets/" + key + "/card");
+    expect(card.statusCode, card.body).toBe(200);
+    expect(card.json()).toMatchObject({
+      ...patch,
+      relations: { parents: [], children: [] },
+      attachments: [{ id: first.id, revision: 2, canReplace: true }],
+    });
+  } finally {
+    await app.close();
+  }
+});

@@ -50,7 +50,7 @@ import {
   BOT_NOTIFICATION_FEED,
   botNotificationRoutes,
 } from "./integrations/bot-notifications.js";
-import { attachmentRoutes, attachmentService } from "./attachments/routes.js";
+import { attachmentRoutes, attachmentService, registerFileTransfers } from "./attachments/routes.js";
 import { createTrash, trashRoutes } from "./tickets/trash.js";
 import { sharedWorkRoutes } from "./tickets/shared-work.js";
 import { tagRoutes } from "./tags/routes.js";
@@ -739,10 +739,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(catalogRoutes, { db, sync: catalogSync, exportToken: config.catalogExportToken });
   const attachments = attachmentService(db, config.attachmentsPath, config.ticketKeyPrefix);
   await app.register(yourDashRoutes, {
+    registerFileTransfers,
     db,
     registerProductManagement,
     publicKey: config.yourDashDelegationPublicKey,
-    listAttachments: attachments.list,
+    attachments,
     workloadCapacity: config.workloadCapacity,
     publicUrl: config.publicUrl,
     ...(config.coreSpaceId ? { coreSpaceId: config.coreSpaceId } : {}),

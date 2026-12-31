@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, createReadStream, fstatSync, openSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifyReply, FastifyPluginAsync } from "fastify";
 import {
   checkUpload,
   FILE_KIND_KEYS,
@@ -697,12 +697,6 @@ export const attachmentRoutes: FastifyPluginAsync<{ service: ReturnType<typeof a
   { service },
 ) => {
   const tags = ["attachments"];
-  app.addContentTypeParser(
-    "application/octet-stream",
-    { parseAs: "buffer", bodyLimit: CHUNK_SIZE + 1024 },
-    (_request, body, done) => done(null, body),
-  );
-
   app.get(
     "/api/v1/attachment-settings",
     {
@@ -763,106 +757,7 @@ export const attachmentRoutes: FastifyPluginAsync<{ service: ReturnType<typeof a
     }),
   );
 
-  app.post(
-    "/api/v1/tickets/:key/uploads",
-    {
-      schema: {
-        tags,
-        summary: "Open an upload: rights, type and limits are checked before the first byte (422 upload_refused)",
-        params: { type: "object", required: ["key"], properties: { key: { type: "string", maxLength: 64 } } },
-        body: {
-          type: "object",
-          additionalProperties: false,
-          required: ["name", "size"],
-          properties: {
-            name: { type: "string", minLength: 1, maxLength: 300 },
-            size: { type: "integer", minimum: 1 },
-            replacesId: { type: "string", minLength: 1, maxLength: 128 },
-            previousRevision: { type: "integer", minimum: 1 },
-            purpose: { type: "string", minLength: 1, maxLength: 128 },
-          },
-        },
-        response: { 201: loose, ...problemResponses },
-      },
-    },
-    async (request, reply) =>
-      reply
-        .code(201)
-        .send(
-          await service.start(
-            requireAuth(request).user,
-            (request.params as { key: string }).key,
-            request.body as UploadStart,
-          ),
-        ),
-  );
-
-  app.get(
-    "/api/v1/uploads/:id",
-    {
-      schema: {
-        tags,
-        summary: "Where to continue an interrupted upload",
-        params: idParams,
-        response: { 200: loose, ...problemResponses },
-      },
-    },
-    async (request) => await service.status(requireAuth(request).user, (request.params as { id: string }).id),
-  );
-
-  app.put(
-    "/api/v1/uploads/:id",
-    {
-      bodyLimit: CHUNK_SIZE + 1024,
-      schema: {
-        tags,
-        summary:
-          "Send a chunk (application/octet-stream, up to 4 MB) at ?offset=. A wrong offset gives 409 with the server's offset",
-        params: idParams,
-        querystring: { type: "object", required: ["offset"], properties: { offset: { type: "integer", minimum: 0 } } },
-        response: { 200: loose, ...problemResponses },
-      },
-    },
-    async (request) =>
-      service.chunk(
-        requireAuth(request).user,
-        (request.params as { id: string }).id,
-        (request.query as { offset: number }).offset,
-        request.body as Buffer,
-      ),
-  );
-
-  app.delete(
-    "/api/v1/uploads/:id",
-    {
-      schema: {
-        tags,
-        summary: "Cancel an upload",
-        params: idParams,
-        response: { 204: { type: "null" }, ...problemResponses },
-      },
-    },
-    async (request, reply) => {
-      await service.cancel(requireAuth(request).user, (request.params as { id: string }).id);
-      return reply.code(204).send();
-    },
-  );
-
-  app.get(
-    "/api/v1/attachments/:id/versions",
-    {
-      schema: {
-        tags,
-        params: idParams,
-        summary: "List versions of a readable attachment",
-        response: { 200: loose, ...problemResponses },
-      },
-    },
-    async (request, reply) => {
-      reply.header("Cache-Control", "private, no-store");
-      return { items: await service.versions(requireAuth(request).user, (request.params as { id: string }).id) };
-    },
-  );
+  registerFileTransfers(app, service, "/api/v1", async (request) => requireAuth(request).user);
 
   app.get(
     "/api/v1/attachments/:id",
@@ -932,3 +827,123 @@ export const attachmentRoutes: FastifyPluginAsync<{ service: ReturnType<typeof a
     },
   );
 };
+
+/** Use exactly the same upload, revision guards, access checks and cancellation in Task and Dash. */
+export function registerFileTransfers(
+  app: FastifyInstance,
+  service: ReturnType<typeof attachmentService>,
+  prefix: string,
+  identify: (request: FastifyRequest, reply: FastifyReply) => Promise<UserRow>,
+) {
+  const schema =
+    prefix === "/api/v1"
+      ? { tags: ["attachments"] }
+      : { tags: ["integrations"], security: [{ yourDashDelegation: [] }] };
+  app.addContentTypeParser(
+    "application/octet-stream",
+    { parseAs: "buffer", bodyLimit: CHUNK_SIZE + 1024 },
+    (_request, body, done) => done(null, body),
+  );
+
+  app.post(
+    prefix + "/tickets/:key/uploads",
+    {
+      schema: {
+        ...schema,
+        summary: "Open an upload: rights, type and limits are checked before the first byte (422 upload_refused)",
+        params: { type: "object", required: ["key"], properties: { key: { type: "string", maxLength: 64 } } },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "size"],
+          properties: {
+            name: { type: "string", minLength: 1, maxLength: 300 },
+            size: { type: "integer", minimum: 1 },
+            replacesId: { type: "string", minLength: 1, maxLength: 128 },
+            previousRevision: { type: "integer", minimum: 1 },
+            purpose: { type: "string", minLength: 1, maxLength: 128 },
+          },
+        },
+        response: { 201: loose, ...problemResponses },
+      },
+    },
+    async (request, reply) =>
+      reply
+        .code(201)
+        .send(
+          await service.start(
+            await identify(request, reply),
+            (request.params as { key: string }).key,
+            request.body as UploadStart,
+          ),
+        ),
+  );
+
+  app.get(
+    prefix + "/uploads/:id",
+    {
+      schema: {
+        ...schema,
+        summary: "Where to continue an interrupted upload",
+        params: idParams,
+        response: { 200: loose, ...problemResponses },
+      },
+    },
+    async (request, reply) =>
+      await service.status(await identify(request, reply), (request.params as { id: string }).id),
+  );
+
+  app.put(
+    prefix + "/uploads/:id",
+    {
+      bodyLimit: CHUNK_SIZE + 1024,
+      schema: {
+        ...schema,
+        summary:
+          "Send a chunk (application/octet-stream, up to 4 MB) at ?offset=. A wrong offset gives 409 with the server's offset",
+        params: idParams,
+        querystring: { type: "object", required: ["offset"], properties: { offset: { type: "integer", minimum: 0 } } },
+        response: { 200: loose, ...problemResponses },
+      },
+    },
+    async (request, reply) =>
+      service.chunk(
+        await identify(request, reply),
+        (request.params as { id: string }).id,
+        (request.query as { offset: number }).offset,
+        request.body as Buffer,
+      ),
+  );
+
+  app.delete(
+    prefix + "/uploads/:id",
+    {
+      schema: {
+        ...schema,
+        summary: "Cancel an upload",
+        params: idParams,
+        response: { 204: { type: "null" }, ...problemResponses },
+      },
+    },
+    async (request, reply) => {
+      await service.cancel(await identify(request, reply), (request.params as { id: string }).id);
+      return reply.code(204).send();
+    },
+  );
+
+  app.get(
+    prefix + "/attachments/:id/versions",
+    {
+      schema: {
+        ...schema,
+        params: idParams,
+        summary: "List versions of a readable attachment",
+        response: { 200: loose, ...problemResponses },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      return { items: await service.versions(await identify(request, reply), (request.params as { id: string }).id) };
+    },
+  );
+}

@@ -77,7 +77,9 @@ export interface TicketRollup {
 }
 
 export interface TicketPeople {
-  /** Effective feature owner; present only for stories. */
+  /** All active assignees when the workflow uses shared responsibility. */
+  owners?: PersonRef[];
+  /** A single owner for clients which cannot display a group. */
   owner?: PersonRef | null;
   customers?: PersonRef[];
   reviewers?: PersonRef[];
