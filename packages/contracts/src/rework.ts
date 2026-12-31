@@ -22,6 +22,7 @@ export interface ReworkView {
   severityOptions?: { id: string; label: string }[];
   feature: { id: string; key: string; title: string; version: number };
   owner: PersonRef | null;
+  owners?: PersonRef[];
   bugs: ReworkBug[];
   counts: { undecided: number; rework: number; known: number };
   canReport: boolean;

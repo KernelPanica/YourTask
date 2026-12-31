@@ -171,9 +171,9 @@ export function validateWorkflowBindings(
     object(owner) &&
       Array.isArray(owner.sources) &&
       owner.sources.length <= 3 &&
-      owner.sources.every((s) => ["customer", "team_lead", "none"].includes(s)) &&
+      owner.sources.every((s) => ["assignees", "customer", "team_lead", "none"].includes(s)) &&
       new Set(owner.sources).size === owner.sources.length &&
-      (!owner.sources.includes("none") || owner.sources.length === 1),
+      (!owner.sources.some((s) => s === "none" || s === "assignees") || owner.sources.length === 1),
     "owner.sources",
     "Choose an ordered list of owner sources",
   );

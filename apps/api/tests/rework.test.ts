@@ -738,3 +738,30 @@ test("custom feature and bug types report configured severity options without le
   expect(created.values.severity).toBe("custom-severity");
   expect(created.reworkAvailable).toBe(true);
 });
+
+test("a second active assignee gets the test bug notification and can decide without a separate owner", async () => {
+  const { story, owner, assignee } = await createStory(true);
+  const path = "/api/v1/ticket-types/type-story/workflow-bindings";
+  const rules = (await admin.request("GET", path)).json();
+  rules.type.owner.sources = ["assignees"];
+  await send(admin, "PUT", path, rules, 200);
+  const changed = await send<Ticket>(
+    admin,
+    "PATCH",
+    url(story.key),
+    { version: story.version, people: { assigneeIds: [owner, assignee] } },
+    200,
+  );
+  const { ticket: bug } = await send<{ ticket: Ticket }>(
+    qa,
+    "POST",
+    url(story.key) + "/test-bugs",
+    { version: changed.version, title: "Замечание", evidence: "Два исполнителя" },
+    200,
+  );
+  for (const person of [admin, coder])
+    expect((await notes(person)).items.some((n) => n.kind === "bug_reported")).toBe(true);
+  const input = { version: bug.version, decision: "later" };
+  await send(qa, "POST", url(bug.key) + "/rework/decision", input, 403);
+  await send(coder, "POST", url(bug.key) + "/rework/decision", input, 200);
+});

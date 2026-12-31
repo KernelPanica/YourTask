@@ -248,9 +248,13 @@ export function PropertiesCard({
           <TicketProperty
             {...common}
             label={t("rework.owner")}
-            value={soleAssignee?.name ?? owner?.name ?? t("rework.ownerUnset")}
+            value={
+              ticket.people.owners
+                ? ticket.people.owners.map((person) => person.name).join(", ") || t("rework.ownerUnset")
+                : (soleAssignee?.name ?? owner?.name ?? t("rework.ownerUnset"))
+            }
             initial={owner?.id ?? ""}
-            editable={!soleAssignee && Boolean(ticket.canSetOwner)}
+            editable={!ticket.people.owners && !soleAssignee && Boolean(ticket.canSetOwner)}
             patch={(ownerId) => ({ people: { ownerId: ownerId || null } })}
           >
             {(value, _change, choose) => (

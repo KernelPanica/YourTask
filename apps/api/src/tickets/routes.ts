@@ -1,3 +1,4 @@
+import { checklistItem, cardEditFields, participantFields } from "./card-edit-schema.js";
 import { absenceCapacityFieldKeys } from "./absence.js";
 import { fieldValueSchema as fieldValue } from "../ticket-types/common.js";
 import { registerAbsenceBatches } from "./absence-batch-routes.js";
@@ -42,18 +43,6 @@ const wipOverride = {
 } as const;
 const nullableString = { type: ["string", "null"] } as const;
 const date = { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" } as const;
-const checklistItem = {
-  type: "object",
-  additionalProperties: false,
-  required: ["text", "done"],
-  properties: {
-    id: { type: "string", maxLength: 64 },
-    text: { type: "string", maxLength: 500 },
-    done: { type: "boolean" },
-    childKey: { anyOf: [{ type: "null" }, { type: "string", maxLength: 40 }] },
-  },
-} as const;
-
 const loose = { type: "object", additionalProperties: true } as const;
 const progressSchema = {
   anyOf: [
@@ -116,6 +105,7 @@ const ticketSchema = {
       type: "object",
       properties: {
         owner: { anyOf: [personRefSchema, { type: "null" }] },
+        owners: { type: "array", items: personRefSchema },
         customers: { type: "array", items: personRefSchema },
         reviewers: { type: "array", items: personRefSchema },
         assignees: { type: "array", items: personRefSchema },
@@ -500,30 +490,17 @@ export const ticketRoutes: FastifyPluginAsync<{ db: Database; keyPrefix: string 
         summary: "Change title, description, checklist, fields, people, priority, tags, dates, blocked flag",
         params: keyParams,
         body: withVersion({
-          reviewPolicy: { type: "string", enum: ["any", "all"] },
+          ...cardEditFields,
           wipOverride,
           title: { ...nameSchema, maxLength: 500 },
-          description: { type: "string", maxLength: 100_000 },
-          checklist: { type: "array", maxItems: 300, items: checklistItem },
           values: { type: "object", maxProperties: 100, additionalProperties: fieldValue },
           priority: { type: "string", enum: PRIORITIES },
-          tags: { type: "array", maxItems: 50, items: { type: "string", maxLength: 60 } },
           startDate: date,
           endDate: date,
-          blocked: { type: "boolean" },
-          blockedReason: { type: ["string", "null"], maxLength: 500 },
           people: {
             type: "object",
             additionalProperties: false,
-            properties: {
-              ownerId: { type: ["string", "null"], minLength: 1, maxLength: 64 },
-              assigneeIds: { type: "array", maxItems: 50, items: { type: "string", maxLength: 64 } },
-              customerId: { type: ["string", "null"], maxLength: 64 },
-              customerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
-              reviewerIds: { type: "array", maxItems: 50, uniqueItems: true, items: { type: "string", maxLength: 64 } },
-              testerId: { type: ["string", "null"], maxLength: 64 },
-              watcherIds: { type: "array", maxItems: 200, items: { type: "string", maxLength: 64 } },
-            },
+            properties: { ...participantFields, ownerId: { type: ["string", "null"], minLength: 1, maxLength: 64 } },
           },
         }),
         response: one,

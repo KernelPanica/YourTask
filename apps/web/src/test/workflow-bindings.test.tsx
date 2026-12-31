@@ -59,7 +59,7 @@ test("saves status IDs and optional owner rules for a custom type, without resen
   await user.selectOptions(queue, "Разбор");
   await user.click(screen.getByText("Владелец фичи"));
   await user.click(screen.getByLabelText("Назначать владельца для этого типа"));
-  const fallback = screen.getByLabelText("Если владелец не назначен");
+  const fallback = screen.getByLabelText("Кто отвечает за фичу");
   expect(fallback).toHaveValue("none");
   await user.selectOptions(fallback, "team_lead,customer");
   await user.selectOptions(screen.getByLabelText("Откуда брать руководителя"), "feature_team");

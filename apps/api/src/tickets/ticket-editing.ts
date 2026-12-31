@@ -296,6 +296,10 @@ export function ticketEditing(
     if (peoplePatch?.ownerId !== undefined) {
       requireRight(acc, "edit");
       const feature = await get(viewer, current.id);
+      if (feature.people.owners !== undefined)
+        throw new AppError(422, "validation_failed", "The active assignees own this feature", [
+          { field: "people.assigneeIds", message: "Change the active assignees instead" },
+        ]);
       if (feature.people.owner === undefined)
         throw new AppError(422, "validation_failed", "Only stories have a feature owner");
       const selected = assignees ?? ids("assignees");

@@ -24,6 +24,7 @@ export function OwnerRules({ type, patch }: { type: WorkflowTypeBindings; patch:
   const { owner } = type;
   const order = owner.sources.join(",");
   const choices = [
+    ["assignees", ru ? "Все активные исполнители" : "All active assignees"],
     ["none", ru ? "Оставить пустым" : "Leave empty"],
     ["customer", ru ? "Заказчик" : "Customer"],
     ["team_lead", ru ? "Руководитель команды" : "Team lead"],
@@ -47,11 +48,15 @@ export function OwnerRules({ type, patch }: { type: WorkflowTypeBindings; patch:
       {type.feature && (
         <div className="workflow-grid">
           <Select
-            label={ru ? "Если владелец не назначен" : "If no owner is assigned"}
+            label={ru ? "Кто отвечает за фичу" : "Feature responsibility"}
             hint={
-              ru
-                ? "Единственный активный исполнитель автоматически становится владельцем."
-                : "A sole active assignee automatically owns the feature."
+              order === "assignees"
+                ? ru
+                  ? "Каждый исполнитель получает уведомления и может принять решение по багу. Без исполнителей владелец не задан."
+                  : "Every active assignee is notified and can decide on bugs. With no assignees the feature has no owner."
+                : ru
+                  ? "Единственный активный исполнитель автоматически становится владельцем."
+                  : "A sole active assignee automatically owns the feature."
             }
             value={order || "none"}
             onChange={(e) => patch({ owner: { ...owner, sources: e.target.value.split(",") as typeof owner.sources } })}

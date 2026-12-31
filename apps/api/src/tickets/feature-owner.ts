@@ -1,16 +1,22 @@
 import type { PersonRef, Ticket, WorkflowTypeBindings } from "@yourtask/contracts";
 import type { Database } from "../db/index.js";
 import { toPersonRef, type PersonRefRow } from "../directory/common.js";
-import { workflowTypeBindings } from "./workflow-bindings.js";
 
 /** Resolve once per ticket. Rework decisions and ordinary edits use the same server projection. */
 export async function projectFeatureOwner(
   db: Database,
   ticket: Ticket,
   personRef: (id: string | null) => Promise<PersonRef | null>,
+  config: WorkflowTypeBindings,
 ) {
-  const { config } = await workflowTypeBindings(db, ticket.typeId);
   if (!config.feature) return;
+  if (config.owner.sources.includes("assignees")) {
+    const active = ticket.people.assignees.filter((person) => !person.deactivated);
+    ticket.people.owners = active;
+    ticket.people.owner = active.length === 1 ? active[0]! : null;
+    ticket.canSetOwner = false;
+    return;
+  }
   const [sole] = ticket.people.assignees;
   if (ticket.people.assignees.length === 1 && sole && !sole.deactivated) {
     // Use the live assignment, including after bulk edits and integrations. Never
@@ -78,9 +84,14 @@ export async function featureOwnerSql(db: Database) {
     )
     .all()) as { id: string; key: string; type_id: string; source: string }[];
   const clauses: string[] = [];
+  const shared: string[] = [];
   for (const row of configs) {
     const config = JSON.parse(row.config_json) as WorkflowTypeBindings;
     if (!config.feature) continue;
+    if (config.owner.sources.includes("assignees")) {
+      shared.push(row.type_id);
+      continue;
+    }
     const stops = new Map<number, string>();
     const sources = [
       // Count all assignments before checking activity, just like the card.
@@ -122,7 +133,7 @@ export async function featureOwnerSql(db: Database) {
     }
     clauses.push(`WHEN t.type_id=${literal(row.type_id)} THEN ${expression}`);
   }
-  return clauses.length ? `CASE ${clauses.join(" ")} END` : "NULL";
+  return { single: clauses.length ? `CASE ${clauses.join(" ")} END` : "NULL", shared };
 }
 
 async function workflowOwnerFieldKey(db: Database, typeId: string, fieldId: string | null, source: string) {

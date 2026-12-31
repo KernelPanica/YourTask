@@ -44,8 +44,11 @@ export function reworkService(db: Database, keyPrefix: string) {
     await tickets.checkVersion(viewer, row, version);
     if (row.archived_at !== null) throw new AppError(409, "conflict", "Return the ticket from the archive first");
   }
+  function owners(feature: Ticket) {
+    return feature.people.owners ?? (feature.people.owner ? [feature.people.owner] : []);
+  }
   function canDecide(viewer: UserRow, feature: Ticket) {
-    return viewer.role === "superadmin" || feature.people.owner?.id === viewer.id;
+    return viewer.role === "superadmin" || owners(feature).some((person) => person.id === viewer.id);
   }
   async function featureFor(viewer: UserRow, key: string) {
     const loaded = await tickets.load(viewer, key);
@@ -169,6 +172,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         severityOptions,
         feature: { ...featureRef(feature), version: feature.version },
         owner: feature.people.owner ?? null,
+        owners: owners(feature),
         bugs,
         counts: {
           undecided: active.filter((bug) => !bug.decision).length,
@@ -178,7 +182,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         canReport:
           feature.permissions.comment &&
           (isReviewer(feature, viewer) || viewer.role === "superadmin") &&
-          Boolean(feature.people.owner) &&
+          owners(feature).length > 0 &&
           (feature.statusId === (await boundStatus(feature, "review")) || Boolean(feature.outcome)),
         canSetOwner: feature.canSetOwner ?? false,
       };
@@ -202,8 +206,8 @@ export function reworkService(db: Database, keyPrefix: string) {
         await checkVersion(viewer, row, input.version);
         if (!isReviewer(feature, viewer) && viewer.role !== "superadmin")
           throw new AppError(403, "forbidden", "Only the feature's tester can report its test bugs");
-        const owner = feature.people.owner?.id;
-        if (!owner)
+        const recipients = owners(feature).map(({ id }) => id);
+        if (!recipients.length)
           throw new AppError(422, "validation_failed", "Choose the feature owner before reporting a test bug");
         const foundIn = feature.outcome ? "after_done" : "test";
         if (foundIn === "test" && feature.statusId !== (await boundStatus(feature, "review")))
@@ -301,7 +305,7 @@ export function reworkService(db: Database, keyPrefix: string) {
         await notifier(db).publish({
           kind: "bug_reported",
           actorId: viewer.id,
-          recipients: [owner],
+          recipients,
           entries: [{ ticketId: created.id, featureId: feature.id, excerpt: input.evidence }],
         });
         return { ticket: await tickets.get(viewer, created.id), feature: await service.view(viewer, feature.key) };

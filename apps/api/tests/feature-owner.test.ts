@@ -187,3 +187,40 @@ test("team PM can change owner with both rights; inactive owners are rejected at
   expect(unchanged.people.owner?.id).toBe(owner);
   expect(unchanged.priority).toBe(story.priority);
 });
+
+test("active assignees are the only owners in the configured workflow, including search and legacy writes", async () => {
+  const binding = "/api/v1/ticket-types/type-story/workflow-bindings";
+  const config = (await admin.request("GET", binding)).json();
+  config.type.owner.sources = ["assignees", "customer"];
+  expect((await admin.request("PUT", binding, config, await csrf(admin))).statusCode).toBe(400);
+  config.type.owner.sources = ["assignees"];
+  const update = await admin.request("PUT", binding, config, await csrf(admin));
+  expect(update.statusCode, update.body).toBe(200);
+  const old = (await admin.request("GET", "/api/v1/me")).json().user.id;
+  await app.db.prepare("INSERT INTO ticket_rework(ticket_id,owner_id) VALUES (?,?)").run(story.id, old);
+  let version = story.version;
+  const matches = async (query: string) => {
+    const response = await admin.request("GET", "/api/v1/search?q=" + encodeURIComponent(query));
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().items.some((item: Ticket) => item.key === story.key);
+  };
+  for (const assigneeIds of [[owner, old], [owner], [], [old, owner]]) {
+    const changed = await patch(admin, { version, people: { assigneeIds, customerId: old } });
+    expect(changed.statusCode, changed.body).toBe(200);
+    const saved = changed.json<Ticket>();
+    version = saved.version;
+    expect(saved.people.owners?.map((p) => p.id)).toEqual(assigneeIds);
+    expect(saved.people.owner?.id ?? null).toEqual(assigneeIds.length === 1 ? owner : null);
+    expect(saved.canSetOwner).toBe(false);
+    expect(await matches("owner = me()")).toBe(assigneeIds.includes(old));
+    expect(await matches("owner is empty")).toBe(!assigneeIds.length);
+    expect((await patch(admin, { version, people: { ownerId: old } })).statusCode).toBe(422);
+    expect(
+      (await admin.request("PUT", url() + "/owner", { version, ownerId: old }, await csrf(admin))).statusCode,
+    ).toBe(422);
+  }
+  await app.db.prepare("UPDATE users SET deactivated_at=1 WHERE id=?").run(owner);
+  expect((await admin.request("GET", url())).json().people.owners).toMatchObject([{ id: old }]);
+  expect((await admin.request("GET", url() + "/rework")).json().owners).toMatchObject([{ id: old }]);
+  expect(await matches("owner = me()")).toBe(true);
+});
